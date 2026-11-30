@@ -8,5 +8,6 @@ optional-dependencies:
 ignore:
   - README.md
   - CONTRIBUTING.md
+  - GEMINI.md
   - logo.png
   - tests

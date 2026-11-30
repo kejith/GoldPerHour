@@ -3,12 +3,13 @@
 ## Notes: Gold per hour, always-on loot history, auction house and account wealth tracker
 ## Notes-deDE: Gold pro Stunde, permanente Loot-Historie, Auktionshaus- und Vermögens-Tracker
 ## Author: Kejith
-## Version: 0.5.0
+## Version: 0.5.1
 ## IconTexture: Interface\Icons\INV_Misc_Coin_01
 ## AddonCompartmentFunc: GoldPerHour_OnAddonCompartmentClick
 ## SavedVariables: GoldPerHourDB
 ## OptionalDeps: Auctionator
 ## X-Website: https://github.com/kejith/GoldPerHour
+## X-Curse-Project-ID: 1834129
 
 AppRequest.lua
 Locales.lua
