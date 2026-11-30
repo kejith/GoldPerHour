@@ -17,4 +17,5 @@ Valuation.lua
 Wealth.lua
 Ledger.lua
 StatsFrame.lua
+Capture.lua
 GoldPerHour.lua

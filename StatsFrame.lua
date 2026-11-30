@@ -1775,3 +1775,19 @@ function Stats.Toggle(tab)
         Stats.Show(target)
     end
 end
+
+function Stats.Hide()
+    if frame then frame:Hide() end
+end
+
+function Stats.IsShown()
+    return frame ~= nil and frame:IsShown() or false
+end
+
+function Stats.ActiveTab()
+    return activeTab
+end
+
+function Stats.GetFrame()
+    return frame
+end

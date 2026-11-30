@@ -168,6 +168,10 @@ C_Timer = {
     timers[#timers + 1] = handle
     return handle
   end,
+  After = function(_, fn)
+    local handle = { cancelled = false, fn = fn }
+    timers[#timers + 1] = handle
+  end,
 }
 function tick() tickers[#tickers]() end
 function flushTimers()
@@ -781,6 +785,55 @@ def test_window_and_stats_frame():
     print("ok test_window_and_stats_frame")
 
 
+def test_capture():
+    """Automated /gph capture cycles HUD + dashboard tabs, sets/restores PNG format, and records boxes."""
+    lua = new_runtime()
+    ns = load_addon(lua)
+    lua.execute("""
+      cvars = { screenshotFormat = "jpeg" }
+      C_CVar = {
+        GetCVar = function(k) return cvars[k] end,
+        SetCVar = function(k, v) cvars[k] = v end,
+      }
+      function GetPhysicalScreenSize() return 2560, 1440 end
+      UIParent.GetWidth = function() return 1920 end
+      UIParent.GetHeight = function() return 1080 end
+      UIParent.GetEffectiveScale = function() return 1.0 end
+      ns_ref = ...
+      ns_ref.hudFrame.GetLeft = function() return 100 end
+      ns_ref.hudFrame.GetBottom = function() return 200 end
+      ns_ref.hudFrame.GetWidth = function() return 240 end
+      ns_ref.hudFrame.GetHeight = function() return 160 end
+      ns_ref.hudFrame.GetEffectiveScale = function() return 1.0 end
+      shotCount = 0
+      function Screenshot()
+        shotCount = shotCount + 1
+        now = now + 2
+        fire("SCREENSHOT_SUCCEEDED")
+      end
+      fire("PLAYER_ENTERING_WORLD", true, false)
+    """, ns)
+    lua.globals().SlashCmdList.GOLDPERHOUR("capture hud overview")
+    assert lua.globals().cvars["screenshotFormat"] == "png"
+    # Run scheduled step timers until capture completes
+    for _ in range(10):
+        if not ns.Capture.IsRunning():
+            break
+        lua.execute("flushTimers()")
+    assert not ns.Capture.IsRunning()
+    assert lua.globals().shotCount == 2
+    assert lua.globals().cvars["screenshotFormat"] == "jpeg"
+    manifest = lua_to_py(lua.globals().GoldPerHourDB["captureManifest"])
+    assert manifest["addon"] == "GoldPerHour"
+    assert manifest["screenW"] == 2560 and manifest["screenH"] == 1440
+    shots = manifest["shots"]
+    assert [s["name"] for s in shots] == ["hud", "overview"]
+    assert shots[0]["ok"] is True
+    assert abs(shots[0]["box"]["x0"] - (100 / 1920)) < 1e-6
+    assert abs(shots[0]["box"]["y1"] - (360 / 1080)) < 1e-6
+    print("ok test_capture")
+
+
 def test_toc():
     fields, files = toc()
     assert fields["Interface"] == "16001" and re.fullmatch(r"\d+\.\d+\.\d+", fields["Version"]), fields
@@ -804,6 +857,7 @@ if __name__ == "__main__":
     test_login_does_not_resume()
     test_locales()
     test_window_and_stats_frame()
+    test_capture()
     test_toc()
     if "--dump" in sys.argv:
         target = sys.argv[sys.argv.index("--dump") + 1]

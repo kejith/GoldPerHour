@@ -57,6 +57,7 @@ local SLOT_ITEM = Enum.LootSlotType and Enum.LootSlotType.Item or 1
 local function Print(...)
     print("|cffffd100GoldPerHour:|r", ...)
 end
+ns.Print = Print
 
 local function IsSecret(value)
     return ns.IsSecret(value)
@@ -181,6 +182,7 @@ local GREY, GREEN, YELLOW, RED = "|cff9d9d9d%s|r", "|cff4ce64c%s|r", "|cffffd100
 local modernBorder = TooltipBackdropTemplateMixin ~= nil
 local frame = CreateFrame("Frame", "GoldPerHourFrame", UIParent,
     modernBorder and "TooltipBackdropTemplate" or "BackdropTemplate")
+ns.hudFrame = frame
 frame:SetSize(WIDTH, BASE_HEIGHT + #DEFAULT_BARS * (BAR_HEIGHT + BAR_GAP))
 frame:SetClampedToScreen(true)
 frame:SetMovable(true)
@@ -993,6 +995,8 @@ function handlers.TRADE_SHOW() ns.Ledger.SetContext("trade", true) end
 function handlers.TRADE_CLOSED() ns.Ledger.SetContext("trade", false) end
 function handlers.PLAYER_INTERACTION_MANAGER_FRAME_SHOW(itype) ns.Ledger.OnPlayerInteraction(itype, true) end
 function handlers.PLAYER_INTERACTION_MANAGER_FRAME_HIDE(itype) ns.Ledger.OnPlayerInteraction(itype, false) end
+function handlers.SCREENSHOT_SUCCEEDED() if ns.Capture then ns.Capture.OnScreenshot(true) end end
+function handlers.SCREENSHOT_FAILED() if ns.Capture then ns.Capture.OnScreenshot(false) end end
 
 frame:SetScript("OnEvent", function(_, event, ...)
     local fn = handlers[event]
@@ -1132,6 +1136,8 @@ SlashCmdList.GOLDPERHOUR = function(msg)
         ns.Stats.Show("cashflow")
     elseif cmd == "settings" then
         ns.Stats.Show("settings")
+    elseif cmd == "capture" then
+        if ns.Capture then ns.Capture.Start(arg) end
     elseif cmd == "debug" then
         debug = not debug
         Print(debug and L.debugOn or L.debugOff)
