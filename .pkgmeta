@@ -10,4 +10,5 @@ ignore:
   - CONTRIBUTING.md
   - GEMINI.md
   - logo.png
+  - docs
   - tests
