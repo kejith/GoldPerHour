@@ -188,6 +188,9 @@ C_Spell = { GetSpellName = function(id)
   if id == 2575 or id == 32606 then return "Mining" end
   if id == 8613 then return "Skinning" end
   if id == 7620 then return "Fishing" end
+  if id == 13262 then return "Disenchant" end
+  if id == 49383 then return "Engineering" end
+  if id == 921 then return "Pick Pocket" end
   return "Something else"
 end }
 
@@ -210,30 +213,38 @@ C_Bank = {
 -- 9905 Cheap BoE Sword: green weapon (q=2, class=2, bind=2), vendor 960c, AH 1000c (effective 950c < 960c -> vendor floor!)
 -- 9906 Epic BoE Ring: epic armor (q=4, class=4, bind=2), vendor 20000c, AH 100000c (effective 95000c, triggers top drop!)
 ITEMS = {
-  [2447] = { name = "Peacebloom", q = 1, sell = 10, cls = 7, bind = 0, ah = 1000 },
-  [2770] = { name = "Copper Ore", q = 1, sell = 5, cls = 7, bind = 0, ah = 800 },
-  [2318] = { name = "Light Leather", q = 1, sell = 15, cls = 7, bind = 0, ah = 600 },
-  [6303] = { name = "Raw Slitherskin Mackerel", q = 1, sell = 4, cls = 7, bind = 0, ah = 400 },
-  [9901] = { name = "Broken Fang", q = 0, sell = 50, cls = 15, bind = 0, ah = 9999 },
-  [9902] = { name = "Boss Soulbound Blade", q = 3, sell = 15000, cls = 2, bind = 1, ah = 99999 },
-  [9903] = { name = "Wolf Pelts Quest", q = 1, sell = 0, cls = 12, bind = 4, ah = 50000 },
-  [9904] = { name = "Warbound Token", q = 3, sell = 200, cls = 15, bind = 8, ah = 50000 },
-  [9905] = { name = "Cheap BoE Sword", q = 2, sell = 960, cls = 2, bind = 2, ah = 1000 },
-  [9906] = { name = "Epic BoE Ring", q = 4, sell = 20000, cls = 4, bind = 2, ah = 100000 },
+  [2447] = { name = "Peacebloom", q = 1, sell = 10, cls = 7, sub = 9, bind = 0, ah = 1000 },
+  [2770] = { name = "Copper Ore", q = 1, sell = 5, cls = 7, sub = 7, bind = 0, ah = 800 },
+  [2318] = { name = "Light Leather", q = 1, sell = 15, cls = 7, sub = 6, bind = 0, ah = 600 },
+  [6303] = { name = "Raw Slitherskin Mackerel", q = 1, sell = 4, cls = 7, sub = 8, bind = 0, ah = 400 },
+  [10940] = { name = "Strange Dust", q = 1, sell = 10, cls = 7, sub = 12, bind = 0, ah = 500 },
+  [9901] = { name = "Broken Fang", q = 0, sell = 50, cls = 15, sub = 0, bind = 0, ah = 9999 },
+  [9902] = { name = "Boss Soulbound Blade", q = 3, sell = 15000, cls = 2, sub = 7, bind = 1, ah = 99999 },
+  [9903] = { name = "Wolf Pelts Quest", q = 1, sell = 0, cls = 12, sub = 0, bind = 4, ah = 50000 },
+  [9904] = { name = "Warbound Token", q = 3, sell = 200, cls = 15, sub = 4, bind = 8, ah = 50000 },
+  [9905] = { name = "Cheap BoE Sword", q = 2, sell = 960, cls = 2, sub = 7, bind = 2, ah = 1000 },
+  [9906] = { name = "Epic BoE Ring", q = 4, sell = 20000, cls = 4, sub = 0, bind = 2, ah = 100000 },
 }
 
 C_Item = {
   GetItemInfo = function(link)
     local id = tonumber(link:match("item:(%d+)"))
     local it = ITEMS[id] or ITEMS[2447]
-    return it.name, link, it.q, 5, 0, "", "", 20, "", 0, it.sell, it.cls, 0, it.bind
+    return it.name, link, it.q, 5, 0, "", "", 20, "", 0, it.sell, it.cls, it.sub or 0, it.bind
   end,
   GetItemIconByID = function() return 134400 end,
   GetItemInfoInstant = function(nameOrLink)
-    for id, it in pairs(ITEMS) do
-      if it.name == nameOrLink then return id end
+    local id = tonumber(tostring(nameOrLink):match("item:(%d+)"))
+    if not id then
+      for k, it in pairs(ITEMS) do
+        if it.name == nameOrLink then id = k break end
+      end
     end
-    return tonumber(tostring(nameOrLink):match("item:(%d+)"))
+    local it = id and ITEMS[id]
+    if it then
+      return id, "", "", "", 134400, it.cls, it.sub or 0
+    end
+    return id
   end,
 }
 Item = { CreateFromItemLink = function(_, link)
@@ -286,6 +297,7 @@ LINK = make_link(2447, "Peacebloom")
 ORE_LINK = make_link(2770, "Copper Ore")
 LEATHER_LINK = make_link(2318, "Light Leather")
 FISH_LINK = make_link(6303, "Raw Slitherskin Mackerel")
+DUST_LINK = make_link(10940, "Strange Dust")
 GREY_LINK = make_link(9901, "Broken Fang", "ff9d9d9d")
 BOP_LINK = make_link(9902, "Boss Soulbound Blade", "ff0070dd")
 QUEST_LINK = make_link(9903, "Wolf Pelts Quest")
@@ -301,6 +313,7 @@ def new_runtime(locale="enUS"):
     lua.globals().ORE_LINK = ORE_LINK
     lua.globals().LEATHER_LINK = LEATHER_LINK
     lua.globals().FISH_LINK = FISH_LINK
+    lua.globals().DUST_LINK = DUST_LINK
     lua.globals().GREY_LINK = GREY_LINK
     lua.globals().BOP_LINK = BOP_LINK
     lua.globals().QUEST_LINK = QUEST_LINK
@@ -406,7 +419,7 @@ def test_session_reload_request_and_history():
     assert d["gold"]["dungeon"] == 12500 + 95000, d["gold"]
     assert d["session"]["zones"]["The Barrens"] == 3350 + 1900
     assert d["session"]["zones"]["Shadowfang Keep"] == 12500 + 95000
-    assert [s[0] for s in values(d["session"]["samples"])] == [0, 400]
+    assert [s["t"] for s in values(d["session"]["samples"])] == [0, 400]
 
     # /reload: PLAYER_LOGOUT pauses and remembers the running session, the new load resumes it.
     lua.execute('fire("PLAYER_LOGOUT")')
@@ -551,8 +564,8 @@ def test_gathering_professions_and_dynamic_bars():
     ns = load_addon(lua)
     ui = ns.ui
     lua.execute('fire("PLAYER_ENTERING_WORLD", true, false); SlashCmdList.GOLDPERHOUR("start")')
-    # Idle/empty shows 2 default bars (herb, loot)
-    assert values(lua_to_py(ui.visibleBars)) == ["herb", "loot"]
+    # Idle/empty shows 0 bars — categories only become active once looted!
+    assert values(lua_to_py(ui.visibleBars)) == []
     # Herb gathering
     lua.execute("""
       fire("UNIT_SPELLCAST_SENT", "player", nil, nil, 2366)
@@ -560,9 +573,10 @@ def test_gathering_professions_and_dynamic_bars():
       fire("LOOT_READY"); fire("LOOT_SLOT_CLEARED", 1); loot = {}; fire("LOOT_CLOSED")
     """)
     assert values(lua_to_py(ui.visibleBars)) == ["herb"]
-    # Mining
+    # Mining — unrelated combat/buff spell cast in between must NOT wipe the mining context!
     lua.execute("""
       fire("UNIT_SPELLCAST_SENT", "player", nil, nil, 2575)
+      fire("UNIT_SPELLCAST_SENT", "player", nil, nil, 99999)
       loot = { { link = ORE_LINK, qty = 2, guid = "GameObject-0-1-2-3-4-5" } }
       fire("LOOT_READY"); fire("LOOT_SLOT_CLEARED", 1); loot = {}; fire("LOOT_CLOSED")
     """)
@@ -579,13 +593,105 @@ def test_gathering_professions_and_dynamic_bars():
       fire("LOOT_READY"); fire("LOOT_SLOT_CLEARED", 1); loot = {}; fire("LOOT_CLOSED")
       isFishing = false
     """)
+    # Enchanting (Disenchant cast + LOOT_OPENED with isFromItem=true)
+    lua.execute("""
+      fire("UNIT_SPELLCAST_SUCCEEDED", "player", nil, 13262)
+      loot = { { link = DUST_LINK, qty = 2, guid = "Item-0-1-2-3-4-5" } }
+      fire("LOOT_READY"); fire("LOOT_OPENED", false, true); fire("LOOT_SLOT_CLEARED", 1); loot = {}; fire("LOOT_CLOSED")
+    """)
+    # Pickpocket (Pick Pocket cast + Creature source + coins)
+    lua.execute("""
+      fire("UNIT_SPELLCAST_SENT", "player", nil, nil, 921)
+      loot = { { link = GREY_LINK, qty = 1, guid = "Creature-0-1-2-3-4-5" } }
+      fire("LOOT_READY"); fire("LOOT_SLOT_CLEARED", 1)
+      money = money + 120; fire("PLAYER_MONEY"); loot = {}; fire("LOOT_CLOSED")
+    """)
+    # Engineering salvage (Creature source)
+    lua.execute("""
+      fire("UNIT_SPELLCAST_SENT", "player", nil, nil, 49383)
+      loot = { { link = GREY_LINK, qty = 2, guid = "Creature-0-1-2-3-4-5" } }
+      fire("LOOT_READY"); fire("LOOT_SLOT_CLEARED", 1); loot = {}; fire("LOOT_CLOSED")
+    """)
+    # Overworld Treasure chest (GameObject with equipment -> treasure, NOT herb/mining)
+    lua.execute("""
+      loot = { { link = FLOOR_LINK, qty = 1, guid = "GameObject-0-1-2-3-4-9" } }
+      fire("LOOT_READY"); fire("LOOT_SLOT_CLEARED", 1); loot = {}; fire("LOOT_CLOSED")
+    """)
+    # GameObject item-subclass fallback when an unknown custom gather spell was used:
+    # pure TradeGoods/Metal&Stone from GameObject -> mining!
+    lua.execute("""
+      loot = { { link = ORE_LINK, qty = 1, guid = "GameObject-0-1-2-3-4-8" } }
+      fire("LOOT_READY"); fire("LOOT_SLOT_CLEARED", 1); loot = {}; fire("LOOT_CLOSED")
+    """)
+    # Creature dropping Copper Ore without Mining cast -> Overworld ("loot"), NOT mining!
+    lua.execute("""
+      loot = { { link = ORE_LINK, qty = 1, guid = "Creature-0-1-2-3-4-8" } }
+      fire("LOOT_READY"); fire("LOOT_SLOT_CLEARED", 1); loot = {}; fire("LOOT_CLOSED")
+    """)
     d = db(lua)
-    assert d["gold"]["herb"] == 2 * 950
-    assert d["gold"]["mining"] == 2 * 760
-    assert d["gold"]["skinning"] == 570
-    assert d["gold"]["fishing"] == 380
-    assert values(lua_to_py(ui.visibleBars)) == ["herb", "mining", "skinning", "fishing"]
+    assert d["gold"]["herb"] == 2 * 950          # 1900
+    assert d["gold"]["mining"] == 3 * 760        # 2280 (2 cast + 1 GameObject fallback)
+    assert d["gold"]["skinning"] == 570          # 570
+    assert d["gold"]["fishing"] == 380           # 380
+    assert d["gold"]["enchanting"] == 2 * 475    # 950
+    assert d["gold"]["pickpocket"] == 50 + 120   # 170
+    assert d["gold"]["engineering"] == 100       # 100
+    assert d["gold"]["treasure"] == 960          # 960
+    assert d["gold"]["loot"] == 760              # 760
+    # Visible bars are sorted by gold descending!
+    assert values(lua_to_py(ui.visibleBars)) == [
+        "mining", "herb", "treasure", "enchanting", "loot", "skinning", "fishing", "pickpocket", "engineering"
+    ], values(lua_to_py(ui.visibleBars))
     print("ok test_gathering_professions_and_dynamic_bars")
+
+
+def test_world_dungeon_raid_and_priority():
+    lua = new_runtime()
+    ns = load_addon(lua)
+    ui = ns.ui
+    lua.execute('fire("PLAYER_ENTERING_WORLD", true, false); SlashCmdList.GOLDPERHOUR("start")')
+
+    # 1. Overworld group split coins count as Overworld ("loot"), NOT dungeon
+    lua.execute("""
+      inGroup = true
+      zone = "The Barrens"
+      instanceInfo = { "Kalimdor", "none", 0, "", 0, 0, false, 0 }
+      fire("CHAT_MSG_MONEY", "Your share of the loot is 3 Silver.")
+      money = money + 300; fire("PLAYER_MONEY")
+    """)
+    assert db(lua)["gold"]["loot"] == 300 and db(lua)["gold"]["dungeon"] == 0
+    assert values(lua_to_py(ui.visibleBars)) == ["loot"]
+
+    # 2. Direct mob loot window inside a Dungeon counts as "dungeon", and mining inside a Dungeon still counts as "mining"
+    lua.execute("""
+      zone = "The Deadmines"
+      instanceInfo = { "The Deadmines", "party", 1, "Normal", 5, 0, false, 36 }
+      fire("ZONE_CHANGED_NEW_AREA")
+      loot = { { link = FLOOR_LINK, qty = 1, guid = "Creature-0-1-2-3-4-5" } }
+      fire("LOOT_READY"); fire("LOOT_SLOT_CLEARED", 1)
+      money = money + 400; fire("PLAYER_MONEY"); loot = {}; fire("LOOT_CLOSED")
+      -- Mining a vein inside Deadmines -> mining, not dungeon
+      fire("UNIT_SPELLCAST_SENT", "player", nil, nil, 2575)
+      loot = { { link = ORE_LINK, qty = 2, guid = "GameObject-0-1-2-3-4-6" } }
+      fire("LOOT_READY"); fire("LOOT_SLOT_CLEARED", 1); loot = {}; fire("LOOT_CLOSED")
+    """)
+    assert db(lua)["gold"]["dungeon"] == 960 + 400
+    assert db(lua)["gold"]["mining"] == 2 * 760
+    assert values(lua_to_py(ui.visibleBars)) == ["mining", "dungeon", "loot"]
+
+    # 3. Raid direct loot, boss chest (GameObject) & Need/Greed roll all count as "raid" (NOT treasure/dungeon)
+    lua.execute("""
+      zone = "Molten Core"
+      instanceInfo = { "Molten Core", "raid", 9, "40 Player", 40, 0, false, 409 }
+      fire("ZONE_CHANGED_NEW_AREA")
+      loot = { { link = BOP_LINK, qty = 1, guid = "GameObject-0-1-2-3-4-7" } }
+      fire("LOOT_READY"); fire("LOOT_SLOT_CLEARED", 1); loot = {}; fire("LOOT_CLOSED")
+      fire("LOOT_ITEM_ROLL_WON", EPIC_LINK, 1)
+    """)
+    assert db(lua)["gold"]["raid"] == 15000 + 95000
+    assert db(lua)["gold"]["treasure"] == 0
+    assert values(lua_to_py(ui.visibleBars)) == ["raid", "mining", "dungeon", "loot"]
+    print("ok test_world_dungeon_raid_and_priority")
 
 
 def test_auction_house_and_cashflow():
@@ -852,6 +958,7 @@ if __name__ == "__main__":
     test_shared_dungeon_gold_and_rolls()
     test_valuation_non_auctionable_and_floor()
     test_gathering_professions_and_dynamic_bars()
+    test_world_dungeon_raid_and_priority()
     test_auction_house_and_cashflow()
     test_wealth_transit_and_compaction()
     test_login_does_not_resume()

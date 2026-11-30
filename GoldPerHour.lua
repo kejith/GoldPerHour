@@ -1,17 +1,8 @@
 local ADDON, ns = ...
 
-local HERB, MINING, SKINNING, FISHING, LOOT, DUNGEON = "herb", "mining", "skinning", "fishing", "loot", "dungeon"
-local CATEGORIES = { HERB, MINING, SKINNING, FISHING, LOOT, DUNGEON }
-local DEFAULT_BARS = { HERB, LOOT }
-ns.CATEGORIES = CATEGORIES
+local CATEGORIES = ns.CATEGORIES
 
-local CAST_WINDOW = 15        -- seconds between a gathering cast and its loot
 local MONEY_GRACE = 1.5       -- seconds after LOOT_CLOSED in which PLAYER_MONEY still counts as loot
-local HERB_GATHERING = 2366   -- Herb Gathering; add other spells with /gph herbid <id>
-local MINING_SPELLS = { [2575] = true, [2576] = true, [3564] = true, [10248] = true, [29354] = true, [32606] = true, [50310] = true }
-local MINING_BASE = 2575
-local SKINNING_BASE = 8613
-local FISHING_BASE = 7620
 local SAMPLE_EVERY = 300      -- seconds of session time between two points of the gold curve
 local MAX_SAMPLES = 288       -- 24 h at 5 min; above that every second point is dropped
 local MAX_HISTORY = 100       -- finished sessions kept for the desktop app
@@ -33,15 +24,7 @@ local DEFAULTS = {
     trackAlways = true,           -- always record loot, cashflow, AH & runs in the background
 }
 
-local ICON = {
-    addon = "Interface\\Icons\\INV_Misc_Coin_01",
-    [HERB] = "Interface\\Icons\\Trade_Herbalism",
-    [MINING] = "Interface\\Icons\\Trade_Mining",
-    [SKINNING] = "Interface\\Icons\\INV_Misc_Pelt_Wolf_01",
-    [FISHING] = "Interface\\Icons\\Trade_Fishing",
-    [LOOT] = "Interface\\Icons\\INV_Misc_Bag_08",
-    [DUNGEON] = "Interface\\Icons\\INV_Misc_Coin_02",
-}
+local ADDON_ICON = "Interface\\Icons\\INV_Misc_Coin_01"
 
 local L = ns.L
 
@@ -49,8 +32,7 @@ local db
 local running, startedAt = false, 0
 local debug = false
 local lastMoney
-local lastCast = { at = 0, kind = nil }
-local loot = { open = false, category = nil, moneyUntil = 0, slots = {} }
+local loot = { open = false, anyCleared = false, category = nil, moneyUntil = 0, slots = {} }
 
 local SLOT_ITEM = Enum.LootSlotType and Enum.LootSlotType.Item or 1
 
@@ -74,9 +56,30 @@ local function Setting(key)
 end
 ns.Setting = Setting
 
+local function AllKnownCategories()
+    local list, seen = {}, {}
+    for _, category in ipairs(CATEGORIES) do
+        seen[category] = true
+        list[#list + 1] = category
+    end
+    if db then
+        for _, tbl in ipairs({ db.gold, db.coin, db.items }) do
+            if type(tbl) == "table" then
+                for k in pairs(tbl) do
+                    if type(k) == "string" and not seen[k] then
+                        seen[k] = true
+                        list[#list + 1] = k
+                    end
+                end
+            end
+        end
+    end
+    return list
+end
+
 local function TotalGold()
     local sum = 0
-    for _, category in ipairs(CATEGORIES) do
+    for _, category in ipairs(AllKnownCategories()) do
         sum = sum + (db.gold[category] or 0)
     end
     return sum
@@ -90,15 +93,14 @@ end
 local function Sample()
     local s = db.session.samples
     local t = math.floor(Elapsed())
-    local gather = (db.gold[MINING] or 0) + (db.gold[SKINNING] or 0) + (db.gold[FISHING] or 0)
-    local point = {
-        t,
-        math.floor((db.gold[HERB] or 0) + 0.5),
-        math.floor((db.gold[LOOT] or 0) + 0.5),
-        math.floor(gather + 0.5),
-        math.floor((db.gold[DUNGEON] or 0) + 0.5),
-    }
-    if s[#s] and s[#s][1] == t then
+    local cats = {}
+    for _, category in ipairs(AllKnownCategories()) do
+        local v = math.floor((db.gold[category] or 0) + 0.5)
+        if v > 0 then cats[category] = v end
+    end
+    local point = { t = t, c = cats }
+    local last = s[#s]
+    if last and (last.t or last[1]) == t then
         s[#s] = point
     else
         s[#s + 1] = point
@@ -169,21 +171,13 @@ local TEXTURE = {
     stats = "Interface\\Buttons\\UI-GuildButton-PublicNote-Up",
     highlight = "Interface\\Buttons\\UI-Common-MouseHilight",
 }
-local BAR_COLOR = {
-    [HERB] = { 0.18, 0.60, 0.22 },
-    [MINING] = { 0.72, 0.42, 0.20 },
-    [SKINNING] = { 0.68, 0.52, 0.30 },
-    [FISHING] = { 0.20, 0.54, 0.78 },
-    [LOOT] = { 0.78, 0.55, 0.15 },
-    [DUNGEON] = { 0.52, 0.38, 0.78 },
-}
 local GREY, GREEN, YELLOW, RED = "|cff9d9d9d%s|r", "|cff4ce64c%s|r", "|cffffd100%s|r", "|cfff05454%s|r"
 
 local modernBorder = TooltipBackdropTemplateMixin ~= nil
 local frame = CreateFrame("Frame", "GoldPerHourFrame", UIParent,
     modernBorder and "TooltipBackdropTemplate" or "BackdropTemplate")
 ns.hudFrame = frame
-frame:SetSize(WIDTH, BASE_HEIGHT + #DEFAULT_BARS * (BAR_HEIGHT + BAR_GAP))
+frame:SetSize(WIDTH, BASE_HEIGHT)
 frame:SetClampedToScreen(true)
 frame:SetMovable(true)
 frame:EnableMouse(true)
@@ -212,7 +206,7 @@ titleLine:SetColorTexture(1, 0.82, 0, 0.25)
 local titleIcon = frame:CreateTexture(nil, "OVERLAY")
 titleIcon:SetSize(14, 14)
 titleIcon:SetPoint("LEFT", titleBar, "LEFT", 4, 0)
-titleIcon:SetTexture(ICON.addon)
+titleIcon:SetTexture(ADDON_ICON)
 titleIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 
 local closeButton = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
@@ -263,14 +257,19 @@ local clockText = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall
 clockText:SetPoint("TOPRIGHT", -PAD, -(TITLE_HEIGHT + 31))
 clockText:SetJustifyH("RIGHT")
 
--- One status bar per category, laid out dynamically depending on which categories have gold > 0.
+-- Dynamic status bars created per category; only categories with actual loot are shown.
 local bars = {}
-for _, category in ipairs(CATEGORIES) do
-    local bar = CreateFrame("StatusBar", nil, frame)
+local StartMoving, StopMoving, ShowTooltip, HideTooltip
+
+local function GetBar(category)
+    local bar = bars[category]
+    if bar then return bar end
+
+    local meta = ns.CategoryMeta(category)
+    bar = CreateFrame("StatusBar", nil, frame)
     bar:SetHeight(BAR_HEIGHT)
     bar:SetStatusBarTexture(TEXTURE.bar)
-    local color = BAR_COLOR[category]
-    bar:SetStatusBarColor(color[1], color[2], color[3], 0.9)
+    bar:SetStatusBarColor(meta.color[1], meta.color[2], meta.color[3], 0.9)
     bar:SetMinMaxValues(0, 1)
     bar:SetValue(0)
     bar:EnableMouse(true)
@@ -284,18 +283,34 @@ for _, category in ipairs(CATEGORIES) do
     local icon = bar:CreateTexture(nil, "OVERLAY")
     icon:SetSize(BAR_HEIGHT, BAR_HEIGHT)
     icon:SetPoint("LEFT")
-    icon:SetTexture(ICON[category])
+    icon:SetTexture(meta.icon)
     icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 
     local name = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     name:SetPoint("LEFT", icon, "RIGHT", 4, 0)
-    name:SetText(L[category])
+    name:SetText(L[category] or category)
 
     bar.amount = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     bar.amount:SetPoint("RIGHT", -4, 0)
     bar.amount:SetJustifyH("RIGHT")
 
+    bar:SetScript("OnDragStart", function() StartMoving() end)
+    bar:SetScript("OnDragStop", function() StopMoving() end)
+    bar:SetScript("OnMouseUp", function(_, button)
+        if button == "RightButton" then ns.Stats.Toggle() end
+    end)
+    bar:SetScript("OnEnter", function(self)
+        ShowTooltip(self, self.category)
+    end)
+    bar:SetScript("OnLeave", function() HideTooltip() end)
+    bar:Hide()
+
     bars[category] = bar
+    return bar
+end
+
+for _, category in ipairs(CATEGORIES) do
+    GetBar(category)
 end
 
 -- Subtle footer strip at the bottom of the compact meter: Today loot on the left, Account wealth on the right.
@@ -336,9 +351,33 @@ local function SortedItems(category)
     return list
 end
 
+local function HasActivity(category)
+    if (db.gold[category] or 0) > 0 then return true end
+    if (db.coin[category] or 0) > 0 then return true end
+    return next(db.items[category] or {}) ~= nil
+end
+
+local function VisibleCategories()
+    local active = {}
+    for _, category in ipairs(AllKnownCategories()) do
+        if HasActivity(category) then
+            active[#active + 1] = category
+        end
+    end
+    table.sort(active, function(a, b)
+        local ga, gb = db.gold[a] or 0, db.gold[b] or 0
+        if ga ~= gb then return ga > gb end
+        local oa, ob = ns.CategoryMeta(a).order, ns.CategoryMeta(b).order
+        if oa ~= ob then return oa < ob end
+        return a < b
+    end)
+    return active
+end
+
 local function AddCategory(category)
+    local meta = ns.CategoryMeta(category)
     GameTooltip:AddLine(" ")
-    GameTooltip:AddDoubleLine(IconText(ICON[category]) .. " " .. L[category], Money(db.gold[category] or 0),
+    GameTooltip:AddDoubleLine(IconText(meta.icon) .. " " .. (L[category] or category), Money(db.gold[category] or 0),
         1, 0.82, 0, 1, 1, 1)
 
     local items = SortedItems(category)
@@ -363,7 +402,7 @@ end
 
 local function SessionVendorTotal()
     local vendor = 0
-    for _, category in ipairs(CATEGORIES) do
+    for _, category in ipairs(AllKnownCategories()) do
         vendor = vendor + (db.coin[category] or 0)
         for _, entry in pairs(db.items[category] or {}) do
             vendor = vendor + (entry.vendorValue or 0)
@@ -378,16 +417,19 @@ local function FillTooltip()
     GameTooltip:AddDoubleLine(L.session, ("%s (%s)"):format(Clock(Elapsed()), running and L.running or L.paused),
         1, 1, 1, 1, 1, 1)
 
-    local anyCat = false
-    for _, category in ipairs(CATEGORIES) do
-        local showCat = (tooltip.category == category)
-            or (not tooltip.category and ((db.gold[category] or 0) > 0 or category == HERB or category == LOOT))
-        if showCat then
-            AddCategory(category)
-            anyCat = true
+    if tooltip.category then
+        AddCategory(tooltip.category)
+    else
+        local visible = VisibleCategories()
+        if #visible == 0 then
+            GameTooltip:AddLine(" ")
+            GameTooltip:AddLine(L.nothing, 0.6, 0.6, 0.6)
+        else
+            for _, category in ipairs(visible) do
+                AddCategory(category)
+            end
         end
     end
-    if not anyCat then AddCategory(LOOT) end
 
     local vendorTotal = SessionVendorTotal()
     if vendorTotal > 0 and TotalGold() > 0 then
@@ -460,7 +502,7 @@ local function FillTooltip()
     GameTooltip:Show()
 end
 
-local function ShowTooltip(owner, category)
+ShowTooltip = function(owner, category)
     tooltip.owner, tooltip.category = owner, category
     GameTooltip:SetOwner(owner, "ANCHOR_NONE")
     if (frame:GetBottom() or 0) > 260 then
@@ -492,23 +534,12 @@ end
 -- Display (dynamic category bars)
 ---------------------------------------------------------------------------
 local function HasSession()
-    return running or db.elapsed > 0 or TotalGold() > 0
+    return running or db.elapsed > 0 or TotalGold() > 0 or #VisibleCategories() > 0
 end
 
 local function State()
     if running then return "running" end
     return HasSession() and "paused" or "idle"
-end
-
-local function VisibleCategories()
-    local active = {}
-    for _, category in ipairs(CATEGORIES) do
-        if (db.gold[category] or 0) > 0 then
-            active[#active + 1] = category
-        end
-    end
-    if #active == 0 then return DEFAULT_BARS end
-    return active
 end
 
 local function Refresh()
@@ -542,7 +573,7 @@ local function Refresh()
     local visibleSet = {}
     for i, category in ipairs(visible) do
         visibleSet[category] = true
-        local bar, gold = bars[category], db.gold[category] or 0
+        local bar, gold = GetBar(category), db.gold[category] or 0
         local y = -(TITLE_HEIGHT + 47) - (i - 1) * (BAR_HEIGHT + BAR_GAP)
         bar:ClearAllPoints()
         bar:SetPoint("TOPLEFT", PAD, y)
@@ -556,10 +587,10 @@ local function Refresh()
         end
         bar:Show()
     end
-    for _, category in ipairs(CATEGORIES) do
+    for category, bar in pairs(bars) do
         if not visibleSet[category] then
-            bars[category]:SetValue(0)
-            bars[category]:Hide()
+            bar:SetValue(0)
+            bar:Hide()
         end
     end
     frame:SetHeight(BASE_HEIGHT + #visible * (BAR_HEIGHT + BAR_GAP))
@@ -616,25 +647,27 @@ end
 
 -- A finished session goes into db.history for the app; the item links are reduced to name and quality.
 local function Archive()
-    if db.elapsed < 1 and TotalGold() == 0 then return end
+    if db.elapsed < 1 and TotalGold() == 0 and #VisibleCategories() == 0 then return end
     local entry = {
         started = db.session.started, ended = db.session.lastActive or time(), archived = time(),
         elapsed = math.floor(db.elapsed), gold = {}, coin = {}, items = {},
         zones = db.session.zones, chars = db.session.chars, samples = db.session.samples,
     }
-    for _, category in ipairs(CATEGORIES) do
-        entry.gold[category] = math.floor((db.gold[category] or 0) + 0.5)
-        entry.coin[category] = db.coin[category] or 0
-        local list = {}
-        for _, item in ipairs(SortedItems(category)) do
-            list[#list + 1] = {
-                id = item.id, name = item.link:match("%[(.-)%]"), quality = item.quality,
-                count = item.count, value = math.floor(item.value + 0.5),
-                vendorValue = math.floor((item.vendorValue or 0) + 0.5),
-                source = item.source,
-            }
+    for _, category in ipairs(AllKnownCategories()) do
+        if HasActivity(category) then
+            entry.gold[category] = math.floor((db.gold[category] or 0) + 0.5)
+            entry.coin[category] = db.coin[category] or 0
+            local list = {}
+            for _, item in ipairs(SortedItems(category)) do
+                list[#list + 1] = {
+                    id = item.id, name = item.link:match("%[(.-)%]"), quality = item.quality,
+                    count = item.count, value = math.floor(item.value + 0.5),
+                    vendorValue = math.floor((item.vendorValue or 0) + 0.5),
+                    source = item.source,
+                }
+            end
+            entry.items[category] = list
         end
-        entry.items[category] = list
     end
     table.insert(db.history, entry)
     while #db.history > MAX_HISTORY do table.remove(db.history, 1) end
@@ -648,9 +681,9 @@ local function Reset()
     Archive()
     db.elapsed = 0
     db.session = NewSession()
-    for _, category in ipairs(CATEGORIES) do
+    for _, category in ipairs(AllKnownCategories()) do
         db.gold[category], db.coin[category] = 0, 0
-        wipe(db.items[category])
+        if db.items[category] then wipe(db.items[category]) else db.items[category] = {} end
     end
     Refresh()
 end
@@ -671,6 +704,7 @@ StaticPopupDialogs["GOLDPERHOUR_RESET"] = {
 ---------------------------------------------------------------------------
 local function CreditSessionMoney(category, copper)
     if not running then return end
+    ns.EnsureCategory(db, category)
     db.coin[category] = (db.coin[category] or 0) + copper
     db.gold[category] = (db.gold[category] or 0) + copper
     local zone, char = Where()
@@ -680,6 +714,7 @@ end
 
 local function CreditSessionItem(category, id, link, quality, quantity, value, vendorValue, source, zone)
     if not running then return end
+    ns.EnsureCategory(db, category)
     local _, char = Where()
     local entry = db.items[category][id]
     if not entry then
@@ -714,65 +749,21 @@ local function HandleLootItem(category, link, quantity, creditSession)
     end)
 end
 
----------------------------------------------------------------------------
--- Classification (Herbalism, Mining, Skinning, Fishing, Loot)
----------------------------------------------------------------------------
-local function SpellMatchesName(spellID, baseSpellID)
-    if not C_Spell or not C_Spell.GetSpellName then return false end
-    local baseName = C_Spell.GetSpellName(baseSpellID)
-    return baseName ~= nil and C_Spell.GetSpellName(spellID) == baseName
-end
-
-local function ClassifyGatherSpell(spellID)
-    if spellID == HERB_GATHERING or db.herbSpells[spellID] or SpellMatchesName(spellID, HERB_GATHERING) then
-        return HERB
-    end
-    if MINING_SPELLS[spellID] or db.miningSpells[spellID] or SpellMatchesName(spellID, MINING_BASE) then
-        return MINING
-    end
-    if spellID == SKINNING_BASE or SpellMatchesName(spellID, SKINNING_BASE) then
-        return SKINNING
-    end
-    if spellID == FISHING_BASE or SpellMatchesName(spellID, FISHING_BASE) then
-        return FISHING
-    end
-    return nil
-end
-
-local function AllSourcesMatch(slotCount, expectedPrefix)
-    local seen = false
-    for slot = 1, slotCount do
-        if LootSlotHasItem(slot) then
-            local guid = GetLootSourceInfo(slot)
-            if not guid or IsSecret(guid) or strsplit("-", guid) ~= expectedPrefix then return false end
-            seen = true
-        end
-    end
-    return seen
-end
-
-local function ClassifyLoot(slotCount)
-    if IsFishingLoot and IsFishingLoot() then return FISHING end
-    local recentCast = lastCast.kind and (GetTime() - lastCast.at <= CAST_WINDOW)
-    if not recentCast then return LOOT end
-    if lastCast.kind == FISHING then return FISHING end
-    if lastCast.kind == HERB and AllSourcesMatch(slotCount, "GameObject") then return HERB end
-    if lastCast.kind == MINING and AllSourcesMatch(slotCount, "GameObject") then return MINING end
-    if lastCast.kind == SKINNING and AllSourcesMatch(slotCount, "Creature") then return SKINNING end
-    return LOOT
-end
-
 -- LOOT_READY and LOOT_OPENED both land here and may repeat, so this must be idempotent.
-local function SnapshotLoot()
+local function SnapshotLoot(isFromItem)
     local slotCount = GetNumLootItems()
     if not loot.open then
         loot.open = true
+        loot.anyCleared = false
         wipe(loot.slots)
         if not running and Setting("autoStart") then Start() end
-        loot.category = ClassifyLoot(slotCount)
+        loot.category = ns.ClassifyLoot(slotCount, isFromItem)
         if debug then
-            Print("loot:", loot.category, "slots:", slotCount, "source:", (GetLootSourceInfo(1)))
+            Print("loot:", loot.category, "slots:", slotCount, "fromItem:", tostring(isFromItem), "source:", (GetLootSourceInfo(1)))
         end
+    elseif isFromItem and not loot.anyCleared then
+        -- LOOT_OPENED carries isFromItem=true after LOOT_READY; refine before any slot is cleared.
+        loot.category = ns.ClassifyLoot(slotCount, true)
     end
     for slot = 1, slotCount do
         if not loot.slots[slot] and GetLootSlotType(slot) == SLOT_ITEM then
@@ -924,31 +915,43 @@ function handlers.PLAYER_LOGOUT()
     db.updated = time()
 end
 
-function handlers.UNIT_SPELLCAST_SENT(unit, _, _, spellID)
+local function HandleSpellCast(unit, spellID)
     if unit ~= "player" then return end
-    local secret = IsSecret(spellID)
-    lastCast.at = GetTime()
-    lastCast.kind = (not secret) and ClassifyGatherSpell(spellID) or nil
-    if debug and not secret then
-        Print("cast:", spellID, C_Spell.GetSpellName(spellID), lastCast.kind and ("(" .. lastCast.kind .. ")") or "")
+    local kind = ns.OnSpellCast(spellID, db)
+    if debug and not IsSecret(spellID) then
+        Print("cast:", spellID, C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(spellID), kind and ("(" .. kind .. ")") or "")
     end
 end
 
-handlers.LOOT_READY = SnapshotLoot
-handlers.LOOT_OPENED = SnapshotLoot
+function handlers.UNIT_SPELLCAST_SENT(unit, _, _, spellID)
+    HandleSpellCast(unit, spellID)
+end
+
+function handlers.UNIT_SPELLCAST_SUCCEEDED(unit, _, spellID)
+    HandleSpellCast(unit, spellID)
+end
+
+function handlers.LOOT_READY()
+    SnapshotLoot(false)
+end
+
+function handlers.LOOT_OPENED(_, isFromItem)
+    SnapshotLoot(isFromItem)
+end
 
 function handlers.LOOT_SLOT_CLEARED(slot)
     local entry = loot.slots[slot]
     if not entry then return end
     loot.slots[slot] = nil
-    HandleLootItem(loot.category or LOOT, entry.link, entry.quantity, running)
+    loot.anyCleared = true
+    HandleLootItem(loot.category or ns.WorldCategory(), entry.link, entry.quantity, running)
 end
 
 function handlers.LOOT_CLOSED()
     -- Slots are wiped on the next open, so a late LOOT_SLOT_CLEARED still counts.
     loot.open = false
     loot.moneyUntil = GetTime() + MONEY_GRACE
-    lastCast.kind = nil
+    ns.ClearGatherCast()
 end
 
 function handlers.LOOT_ITEM_ROLL_WON(itemLink, rollQuantity)
@@ -1009,17 +1012,17 @@ end
 ---------------------------------------------------------------------------
 -- Interaction
 ---------------------------------------------------------------------------
-local function StartMoving()
+StartMoving = function()
     frame:StartMoving()
 end
 
-local function StopMoving()
+StopMoving = function()
     frame:StopMovingOrSizing()
     local point, _, relativePoint, x, y = frame:GetPoint()
     db.pos = { point, relativePoint, x, y }
 end
 
-local function HideTooltip()
+HideTooltip = function()
     GameTooltip:Hide()
 end
 
@@ -1032,18 +1035,6 @@ frame:SetScript("OnEnter", function(self)
     ShowTooltip(self)
 end)
 frame:SetScript("OnLeave", HideTooltip)
-
-for _, bar in pairs(bars) do
-    bar:SetScript("OnDragStart", StartMoving)
-    bar:SetScript("OnDragStop", StopMoving)
-    bar:SetScript("OnMouseUp", function(_, button)
-        if button == "RightButton" then ns.Stats.Toggle() end
-    end)
-    bar:SetScript("OnEnter", function(self)
-        ShowTooltip(self, self.category)
-    end)
-    bar:SetScript("OnLeave", HideTooltip)
-end
 
 local sinceRefresh = 0
 frame:SetScript("OnUpdate", function(_, dt)

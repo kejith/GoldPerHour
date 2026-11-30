@@ -767,15 +767,28 @@ local function RenderOverview()
     SetKpi(4, L.ahSales, ns.Money(p.ah.net), L.salesCount:format(p.ah.sales))
 
     local list = {}
-    for _, cat in ipairs(ns.CATEGORIES) do
-        local v = p.lootByCat[cat] or 0
+    local catEntries = {}
+    for cat, v in pairs(p.lootByCat or {}) do
         if v > 0 then
-            local share = p.lootTotal > 0 and (v / p.lootTotal) or 0
-            list[#list + 1] = {
-                cells = { (L[cat] or cat), ColorText("a8998a", L.loot), ns.Money(v), ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))) },
-                barShare = share,
-            }
+            catEntries[#catEntries + 1] = { cat = cat, v = v }
         end
+    end
+    table.sort(catEntries, function(a, b)
+        if a.v ~= b.v then return a.v > b.v end
+        local oa = ns.CategoryMeta and ns.CategoryMeta(a.cat).order or 999
+        local ob = ns.CategoryMeta and ns.CategoryMeta(b.cat).order or 999
+        if oa ~= ob then return oa < ob end
+        return a.cat < b.cat
+    end)
+    for _, entry in ipairs(catEntries) do
+        local cat, v = entry.cat, entry.v
+        local share = p.lootTotal > 0 and (v / p.lootTotal) or 0
+        local meta = ns.CategoryMeta and ns.CategoryMeta(cat)
+        list[#list + 1] = {
+            cells = { (L[cat] or cat), ColorText("a8998a", L.lootLabel or L.loot), ns.Money(v), ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))) },
+            barShare = share,
+            barColor = meta and meta.color or nil,
+        }
     end
     for _, pair in ipairs({
         { "ah", L.cfAh }, { "dungeon", L.cfDungeon }, { "loot", L.cfLoot }, { "quest", L.cfQuest },
@@ -1192,7 +1205,7 @@ local function RenderCashflow()
         end
         ConfigureTable(tableTop, {
             { label = L.statsDay, w = 0.18, align = "LEFT" },
-            { label = L.loot, w = 0.20, align = "RIGHT" },
+            { label = L.lootLabel or L.loot, w = 0.20, align = "RIGHT" },
             { label = L.ahSales, w = 0.18, align = "RIGHT" },
             { label = L.income .. " / " .. L.expense, w = 0.24, align = "RIGHT" },
             { label = L.net, w = 0.20, align = "RIGHT" },

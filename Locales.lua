@@ -4,8 +4,10 @@ local _, ns = ...
 
 local L = {
     title = "Gold per hour",
-    herb = "Herbs", mining = "Mining", skinning = "Skinning", fishing = "Fishing",
-    loot = "Loot", dungeon = "Dungeon",
+    herb = "Herbalism", mining = "Mining", skinning = "Skinning", fishing = "Fishing",
+    enchanting = "Enchanting", engineering = "Engineering", pickpocket = "Pickpocket",
+    treasure = "Treasure", dungeon = "Dungeon", raid = "Raid", loot = "Overworld",
+    lootLabel = "Loot",
     perHour = "per hour",
     warmup = "per hour after 1 minute",
     start = "Start", resume = "Resume", pause = "Pause", reset = "Reset", close = "Close",
@@ -105,8 +107,10 @@ local L = {
 local translations = {
     deDE = {
         title = "Gold pro Stunde",
-        herb = "Kräuter", mining = "Bergbau", skinning = "Kürschnern", fishing = "Angeln",
-        loot = "Loot", dungeon = "Dungeon",
+        herb = "Kräuterkunde", mining = "Bergbau", skinning = "Kürschnern", fishing = "Angeln",
+        enchanting = "Verzauberkunst", engineering = "Ingenieurskunst", pickpocket = "Taschendiebstahl",
+        treasure = "Truhen", dungeon = "Dungeon", raid = "Raid", loot = "Offene Welt",
+        lootLabel = "Loot",
         perHour = "pro Stunde",
         warmup = "pro Stunde ab 1 Minute",
         start = "Start", resume = "Weiter", pause = "Pause", reset = "Zurücksetzen", close = "Schließen",

@@ -278,13 +278,13 @@ function Ledger.RecordLootMoney(cat, copper, zone, charKey)
     end
 
     -- Book into cashflow income (skip individual mob coin rows in db.ledger to avoid noise).
-    local cfKind = (cat == "dungeon") and "dungeon" or "loot"
+    local cfKind = (cat == "dungeon" or cat == "raid") and "dungeon" or "loot"
     Ledger.RecordCashflow("in", cfKind, copper, nil, true)
 
     local run = db.activeRun
     if run then
         run.coin = (run.coin or 0) + copper
-        if cat == "dungeon" then
+        if cat == "dungeon" or cat == "raid" then
             run.dungeonCoin = (run.dungeonCoin or 0) + copper
         end
     end
@@ -369,29 +369,16 @@ function Ledger.CheckInstance()
     end
 end
 
--- Handle CHAT_MSG_MONEY (covers both solo loot coins and shared party/dungeon gold).
+-- Handle CHAT_MSG_MONEY (covers both solo loot coins and shared party/dungeon/raid gold).
 function Ledger.OnChatMsgMoney(text, lootState, onSessionMoney)
     if not db then return end
-    local copper, isSplit = Ledger.ParseMoneyText(text)
+    local copper = Ledger.ParseMoneyText(text)
     if copper <= 0 then return end
 
     local now = GetTime()
     local inLootWindow = lootState.open or now <= (lootState.moneyUntil or 0)
-    local inGroup = IsInGroup and IsInGroup()
-    local inInstance = false
-    if GetInstanceInfo then
-        local _, itype = GetInstanceInfo()
-        inInstance = (itype == "party" or itype == "raid")
-    end
-
-    local cat
-    if isSplit or (not inLootWindow and (inGroup or inInstance)) then
-        cat = "dungeon"
-    elseif inLootWindow then
-        cat = lootState.category or "loot"
-    else
-        cat = "loot"
-    end
+    local worldCat = ns.WorldCategory and ns.WorldCategory() or "loot"
+    local cat = (inLootWindow and lootState.category) or worldCat
 
     -- Deduplicate if PLAYER_MONEY already fired a split-second earlier for the exact same loot window coin.
     if recentLootMoney and (now - recentLootMoney.at) <= CLAIM_WINDOW and recentLootMoney.amount == copper then
@@ -406,7 +393,7 @@ function Ledger.OnChatMsgMoney(text, lootState, onSessionMoney)
     if onSessionMoney then onSessionMoney(cat, copper) end
 end
 
--- Handle LOOT_ITEM_ROLL_WON (items won via Need/Greed in dungeons without opening a loot window).
+-- Handle LOOT_ITEM_ROLL_WON (items won via Need/Greed in groups/dungeons/raids without opening a loot window).
 function Ledger.OnLootRollWon(link, qty, onSessionItem)
     if not db or not link or ns.IsSecret(link) then return end
     qty = (type(qty) == "number" and qty > 0) and qty or 1
@@ -414,6 +401,7 @@ function Ledger.OnLootRollWon(link, qty, onSessionItem)
     if item:IsItemEmpty() then return end
     local zone = ns.Where()
     local charKey = ns.CharKey()
+    local cat = ns.WorldCategory and ns.WorldCategory() or "dungeon"
     item:ContinueOnItemLoad(function()
         local id = item:GetItemID()
         local name = link:match("%[(.-)%]")
@@ -423,9 +411,9 @@ function Ledger.OnLootRollWon(link, qty, onSessionItem)
         if db.activeRun then
             db.activeRun.rollsWon = (db.activeRun.rollsWon or 0) + 1
         end
-        Ledger.RecordLootItem("dungeon", id, link, name, quality, qty, value, vendorValue, source, zone, charKey)
+        Ledger.RecordLootItem(cat, id, link, name, quality, qty, value, vendorValue, source, zone, charKey)
         if onSessionItem then
-            onSessionItem("dungeon", id, link, quality, qty, value, vendorValue, source, zone)
+            onSessionItem(cat, id, link, quality, qty, value, vendorValue, source, zone)
         end
     end)
 end
