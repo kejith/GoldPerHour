@@ -22,6 +22,7 @@ local DEFAULTS = {
     minDropQuality = 3,           -- minimum quality (3 = Rare) recorded in top drops
     minDropValue = 50000,         -- minimum copper value (5g) recorded in top drops
     trackAlways = true,           -- always record loot, cashflow, AH & runs in the background
+    language = "auto",            -- "auto" (game client), "en" or "de"; applied at the next /reload
 }
 
 local ADDON_ICON = "Interface\\Icons\\INV_Misc_Coin_01"
@@ -289,6 +290,7 @@ local function GetBar(category)
     local name = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     name:SetPoint("LEFT", icon, "RIGHT", 4, 0)
     name:SetText(L[category] or category)
+    bar.nameText = name
 
     bar.amount = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     bar.amount:SetPoint("RIGHT", -4, 0)
@@ -804,6 +806,13 @@ function handlers.ADDON_LOADED(name)
     db.session.samples = db.session.samples or {}
     db.version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version") or nil
 
+    -- The texts were set from the client's language when the files loaded; the setting may differ.
+    if db.settings.language ~= nil and db.settings.language ~= "auto" then
+        ns.SetLanguage(db.settings.language)
+        title:SetText(L.title)
+        for _, bar in pairs(bars) do bar.nameText:SetText(L[bar.category] or bar.category) end
+    end
+
     ns.Wealth.Init(db)
     ns.Ledger.Init(db)
     ns.Stats.Init(db)
@@ -832,6 +841,7 @@ local function ApplySettings(s)
     db.settings.scale = math.min(2, math.max(0.5, Setting("scale")))
     db.settings.tooltipItems = math.min(30, math.max(1, math.floor(Setting("tooltipItems"))))
     if db.settings.priceSource ~= "vendor" then db.settings.priceSource = "auctionator" end
+    if db.settings.language ~= "en" and db.settings.language ~= "de" then db.settings.language = "auto" end
     if db.settings.ahMinValue ~= nil then
         db.settings.ahMinValue = math.max(0, math.floor(db.settings.ahMinValue))
     end

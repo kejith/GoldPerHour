@@ -1325,6 +1325,14 @@ local function BuildSettingsBox(parent)
         function(v) db.settings.priceSource = v end,
         function(v) return v == "vendor" and L.setPriceVendor or L.setPriceAh end)
 
+    AddCycler(L.setLanguage, { "auto", "en", "de" },
+        function() return ns.Setting("language") end,
+        function(v)
+            db.settings.language = v
+            if ns.Print then ns.Print(L.languageReload) end
+        end,
+        function(v) return v == "en" and L.langEn or v == "de" and L.langDe or L.langAuto end)
+
     AddCycler(L.setScale, { 0.8, 0.9, 1, 1.1, 1.25, 1.5 },
         function() return ns.Setting("scale") end,
         function(v) db.settings.scale = v end,

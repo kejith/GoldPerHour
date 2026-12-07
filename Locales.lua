@@ -99,6 +99,9 @@ local L = {
     setDropQuality = "Top drop min. quality",
     setDropValue = "Top drop min. value",
     setAhMinValue = "BoE min. AH value",
+    setLanguage = "Language",
+    langAuto = "Automatic (game client)", langEn = "English", langDe = "Deutsch",
+    languageReload = "language changes after /reload",
     optOff = "Off",
     optMinutes = "%d min",
     q0 = "Poor", q1 = "Common", q2 = "Uncommon", q3 = "Rare", q4 = "Epic", q5 = "Legendary",
@@ -202,14 +205,35 @@ local translations = {
         setDropQuality = "Top-Drop Mindestqualität",
         setDropValue = "Top-Drop Mindestwert",
         setAhMinValue = "BoE Mindest-AH-Wert",
+        setLanguage = "Sprache",
+        langAuto = "Automatisch (Spielclient)", langEn = "English", langDe = "Deutsch",
+        languageReload = "Die Sprache ändert sich nach /reload",
         optOff = "Aus",
         optMinutes = "%d Min.",
         q0 = "Schlecht", q1 = "Gewöhnlich", q2 = "Ungewöhnlich", q3 = "Selten", q4 = "Episch", q5 = "Legendär",
     },
 }
 
-for key, text in pairs(translations[GetLocale()] or {}) do
-    L[key] = text
+-- The English texts stay as the base; a language overlays its own on top of them.
+local english = {}
+for key, text in pairs(L) do english[key] = text end
+
+local CHOICES = { auto = true, en = true, de = true }
+local LOCALE_OF = { en = "enUS", de = "deDE" }
+
+-- choice: "auto" follows the game client, "en" and "de" force a language (the setting `language`).
+-- L is changed in place, so every file that holds a reference to it sees the new texts.
+function ns.SetLanguage(choice)
+    if not CHOICES[choice] then choice = "auto" end
+    for key in pairs(L) do
+        if english[key] == nil then L[key] = nil end
+    end
+    for key, text in pairs(english) do L[key] = text end
+    local locale = LOCALE_OF[choice] or (choice == "auto" and GetLocale()) or "enUS"
+    for key, text in pairs(translations[locale] or {}) do
+        L[key] = text
+    end
 end
 
+ns.SetLanguage("auto")
 ns.L = L

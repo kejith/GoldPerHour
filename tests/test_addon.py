@@ -833,6 +833,24 @@ def test_locales():
     assert any("Zauber 99 zählt jetzt als Kräutersammeln" in p for p in out), out
     assert any("Zauber 88 zählt jetzt als Bergbau" in p for p in out), out
     assert any("<ID>" in p for p in out), out
+    # The setting `language` overrides the client: a German client with "en", an English one with "de".
+    for client, choice, perHour in (("deDE", "en", "per hour"), ("enUS", "de", "pro Stunde"),
+                                    ("deDE", "auto", "pro Stunde"), ("enUS", "auto", "per hour"),
+                                    ("deDE", "bogus", "pro Stunde")):
+        lua = new_runtime(client)
+        lua.execute('GoldPerHourDB = { settings = { language = "%s" } }' % choice)
+        ns = load_addon(lua)
+        assert ns.L.perHour == perHour, (client, choice, ns.L.perHour)
+        assert ns.L.herb == ("Herbalism" if perHour == "per hour" else "Kräuterkunde"), (client, choice)
+    # An app request sets it too, and a bad value falls back to automatic.
+    lua = new_runtime("deDE")
+    load_addon(lua, request='{ id = 1, settings = { language = "en" } }')
+    lua.execute('fire("PLAYER_ENTERING_WORLD", true, false)')
+    assert db(lua)["settings"]["language"] == "en"
+    lua = new_runtime("deDE")
+    load_addon(lua, request='{ id = 1, settings = { language = "xx" } }')
+    lua.execute('fire("PLAYER_ENTERING_WORLD", true, false)')
+    assert db(lua)["settings"]["language"] == "auto"
     print("ok test_locales")
 
 
