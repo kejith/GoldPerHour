@@ -17,6 +17,7 @@ Categories.lua
 Valuation.lua
 Wealth.lua
 Ledger.lua
+StatsWidgets.lua
 StatsFrame.lua
 Capture.lua
 GoldPerHour.lua
