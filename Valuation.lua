@@ -39,8 +39,8 @@ function ns.IsAuctionable(link, quality, classID, bindType)
             local ok, bound = pcall(C_Item.IsItemBindToAccount, link)
             if ok and bound then return false end
         end
-        if C_Item.IsItemBindToAccountUntilEquipped then
-            local ok, bound = pcall(C_Item.IsItemBindToAccountUntilEquipped, link)
+        if C_Item.IsItemBindToAccountUntilEquip then
+            local ok, bound = pcall(C_Item.IsItemBindToAccountUntilEquip, link)
             if ok and bound then return false end
         end
     end
@@ -50,7 +50,10 @@ end
 -- Only call once the item data is loaded.
 -- Returns: value (copper), vendorPrice (copper), quality, source ("auctionator" | "vendor").
 function ns.ItemValue(link)
-    local _, _, quality, _, _, _, _, _, _, _, sellPrice, classID, _, bindType = C_Item.GetItemInfo(link)
+    local name, _, quality, _, _, _, _, _, _, _, sellPrice, classID, _, bindType = C_Item.GetItemInfo(link)
+    if not name then
+        return 0, 0, nil, "vendor"
+    end
     sellPrice = sellPrice or 0
     if ns.Setting("priceSource") == "vendor" or not ns.IsAuctionable(link, quality, classID, bindType) then
         return sellPrice, sellPrice, quality, "vendor"

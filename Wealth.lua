@@ -10,10 +10,12 @@ local FINE_AGE = 7 * 86400
 local HOURLY_AGE = 30 * 86400
 local TRANSIT_MAX_AGE = 30 * 86400
 local COMPACT_THRESHOLD = 300
+local COMPACT_MIN_INTERVAL = 3600
 
 local db
 local debounceTimer
 local lastIntervalAt = 0
+local lastCompactAt = 0
 
 local function NormalizeName(s)
     if not s or s == "" then return "" end
@@ -135,6 +137,7 @@ function Wealth.Init(database)
     if #w.accountBank.history > COMPACT_THRESHOLD then
         w.accountBank.history = Wealth.CompactHistory(w.accountBank.history, nowTs)
     end
+    lastCompactAt = nowTs
 end
 
 function Wealth.Total()
@@ -180,6 +183,7 @@ end
 
 local function EnsureCharEntry(nowTs)
     local key, name, realm, classToken = ns.CharKey()
+    if name == "?" or key == "?" then return nil, nil end
     local entry = db.wealth.chars[key]
     if not entry then
         entry = { name = name, realm = realm, class = classToken, money = 0, updated = nowTs, history = {} }
@@ -193,6 +197,14 @@ local function EnsureCharEntry(nowTs)
     return key, entry
 end
 
+local function MaybeCompact(list, nowTs)
+    if #list > COMPACT_THRESHOLD and (nowTs - lastCompactAt) >= COMPACT_MIN_INTERVAL then
+        lastCompactAt = nowTs
+        return Wealth.CompactHistory(list, nowTs)
+    end
+    return list
+end
+
 function Wealth.Record(reason)
     if not db or not db.wealth then return end
     local money = GetMoney and GetMoney() or nil
@@ -201,28 +213,30 @@ function Wealth.Record(reason)
     PruneTransit(nowTs)
 
     local _, entry = EnsureCharEntry(nowTs)
+    if not entry then return end
     entry.money = money
     entry.updated = nowTs
     local force = (reason == "login" and #entry.history == 0)
-    if AppendPoint(entry.history, nowTs, money, force) and #entry.history > COMPACT_THRESHOLD then
-        entry.history = Wealth.CompactHistory(entry.history, nowTs)
+    if AppendPoint(entry.history, nowTs, money, force) then
+        entry.history = MaybeCompact(entry.history, nowTs)
     end
 
     local bank = Wealth.FetchAccountBank()
     if bank ~= nil then
-        db.wealth.accountBank.money = bank
-        db.wealth.accountBank.updated = nowTs
-        if AppendPoint(db.wealth.accountBank.history, nowTs, bank, false)
-            and #db.wealth.accountBank.history > COMPACT_THRESHOLD then
-            db.wealth.accountBank.history = Wealth.CompactHistory(db.wealth.accountBank.history, nowTs)
+        -- Avoid overwriting a known positive Warband balance with a transient 0 before ACCOUNT_MONEY fires on login.
+        if not (bank == 0 and reason == "login" and (db.wealth.accountBank.money or 0) > 0) then
+            db.wealth.accountBank.money = bank
+            db.wealth.accountBank.updated = nowTs
+            if AppendPoint(db.wealth.accountBank.history, nowTs, bank, false) then
+                db.wealth.accountBank.history = MaybeCompact(db.wealth.accountBank.history, nowTs)
+            end
         end
     end
 
     local total = Wealth.Total()
     local forceAcc = (reason == "login" and #db.wealth.accountHistory == 0)
-    if AppendPoint(db.wealth.accountHistory, nowTs, total, forceAcc)
-        and #db.wealth.accountHistory > COMPACT_THRESHOLD then
-        db.wealth.accountHistory = Wealth.CompactHistory(db.wealth.accountHistory, nowTs)
+    if AppendPoint(db.wealth.accountHistory, nowTs, total, forceAcc) then
+        db.wealth.accountHistory = MaybeCompact(db.wealth.accountHistory, nowTs)
     end
     lastIntervalAt = nowTs
     if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown() end
@@ -249,8 +263,10 @@ function Wealth.OnMoneyChanged()
     if type(money) == "number" and not ns.IsSecret(money) then
         local nowTs = time()
         local _, entry = EnsureCharEntry(nowTs)
-        entry.money = money
-        entry.updated = nowTs
+        if entry then
+            entry.money = money
+            entry.updated = nowTs
+        end
     end
     ScheduleRecord()
 end
@@ -274,12 +290,25 @@ function Wealth.OnTicker()
     end
 end
 
--- Flush any pending debounced snapshot (called safely before logout only if we already cached money).
+-- Flush any pending debounced snapshot into history using already-cached money (safe during PLAYER_LOGOUT).
 function Wealth.FlushPending()
+    local hadPending = debounceTimer ~= nil
     if debounceTimer and debounceTimer.Cancel then
         debounceTimer:Cancel()
         debounceTimer = nil
     end
+    if not hadPending or not db or not db.wealth then return end
+    local nowTs = time()
+    local _, entry = EnsureCharEntry(nowTs)
+    if entry and type(entry.money) == "number" then
+        AppendPoint(entry.history, nowTs, entry.money, false)
+    end
+    if db.wealth.accountBank and type(db.wealth.accountBank.money) == "number" and (db.wealth.accountBank.updated or 0) > 0 then
+        AppendPoint(db.wealth.accountBank.history, nowTs, db.wealth.accountBank.money, false)
+    end
+    local total = Wealth.Total()
+    AppendPoint(db.wealth.accountHistory, nowTs, total, false)
+    lastIntervalAt = nowTs
 end
 
 function Wealth.FindOwnChar(recipient)
@@ -316,19 +345,28 @@ function Wealth.OnMailSent(recipient, copper)
     return true, toKey
 end
 
--- Resolve an in-transit alt transfer when the receiving character loots the mail.
+-- Resolve an in-transit alt transfer when the receiving character loots the mail,
+-- or when returned/expired mail arrives back at the original sender.
 function Wealth.OnMailReceived(sender, copper)
     if not db or not db.wealth or not copper or copper <= 0 then return false end
     local myKey = ns.CharKey()
     local senderKey = sender and Wealth.FindOwnChar(sender) or nil
     local senderNorm = sender and NormalizeName(sender) or ""
+
+    local function matchesChar(charKey)
+        return (not sender or sender == "")
+            or (senderKey and charKey == senderKey)
+            or (NormalizeName(charKey) == senderNorm)
+            or (db.wealth.chars[charKey] and NormalizeName(db.wealth.chars[charKey].name) == senderNorm)
+    end
+
     for i, tr in ipairs(db.wealth.transit) do
-        if tr.to == myKey and tr.amount == copper then
-            local matchSender = (not sender or sender == "")
-                or (senderKey and tr.from == senderKey)
-                or (NormalizeName(tr.from) == senderNorm)
-                or (db.wealth.chars[tr.from] and NormalizeName(db.wealth.chars[tr.from].name) == senderNorm)
-            if matchSender then
+        if tr.amount == copper then
+            if tr.to == myKey and matchesChar(tr.from) then
+                table.remove(db.wealth.transit, i)
+                return true
+            end
+            if tr.from == myKey and matchesChar(tr.to) then
                 table.remove(db.wealth.transit, i)
                 return true
             end

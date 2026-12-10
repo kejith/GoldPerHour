@@ -10,5 +10,6 @@ ignore:
   - CONTRIBUTING.md
   - GEMINI.md
   - logo.png
+  - stylua.toml
   - docs
   - tests

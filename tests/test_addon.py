@@ -78,7 +78,9 @@ return function(name, v) return name .. " = " .. ser(v, "") .. "\n" end
 STUBS = r"""
 now, money, zone, locale = 100, 100000, "The Barrens", "enUS"
 charName, realmName, charClass = "Tester", "Everlook", "WARLOCK"
-inGroup, isFishing, isAFK = false, false, false
+inGroup, isFishing, isAFK, inRepair = false, false, false, false
+repairAllCost = 500
+secretValues = {}
 instanceInfo = { "Kalimdor", "none", 0, "", 0, 0, false, 0 }
 accountBankMoney = 250000
 loot = {}
@@ -88,6 +90,9 @@ sendMailMoney, sendMailPrice = 0, 30
 tickers = {}
 timers = {}
 handler = nil
+function issecretvalue(v) return v ~= nil and secretValues[v] == true end
+function InRepairMode() return inRepair end
+function GetRepairAllCost() return repairAllCost, repairAllCost > 0 end
 local function noop() end
 local function record(field) return function(self, v) rawset(self, field, v) end end
 local frameMeta = { __index = function(t, k)
@@ -150,13 +155,22 @@ LOOT_MONEY_SPLIT_GUILD = "Your share of the loot is %s (%s deposited to guild ba
 printed = {}
 function print(...) printed[#printed + 1] = table.concat({...}, " ") end
 
--- Hook system matching WoW's hooksecurefunc
-function hooksecurefunc(name, hookFn)
-  local orig = _G[name]
-  _G[name] = function(...)
-    local res = { orig(...) }
-    hookFn(...)
-    return table.unpack(res)
+-- Hook system matching WoW's hooksecurefunc (both global name and table + method forms)
+function hooksecurefunc(a, b, c)
+  if type(a) == "table" then
+    local orig = a[b]
+    a[b] = function(...)
+      local res = { orig(...) }
+      c(...)
+      return table.unpack(res)
+    end
+  else
+    local orig = _G[a]
+    _G[a] = function(...)
+      local res = { orig(...) }
+      b(...)
+      return table.unpack(res)
+    end
   end
 end
 
@@ -224,22 +238,32 @@ ITEMS = {
   [9904] = { name = "Warbound Token", q = 3, sell = 200, cls = 15, sub = 4, bind = 8, ah = 50000 },
   [9905] = { name = "Cheap BoE Sword", q = 2, sell = 960, cls = 2, sub = 7, bind = 2, ah = 1000 },
   [9906] = { name = "Epic BoE Ring", q = 4, sell = 20000, cls = 4, sub = 0, bind = 2, ah = 100000 },
+  [9907] = { name = "Dynamic Warbound Belt", q = 3, sell = 300, cls = 4, sub = 1, bind = 2, ah = 40000, wuEquip = true },
 }
 
 C_Item = {
-  GetItemInfo = function(link)
-    local id = tonumber(link:match("item:(%d+)"))
-    local it = ITEMS[id] or ITEMS[2447]
-    return it.name, link, it.q, 5, 0, "", "", 20, "", 0, it.sell, it.cls, it.sub or 0, it.bind
-  end,
-  GetItemIconByID = function() return 134400 end,
-  GetItemInfoInstant = function(nameOrLink)
-    local id = tonumber(tostring(nameOrLink):match("item:(%d+)"))
-    if not id then
+  GetItemInfo = function(linkOrName)
+    local id = type(linkOrName) == "number" and linkOrName or tonumber(tostring(linkOrName):match("item:(%d+)"))
+    if not id and type(linkOrName) == "string" then
       for k, it in pairs(ITEMS) do
-        if it.name == nameOrLink then id = k break end
+        if it.name == linkOrName then id = k break end
       end
     end
+    local it = id and ITEMS[id]
+    if not it then return nil end
+    local outLink = (type(linkOrName) == "string" and linkOrName:find("item:", 1, true))
+      and linkOrName or ("|cffffffff|Hitem:" .. id .. "::::::::20:::::|h[" .. it.name .. "]|h|r")
+    return it.name, outLink, it.q, 5, 0, "", "", 20, "", 0, it.sell, it.cls, it.sub or 0, it.bind
+  end,
+  GetItemIconByID = function() return 134400 end,
+  GetItemQualityByID = function(id) return ITEMS[id] and ITEMS[id].q or nil end,
+  IsItemBindToAccountUntilEquip = function(link)
+    local id = tonumber(tostring(link):match("item:(%d+)"))
+    return id and ITEMS[id] and ITEMS[id].wuEquip == true or false
+  end,
+  -- Realistic WoW API: GetItemInfoInstant only accepts itemID or itemLink, never a bare item name.
+  GetItemInfoInstant = function(idOrLink)
+    local id = type(idOrLink) == "number" and idOrLink or tonumber(tostring(idOrLink):match("item:(%d+)"))
     local it = id and ITEMS[id]
     if it then
       return id, "", "", "", 134400, it.cls, it.sub or 0
@@ -285,6 +309,14 @@ function RepairAllItems(useGuild) end
 C_AuctionHouse = {
   GetNumOwnedAuctions = function() return #ownedAuctions end,
   GetOwnedAuctionInfo = function(i) return ownedAuctions[i] end,
+  GetItemKeyInfo = function(key)
+    local it = key and key.itemID and ITEMS[key.itemID]
+    return it and { itemName = it.name } or nil
+  end,
+  PostItem = function() end,
+  PostCommodity = function() end,
+  ConfirmPostItem = function() end,
+  ConfirmPostCommodity = function() end,
 }
 """
 
@@ -859,11 +891,14 @@ def test_window_and_stats_frame():
     ns = load_addon(lua)
     ui = ns.ui
     lua.globals().UI = ui
+    lua.globals().NS = ns
     lua.execute('fire("PLAYER_ENTERING_WORLD", true, false)')
 
     def refresh(seconds=0):
-        lua.execute(f"now = now + {seconds}; UI.frame.scripts.OnUpdate(UI.frame, 1)")
+        lua.execute(f"now = now + {seconds}; if UI.frame.scripts.OnUpdate then UI.frame.scripts.OnUpdate(UI.frame, 1) else NS.RefreshHUD() end")
 
+    # Idle: OnUpdate should be detached to avoid wasted per-frame work.
+    assert lua.eval("UI.frame.scripts.OnUpdate == nil")
     refresh()
     assert ui.state == "idle", ui.state
     assert "Press start to count your gold" in ui.session.text and ui.clock.text == ""
@@ -871,6 +906,7 @@ def test_window_and_stats_frame():
     assert ui.reset.enabled is False and ui.toggle.normal.endswith("NextPage-Up")
 
     lua.execute("UI.toggle.scripts.OnClick(UI.toggle)")
+    assert lua.eval("UI.frame.scripts.OnUpdate ~= nil")
     mob_loot(lua)
     refresh(30)
     assert ui.state == "running" and db(lua)["elapsed"] == 0
@@ -882,24 +918,36 @@ def test_window_and_stats_frame():
     refresh(60)
     assert ui.perHour.text == "134000" and ui.perHourLabel.text == "per hour", ui.perHour.text
 
-    # Tooltips, compact footer & 6-tab stats dashboard
+    # Tooltips, compact footer, compartment click & 6-tab stats dashboard
     assert "Today:" in ui.footerLeft.text and "Account:" in ui.footerRight.text
     lua.execute("""UI.frame.scripts.OnEnter(UI.frame, true); UI.bars.loot.scripts.OnEnter(UI.bars.loot, true)
       UI.toggle.scripts.OnEnter(UI.toggle, true); UI.reset.scripts.OnEnter(UI.reset, true)
-      UI.close.scripts.OnEnter(UI.close, true); UI.stats.scripts.OnEnter(UI.stats, true)""")
+      UI.close.scripts.OnEnter(UI.close, true); UI.stats.scripts.OnEnter(UI.stats, true)
+      GoldPerHour_OnAddonCompartmentEnter("GoldPerHour", UI.frame)
+      GoldPerHour_OnAddonCompartmentLeave()""")
     lua.execute('UI.frame.scripts.OnMouseUp(UI.frame, "RightButton")')
     assert ns.statsUi.frame.shown is True
     for tab in ("overview", "wealth", "loot", "ah", "cashflow", "settings"):
         ns.Stats.Show(tab)
     assert ns.statsUi.kpis[1].value.text is not None
-    # Scroll wheel + mouseover on first row work without errors
+    # Live language switch updates Dashboard & Reset popup immediately without /reload
+    lua.execute('GoldPerHourDB.settings.language = "de"; NS.ApplyLanguage()')
+    assert ns.statsUi.tabs.wealth.label.text == "Vermögen"
+    assert lua.globals().StaticPopupDialogs["GOLDPERHOUR_RESET"]["text"] == "GoldPerHour-Sitzung zurücksetzen?"
+    lua.execute('GoldPerHourDB.settings.language = "en"; NS.ApplyLanguage()')
+    assert ns.statsUi.tabs.wealth.label.text == "Wealth"
+    # Scroll wheel + resize + mouseover on first row work without errors
     ns.Stats.Show("overview")
-    lua.execute("ns_stats = ...; ns_stats.frame.scripts.OnMouseWheel(ns_stats.frame, -1); ns_stats.rows[1].scripts.OnEnter(ns_stats.rows[1])", ns.statsUi)
+    lua.execute("""ns_stats = ...
+      ns_stats.frame.scripts.OnSizeChanged(ns_stats.frame, 740, 500)
+      ns_stats.frame.scripts.OnMouseWheel(ns_stats.frame, -1)
+      ns_stats.rows[1].scripts.OnEnter(ns_stats.rows[1])""", ns.statsUi)
     lua.globals().SlashCmdList.GOLDPERHOUR("stats")  # toggle off
     assert ns.statsUi.frame.shown is False
 
-    # Pause, reset, close
+    # Pause detaches OnUpdate, reset, close
     lua.execute("UI.toggle.scripts.OnClick(UI.toggle)")
+    assert lua.eval("UI.frame.scripts.OnUpdate == nil")
     refresh(100)
     assert ui.state == "paused" and db(lua)["elapsed"] == 90
     lua.globals().SlashCmdList.GOLDPERHOUR("reset")
@@ -907,6 +955,157 @@ def test_window_and_stats_frame():
     lua.execute("UI.close.scripts.OnClick(UI.close)")
     assert db(lua)["hidden"] is True and ui.frame.shown is False
     print("ok test_window_and_stats_frame")
+
+
+def test_edge_cases_and_fixes():
+    """Verifies review fixes: Warbound API, cancelled casts, guild split parsing, AH hooks/net, queues, runs & pruning."""
+    lua = new_runtime()
+    ns = load_addon(lua)
+    lua.execute('fire("PLAYER_ENTERING_WORLD", true, false); flushTimers()')
+
+    # 1. Dynamic Warbound-until-equip item (C_Item.IsItemBindToAccountUntilEquip) falls back to vendor
+    wu_link = make_link(9907, "Dynamic Warbound Belt", "ff0070dd")
+    val, vval, _, src = ns.ItemValue(wu_link)
+    assert val == 300 and vval == 300 and src == "vendor", (val, vval, src)
+
+    # 2. Cancelled Disenchant / interrupted Skinning / cancelled Fishing must not misclassify subsequent mob loot
+    lua.execute('SlashCmdList.GOLDPERHOUR("start")')
+    lua.execute(f"""
+      fire("UNIT_SPELLCAST_SENT", "player", nil, nil, 13262) -- Disenchant started then abandoned
+      loot = {{ {{ link = {LINK!r}, qty = 1, guid = "Creature-0-1-2-3-4-99" }} }}
+      fire("LOOT_READY"); fire("LOOT_SLOT_CLEARED", 1); loot = {{}}; fire("LOOT_CLOSED")
+
+      fire("UNIT_SPELLCAST_SENT", "player", nil, nil, 8613)
+      fire("UNIT_SPELLCAST_INTERRUPTED", "player", nil, 8613)
+      loot = {{ {{ link = {LINK!r}, qty = 1, guid = "Creature-0-1-2-3-4-100" }} }}
+      fire("LOOT_READY"); fire("LOOT_SLOT_CLEARED", 1); loot = {{}}; fire("LOOT_CLOSED")
+
+      fire("UNIT_SPELLCAST_SENT", "player", nil, nil, 7620) -- Fishing cancelled
+      loot = {{ {{ link = {LINK!r}, qty = 1, guid = "Creature-0-1-2-3-4-101" }} }}
+      fire("LOOT_READY"); fire("LOOT_SLOT_CLEARED", 1); loot = {{}}; fire("LOOT_CLOSED")
+    """)
+    d = db(lua)
+    assert d["gold"]["enchanting"] == 0 and d["gold"]["skinning"] == 0 and d["gold"]["fishing"] == 0
+    assert d["gold"]["loot"] == 3 * 950, d["gold"]
+
+    # 3. LOOT_MONEY_SPLIT_GUILD + thousands separators parse cleanly and deduplicate with PLAYER_MONEY
+    assert ns.Ledger.ParseMoneyText("Your share of the loot is 1 Gold (10 Silver deposited to guild bank).") == 10000
+    assert ns.Ledger.ParseMoneyText("You loot 1,250 Gold 5 Silver") == 12500500
+    lua.execute("""
+      fire("CHAT_MSG_MONEY", "Your share of the loot is 1 Gold (10 Silver deposited to guild bank).")
+      money = money + 10000; fire("PLAYER_MONEY")
+    """)
+    assert db(lua)["coin"]["loot"] == 10000, db(lua)["coin"]
+
+    # 4. AH PostCommodity hook arms deposit BEFORE PLAYER_MONEY; AH sale excludes refunded deposit from ah.net & resolves itemID
+    lua.execute("""
+      fire("AUCTION_HOUSE_SHOW")
+      C_AuctionHouse.PostCommodity()
+      money = money - 200; fire("PLAYER_MONEY")
+      fire("AUCTION_HOUSE_CLOSED")
+
+      -- Rapid multi-mail TakeInboxMoney(1); TakeInboxMoney(2) with refunded deposit (10000 + 200 - 500 = 9700)
+      fire("MAIL_SHOW")
+      inbox = {
+        { sender = "Auction House", subject = "Auction successful", money = 9700,
+          invoiceType = "seller", itemName = "Peacebloom", playerName = "Alice",
+          bid = 10000, deposit = 200, consignment = 500, count = 10 },
+        { sender = "Friend", subject = "Gift", money = 500 },
+      }
+      TakeInboxMoney(1)
+      TakeInboxMoney(2)
+      money = money + 9700; fire("PLAYER_MONEY")
+      money = money + 500; fire("PLAYER_MONEY")
+      -- C.O.D. outgoing mail inside mailbox context
+      money = money - 300; fire("PLAYER_MONEY")
+      fire("MAIL_CLOSED")
+    """)
+    day = next(iter(db(lua)["daily"].values()))
+    assert day["cashflow"]["expense"]["ahDeposit"] == 200 and day["ah"]["buys"] == 0
+    assert day["ah"]["net"] == 9500 and day["ah"]["deposit"] == 200, day["ah"]
+    assert day["cashflow"]["income"]["ah"] == 9700 and day["cashflow"]["income"]["mail"] == 500
+    assert day["cashflow"]["expense"]["mail"] == 300
+    ah_entries = [e for e in values(db(lua)["ledger"]) if e["kind"] == "ah" and e["dir"] == "in"]
+    assert ah_entries[-1]["itemID"] == 2447, ah_entries[-1]
+
+    # 5. Single-item repair (InRepairMode) + 0-cost RepairAllItems does not misclassify vendor buy
+    lua.execute("""
+      fire("MERCHANT_SHOW")
+      repairAllCost = 0
+      RepairAllItems(false)
+      money = money - 120; fire("PLAYER_MONEY") -- vendor buy, not repair!
+      inRepair = true
+      money = money - 450; fire("PLAYER_MONEY") -- single-item repair
+      inRepair = false
+      fire("MERCHANT_CLOSED")
+    """)
+    day = next(iter(db(lua)["daily"].values()))
+    assert day["cashflow"]["expense"]["vendor"] == 120 and day["cashflow"]["expense"]["repair"] == 450
+
+    # 6. Returned alt mail resolves transit without external mail income; FlushPending writes history before logout
+    lua.execute("""
+      GoldPerHourDB.wealth.chars["Bankalt-Everlook"] = { name = "Bankalt", realm = "Everlook", class = "MAGE", money = 50000, updated = time(), history = {} }
+      fire("MAIL_SHOW")
+      sendMailMoney = 10000; sendMailPrice = 30
+      SendMail("Bankalt", "Gold", "")
+      money = money - 10030; fire("PLAYER_MONEY")
+      -- Bankalt returns mail back to Tester
+      inbox = { { sender = "Bankalt", subject = "Returned: Gold", money = 10000 } }
+      TakeInboxMoney(1)
+      money = money + 10000; fire("PLAYER_MONEY")
+      fire("MAIL_CLOSED")
+      now = now + 10
+      money = money + 777; fire("PLAYER_MONEY") -- inside 2s debounce window (not flushed yet)
+      fire("PLAYER_LOGOUT")
+    """)
+    d = db(lua)
+    assert len(values(d["wealth"]["transit"])) == 0
+    assert next(iter(d["daily"].values()))["cashflow"]["income"]["mail"] == 500  # returned alt mail excluded
+    tester_hist = values(d["wealth"]["chars"]["Tester-Everlook"]["history"])
+    assert tester_hist[-1][1] == lua.globals().money, tester_hist[-1]
+
+    # 7. Cross-character activeRun uses lastActivity (not 12h later!) & daily items older than 90d are pruned
+    lua.execute("""
+      GoldPerHourDB.daily["2020-01-01"] = { loot = { loot = { v = 5000, vv = 100, c = 0 } }, items = { [2447] = { id = 2447, name = "Peacebloom", n = 5, v = 5000 } } }
+      GoldPerHourDB.activeRun = { started = time() - 600, lastActivity = time() - 300, instance = "Deadmines", instanceID = 36, difficulty = "Normal", char = "Tester-Everlook", coin = 500, lootValue = 1000, vendorValue = 100, items = {} }
+      charName = "Bankalt"; now = now + 43200 -- 12 hours later on another char outside dungeon
+      instanceInfo = { "Kalimdor", "none", 0, "", 0, 0, false, 0 }
+    """)
+    load_addon(lua)
+    lua.execute('fire("PLAYER_ENTERING_WORLD", true, false)')
+    d = db(lua)
+    assert d["daily"]["2020-01-01"]["items"] == {} and d["daily"]["2020-01-01"]["loot"]["loot"]["v"] == 5000
+    runs = values(d["runs"])
+    assert len(runs) == 1 and runs[0]["elapsed"] == 300, runs[0]
+
+    # 8. Secret AFK guard does not throw
+    lua.execute("""
+      local s = "secret_afk"
+      secretValues[s] = true
+      isAFK = s
+    """)
+    ns.Ledger.TickZone(60)
+    lua.execute("isAFK = false")
+
+    # 9. AppRequest disabling resumeAfterReload + changing language takes effect on first /reload
+    lua.execute('charName = "Tester"; SlashCmdList.GOLDPERHOUR("start"); now = now + 10; fire("PLAYER_LOGOUT")')
+    ns2 = load_addon(lua, request='{ id = 50, settings = { resumeAfterReload = false, language = "de" } }')
+    lua.execute('fire("PLAYER_ENTERING_WORLD", false, true)')
+    assert ns2.ui.state == "paused" and ns2.L.perHour == "pro Stunde"
+
+    # 10. Capture invalid view does not start capture, and logout restores screenshotFormat
+    lua.execute("""
+      cvars = { screenshotFormat = "jpeg" }
+      C_CVar = { GetCVar = function(k) return cvars[k] end, SetCVar = function(k, v) cvars[k] = v end }
+      function Screenshot() end
+    """)
+    lua.globals().SlashCmdList.GOLDPERHOUR("capture invalidview")
+    assert not ns2.Capture.IsRunning() and lua.globals().cvars["screenshotFormat"] == "jpeg"
+    lua.globals().SlashCmdList.GOLDPERHOUR("capture hud")
+    assert ns2.Capture.IsRunning() and lua.globals().cvars["screenshotFormat"] == "png"
+    lua.execute('fire("PLAYER_LOGOUT")')
+    assert not ns2.Capture.IsRunning() and lua.globals().cvars["screenshotFormat"] == "jpeg"
+    print("ok test_edge_cases_and_fixes")
 
 
 def test_capture():
@@ -982,6 +1181,7 @@ if __name__ == "__main__":
     test_login_does_not_resume()
     test_locales()
     test_window_and_stats_frame()
+    test_edge_cases_and_fixes()
     test_capture()
     test_toc()
     if "--dump" in sys.argv:

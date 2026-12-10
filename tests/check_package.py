@@ -11,7 +11,10 @@ import zipfile
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 NAME = os.path.splitext(os.path.basename(glob.glob(os.path.join(ROOT, "*.toc"))[0]))[0]
-NOT_SHIPPED = ("tests/", "docs/", ".github/", "README.md", "GEMINI.md", ".pkgmeta", ".git")
+NOT_SHIPPED = (
+    "tests/", "docs/", ".github/", "README.md", "CONTRIBUTING.md",
+    "GEMINI.md", "logo.png", "stylua.toml", ".pkgmeta", ".git",
+)
 
 
 def check(path):
@@ -28,9 +31,12 @@ def check(path):
                   if line.strip() and not line.strip().startswith("#")]
         missing = [f for f in listed if f not in inner]
         assert not missing, f"listed in the .toc but not in the zip: {missing}"
+        unlisted_lua = [f for f in inner if f.endswith((".lua", ".xml")) and f not in listed]
+        assert not unlisted_lua, f"unreferenced Lua/XML files in the zip: {unlisted_lua}"
         extra = [n for n in inner if n.startswith(NOT_SHIPPED)]
         assert not extra, f"development files in the zip: {extra}"
-        version = next(line.split(":", 1)[1].strip() for line in toc.splitlines() if line.startswith("## Version:"))
+        version = next((line.split(":", 1)[1].strip() for line in toc.splitlines() if line.startswith("## Version:")), None)
+        assert version, f"## Version: missing in {NAME}.toc"
     print(f"ok {os.path.basename(path)}: {NAME} {version}, {len(inner)} files")
 
 

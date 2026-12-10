@@ -178,6 +178,7 @@ end
 
 local function Duration(sec)
     sec = math.max(0, math.floor(sec or 0))
+    if sec > 0 and sec < 60 then return ("%ds"):format(sec) end
     local h = math.floor(sec / 3600)
     local m = math.floor((sec % 3600) / 60)
     if h > 0 then return ("%dh %02dm"):format(h, m) end
@@ -229,13 +230,18 @@ local function BuildChart(parent)
     headAccent:SetSize(2, 24)
     divider(box, "TOPLEFT", 1, -25, "TOPRIGHT", -1, -25, THEME.line)
 
-    box.heading = box:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    box.heading:SetPoint("TOPLEFT", 10, -7)
-    box.heading:SetTextColor(THEME.gold[1], THEME.gold[2], THEME.gold[3])
-
     box.hint = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     box.hint:SetPoint("TOPRIGHT", -10, -7)
+    box.hint:SetJustifyH("RIGHT")
+    box.hint:SetWordWrap(false)
     box.hint:SetTextColor(THEME.dim[1], THEME.dim[2], THEME.dim[3])
+
+    box.heading = box:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    box.heading:SetPoint("TOPLEFT", 10, -7)
+    box.heading:SetPoint("RIGHT", box.hint, "LEFT", -8, 0)
+    box.heading:SetJustifyH("LEFT")
+    box.heading:SetWordWrap(false)
+    box.heading:SetTextColor(THEME.gold[1], THEME.gold[2], THEME.gold[3])
 
     local plot = CreateFrame("Frame", nil, box)
     plot:SetPoint("TOPLEFT", CHART_AXIS_W, -32)
@@ -297,21 +303,35 @@ local function BuildChart(parent)
         GameTooltip:Show()
     end
 
-    plot:SetScript("OnEnter", UpdateHover)
-    plot:SetScript("OnUpdate", function()
-        if plot.IsMouseOver and plot:IsMouseOver() then UpdateHover() end
-    end)
-    plot:SetScript("OnLeave", function()
+    local function ClearHover()
+        plot:SetScript("OnUpdate", nil)
         plot.hovered = nil
         plot.marker:Hide()
         plot.hoverDot:Hide()
-        GameTooltip:Hide()
+        if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(plot) then
+            GameTooltip:Hide()
+        end
+    end
+
+    local function OnPlotUpdate()
+        if plot.IsMouseOver and plot:IsMouseOver() then
+            UpdateHover()
+        else
+            ClearHover()
+        end
+    end
+
+    plot:SetScript("OnEnter", function()
+        UpdateHover()
+        plot:SetScript("OnUpdate", OnPlotUpdate)
     end)
+    plot:SetScript("OnLeave", ClearHover)
+    plot:SetScript("OnHide", ClearHover)
     box:Hide()
     return box
 end
 
-local function DrawWealthChart(chartBox, curW, wealthPeriod, wealthPeriods, rawPts, labelText)
+local function DrawWealthChart(chartBox, curW, wealthPeriod, wealthPeriods, rawPts, labelText, boxH)
     local plot = chartBox.plot
     plot.textures:reset()
     plot.lines:reset()
@@ -320,33 +340,37 @@ local function DrawWealthChart(chartBox, curW, wealthPeriod, wealthPeriods, rawP
     plot.hoverDot:Hide()
     plot.hovered = nil
     plot.pts = nil
+    if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(plot) then
+        GameTooltip:Hide()
+    end
     chartBox.seriesLabel = labelText
     chartBox.heading:SetText(labelText)
     chartBox.hint:SetText(ns.L.chartHint)
 
+    local secs = 0
+    for _, p in ipairs(wealthPeriods) do
+        if p.key == wealthPeriod then secs = p.secs break end
+    end
+
     local pts = {}
     if type(rawPts) == "table" and #rawPts > 0 then
-        local secs = 0
-        for _, p in ipairs(wealthPeriods) do
-            if p.key == wealthPeriod then secs = p.secs break end
-        end
-        local lastT = rawPts[#rawPts][1] or time()
-        local cutoff = secs > 0 and (lastT - secs) or 0
+        local cutoff = secs > 0 and (time() - secs) or 0
         for _, pt in ipairs(rawPts) do
             if pt[1] >= cutoff then pts[#pts + 1] = pt end
         end
-        if #pts < 2 and #rawPts >= 2 then pts = rawPts end
     end
 
     if #pts < 2 then
-        plot.empty:SetText(ns.L.chartEmpty)
+        local hasAny = type(rawPts) == "table" and #rawPts >= 2
+        plot.empty:SetText((secs > 0 and hasAny and ns.L.chartNoPeriodData) or ns.L.chartEmpty)
         plot.empty:Show()
         return
     end
     plot.empty:Hide()
 
-    local pw = (curW - 2 * PAD) - CHART_AXIS_W - 16
-    local ph = CHART_H - 18
+    local effectiveBoxH = boxH or (CHART_H + 34)
+    local pw = math.max(120, (curW - 2 * PAD) - CHART_AXIS_W - 16)
+    local ph = math.max(56, effectiveBoxH - 52)
     plot.plotW, plot.plotH = pw, ph
 
     local tMin, tMax = pts[1][1], pts[#pts][1]
@@ -377,7 +401,7 @@ local function DrawWealthChart(chartBox, curW, wealthPeriod, wealthPeriods, rawP
     end
 
     local screenPts = {}
-    local step = math.max(1, math.floor(#pts / 80))
+    local step = math.max(1, math.ceil(#pts / 80))
     for i = 1, #pts, step do
         local pt = pts[i]
         local px = (pt[1] - tMin) / (tMax - tMin) * pw

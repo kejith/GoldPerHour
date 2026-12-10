@@ -8,6 +8,7 @@ ns.Ledger = Ledger
 local MAX_LEDGER = 1000
 local MAX_RUNS = 200
 local MAX_DROPS = 200
+local DAILY_ITEM_RETENTION_DAYS = 90
 local MAIL_GRACE = 5
 local CLAIM_WINDOW = 0.6
 local QUEST_WINDOW = 2.0
@@ -16,6 +17,7 @@ local REPAIR_WINDOW = 1.5
 
 local db
 local hooksInstalled = false
+local itemNameToID = {}
 
 -- Transient interaction state used to classify PLAYER_MONEY deltas accurately.
 local ui = {
@@ -29,10 +31,10 @@ local ui = {
     guildBank = false,
 }
 
-local pendingMail = nil
+local pendingMails = {}
 local pendingSendMail = nil
 local pendingQuest = nil
-local claimedChatMoney = nil
+local claimedChatMoneys = {}
 local recentLootMoney = nil
 local ahDepositUntil = 0
 local repairUntil = 0
@@ -45,51 +47,71 @@ local function FormatToPattern(fmt, fallback)
     return escaped
 end
 
-local function EscapeSplitPattern(fmt)
-    if type(fmt) ~= "string" or fmt == "" then return nil end
-    local escaped = fmt:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
-    escaped = escaped:gsub("%%%%s", ".+")
-    return "^" .. escaped .. "$"
-end
-
 local GOLD_PAT, SILVER_PAT, COPPER_PAT
-local SPLIT_PATS = {}
 
 local function InitPatterns()
     GOLD_PAT = FormatToPattern(_G.GOLD_AMOUNT, "(%d+)%s*[Gg]old")
     SILVER_PAT = FormatToPattern(_G.SILVER_AMOUNT, "(%d+)%s*[Ss]il[bv]er")
     COPPER_PAT = FormatToPattern(_G.COPPER_AMOUNT, "(%d+)%s*[CKck][ou]p[pf]er")
-    SPLIT_PATS = {}
-    for _, gName in ipairs({ "LOOT_MONEY_SPLIT", "LOOT_MONEY_SPLIT_GUILD", "LOOT_MONEY_REFUND" }) do
-        local p = EscapeSplitPattern(_G[gName])
-        if p then SPLIT_PATS[#SPLIT_PATS + 1] = p end
-    end
 end
 
 function Ledger.ParseMoneyText(text)
-    if type(text) ~= "string" or text == "" or ns.IsSecret(text) then return 0, false end
+    if type(text) ~= "string" or text == "" or ns.IsSecret(text) then return 0 end
     if not GOLD_PAT then InitPatterns() end
-    -- Strip texture strings or commas/dots inside formatted numbers if any.
-    local clean = text:gsub("|T.-|t", "")
+    -- Strip texture strings, parenthetical guild-bank deposits, and thousands separators inside numbers.
+    local clean = text:gsub("|T.-|t", ""):gsub("%b()", "")
+    local changed = 1
+    while changed > 0 do
+        clean, changed = clean:gsub("(%d)[,%.](%d%d%d)", "%1%2")
+    end
     local g = tonumber(clean:match(GOLD_PAT)) or 0
     local s = tonumber(clean:match(SILVER_PAT)) or 0
     local c = tonumber(clean:match(COPPER_PAT)) or 0
-    local copper = g * 10000 + s * 100 + c
+    return g * 10000 + s * 100 + c
+end
 
-    local isSplit = false
-    for _, pat in ipairs(SPLIT_PATS) do
-        if clean:match(pat) then
-            isSplit = true
-            break
+local function CacheItemName(name, id)
+    if type(name) == "string" and name ~= "" and type(id) == "number" and id > 0 then
+        itemNameToID[name] = id
+    end
+end
+
+local function ResolveItemID(name, link)
+    if type(link) == "string" then
+        local id = tonumber(link:match("item:(%d+)"))
+        if id then return id end
+    end
+    if type(name) ~= "string" or name == "" then return nil end
+    if itemNameToID[name] then return itemNameToID[name] end
+    if C_Item and C_Item.GetItemInfo then
+        local ok, _, itemLink = pcall(C_Item.GetItemInfo, name)
+        if ok and type(itemLink) == "string" then
+            local id = tonumber(itemLink:match("item:(%d+)"))
+            if id then
+                CacheItemName(name, id)
+                return id
+            end
         end
     end
-    if not isSplit then
-        local lower = clean:lower()
-        if lower:find("share of the loot", 1, true) or lower:find("anteil an der beute", 1, true) then
-            isSplit = true
+    return nil
+end
+
+local function PruneOldDailyItems()
+    if not db or not db.daily then return end
+    local cutoff = Ledger.DayKey(time() - DAILY_ITEM_RETENTION_DAYS * 86400)
+    for dayKey, d in pairs(db.daily) do
+        if type(dayKey) == "string" and type(d) == "table" and type(d.items) == "table" then
+            if dayKey < cutoff then
+                d.items = {}
+            else
+                for _, it in pairs(d.items) do
+                    if type(it) == "table" then
+                        CacheItemName(it.name, it.id)
+                    end
+                end
+            end
         end
     end
-    return copper, isSplit
 end
 
 function Ledger.DayKey(ts)
@@ -201,6 +223,7 @@ function Ledger.RecordLootItem(cat, id, link, name, quality, qty, value, vendorV
     it.n = it.n + qty
     it.v = it.v + value
     it.vv = it.vv + vendorValue
+    CacheItemName(it.name, id)
 
     if zone and zone ~= "" then
         local zb = d.zones[zone]
@@ -214,9 +237,10 @@ function Ledger.RecordLootItem(cat, id, link, name, quality, qty, value, vendorV
         d.chars[charKey] = (d.chars[charKey] or 0) + value
     end
 
-    -- Active dungeon run attribution.
+    -- Active dungeon run attribution (only if the active run belongs to the current character).
     local run = db.activeRun
-    if run then
+    if run and (not run.char or not charKey or run.char == charKey) then
+        run.lastActivity = time()
         run.lootValue = (run.lootValue or 0) + value
         run.vendorValue = (run.vendorValue or 0) + vendorValue
         run.items = run.items or {}
@@ -282,7 +306,8 @@ function Ledger.RecordLootMoney(cat, copper, zone, charKey)
     Ledger.RecordCashflow("in", cfKind, copper, nil, true)
 
     local run = db.activeRun
-    if run then
+    if run and (not run.char or not charKey or run.char == charKey) then
+        run.lastActivity = time()
         run.coin = (run.coin or 0) + copper
         if cat == "dungeon" or cat == "raid" then
             run.dungeonCoin = (run.dungeonCoin or 0) + copper
@@ -293,7 +318,10 @@ end
 
 function Ledger.TickZone(dt)
     if not db or not ns.Setting("trackAlways") or not dt or dt <= 0 then return end
-    if UnitIsAFK and UnitIsAFK("player") then return end
+    if UnitIsAFK then
+        local afk = UnitIsAFK("player")
+        if not ns.IsSecret(afk) and afk then return end
+    end
     local zone = ns.Where()
     if not zone or zone == "" or zone == "?" then return end
     local d = Ledger.EnsureDay()
@@ -303,14 +331,17 @@ function Ledger.TickZone(dt)
         d.zones[zone] = zb
     end
     zb.t = zb.t + dt
+    if db.activeRun and db.activeRun.char == ns.CharKey() then
+        db.activeRun.lastActivity = time()
+    end
 end
 
 -- Dungeon / Raid instance run tracking.
-local function FinalizeRun()
+local function FinalizeRun(endedTs)
     local run = db and db.activeRun
     if not run then return end
     db.activeRun = nil
-    local ended = time()
+    local ended = endedTs or time()
     local elapsed = math.max(0, ended - (run.started or ended))
     local total = (run.coin or 0) + (run.lootValue or 0)
     if elapsed < 30 and total == 0 then return end
@@ -346,17 +377,24 @@ function Ledger.CheckInstance()
     if not db or not ns.Setting("trackAlways") or not GetInstanceInfo then return end
     local name, instanceType, _, difficultyName, _, _, _, instanceID = GetInstanceInfo()
     if ns.IsSecret(name) or ns.IsSecret(instanceType) then return end
+    local charKey = ns.CharKey()
     if instanceType == "party" or instanceType == "raid" then
-        if db.activeRun and db.activeRun.instanceID == instanceID then
-            return -- still in the same instance (e.g. after /reload)
+        if db.activeRun and db.activeRun.instanceID == instanceID and db.activeRun.char == charKey then
+            db.activeRun.lastActivity = time()
+            return -- still in the same instance on the same character (e.g. after /reload)
         end
-        if db.activeRun then FinalizeRun() end
+        if db.activeRun then
+            local endTs = (db.activeRun.char ~= charKey) and (db.activeRun.lastActivity or db.activeRun.started) or nil
+            FinalizeRun(endTs)
+        end
+        local nowTs = time()
         db.activeRun = {
-            started = time(),
+            started = nowTs,
+            lastActivity = nowTs,
             instance = name or "?",
             instanceID = instanceID or 0,
             difficulty = difficultyName or "",
-            char = ns.CharKey(),
+            char = charKey,
             coin = 0,
             dungeonCoin = 0,
             lootValue = 0,
@@ -365,8 +403,60 @@ function Ledger.CheckInstance()
             items = {},
         }
     elseif db.activeRun then
-        FinalizeRun()
+        local endTs = (db.activeRun.char ~= charKey) and (db.activeRun.lastActivity or db.activeRun.started) or nil
+        FinalizeRun(endTs)
     end
+end
+
+local function PruneQueue(queue, now, maxAge)
+    local i = 1
+    while i <= #queue do
+        if (now - (queue[i].at or 0)) > maxAge then
+            table.remove(queue, i)
+        else
+            i = i + 1
+        end
+    end
+end
+
+local function ConsumeClaimedChatMoney(delta, now)
+    PruneQueue(claimedChatMoneys, now, CLAIM_WINDOW)
+    for i = 1, #claimedChatMoneys do
+        if claimedChatMoneys[i].amount == delta then
+            table.remove(claimedChatMoneys, i)
+            return true
+        end
+    end
+    -- Handle batched PLAYER_MONEY summing multiple rapid CHAT_MSG_MONEY splits.
+    if #claimedChatMoneys >= 2 then
+        local sum = 0
+        for i = 1, #claimedChatMoneys do
+            sum = sum + claimedChatMoneys[i].amount
+            if sum == delta then
+                for _ = 1, i do table.remove(claimedChatMoneys, 1) end
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function PopPendingMail(delta, now)
+    PruneQueue(pendingMails, now, MAIL_GRACE)
+    if #pendingMails == 0 then return nil end
+    for i = 1, #pendingMails do
+        local m = pendingMails[i]
+        if m.money == delta then
+            return table.remove(pendingMails, i)
+        end
+        if m.invoiceType == "seller" then
+            local expected = (m.bid or 0) + (m.deposit or 0) - (m.consignment or 0)
+            if expected == delta then
+                return table.remove(pendingMails, i)
+            end
+        end
+    end
+    return table.remove(pendingMails, 1)
 end
 
 -- Handle CHAT_MSG_MONEY (covers both solo loot coins and shared party/dungeon/raid gold).
@@ -386,7 +476,8 @@ function Ledger.OnChatMsgMoney(text, lootState, onSessionMoney)
         return
     end
 
-    claimedChatMoney = { amount = copper, at = now, cat = cat }
+    PruneQueue(claimedChatMoneys, now, CLAIM_WINDOW)
+    claimedChatMoneys[#claimedChatMoneys + 1] = { amount = copper, at = now, cat = cat }
     local zone = ns.Where()
     local charKey = ns.CharKey()
     Ledger.RecordLootMoney(cat, copper, zone, charKey)
@@ -451,7 +542,8 @@ local function CaptureInboxMail(index)
         end
     end
     if info.money > 0 or info.invoiceType == "seller" then
-        pendingMail = info
+        PruneQueue(pendingMails, info.at, MAIL_GRACE)
+        pendingMails[#pendingMails + 1] = info
     end
 end
 
@@ -480,11 +572,19 @@ function Ledger.ScanOwnedAuctions()
     local listedCopper, listedCount = 0, 0
     for i = 1, n do
         local okA, info = pcall(C_AuctionHouse.GetOwnedAuctionInfo, i)
-        if okA and type(info) == "table" and info.status ~= 1 then -- status 1 = Sold
-            listedCount = listedCount + 1
-            local qty = (type(info.quantity) == "number" and info.quantity > 0) and info.quantity or 1
-            local price = tonumber(info.buyoutAmount) or tonumber(info.bidAmount) or 0
-            listedCopper = listedCopper + price * qty
+        if okA and type(info) == "table" then
+            if info.itemKey and type(info.itemKey.itemID) == "number" and C_AuctionHouse.GetItemKeyInfo then
+                local okKey, keyInfo = pcall(C_AuctionHouse.GetItemKeyInfo, info.itemKey)
+                if okKey and type(keyInfo) == "table" and keyInfo.itemName then
+                    CacheItemName(keyInfo.itemName, info.itemKey.itemID)
+                end
+            end
+            if info.status ~= 1 then -- status 1 = Sold
+                listedCount = listedCount + 1
+                local qty = (type(info.quantity) == "number" and info.quantity > 0) and info.quantity or 1
+                local price = tonumber(info.buyoutAmount) or tonumber(info.bidAmount) or 0
+                listedCopper = listedCopper + price * qty
+            end
         end
     end
     local charKey = ns.CharKey()
@@ -507,7 +607,7 @@ end
 function Ledger.SetContext(key, active)
     ui[key] = active and true or false
     if key == "mail" and not active then
-        pendingMail = nil
+        pendingMails = {}
         pendingSendMail = nil
     end
 end
@@ -515,14 +615,14 @@ end
 function Ledger.OnPlayerInteraction(itype, shown)
     if not Enum or not Enum.PlayerInteractionType then return end
     local PIT = Enum.PlayerInteractionType
-    if itype == PIT.AccountBanker then ui.accountBank = shown
-    elseif itype == PIT.GuildBanker then ui.guildBank = shown
-    elseif itype == PIT.Merchant or itype == PIT.Vendor then ui.merchant = shown
-    elseif itype == PIT.Auctioneer then ui.ah = shown
-    elseif itype == PIT.MailInfo then ui.mail = shown
-    elseif itype == PIT.TaxiNode then ui.taxi = shown
-    elseif itype == PIT.Trainer then ui.trainer = shown
-    elseif itype == PIT.TradePartner then ui.trade = shown
+    if itype == PIT.AccountBanker then Ledger.SetContext("accountBank", shown)
+    elseif itype == PIT.GuildBanker then Ledger.SetContext("guildBank", shown)
+    elseif itype == PIT.Merchant or itype == PIT.Vendor then Ledger.SetContext("merchant", shown)
+    elseif itype == PIT.Auctioneer then Ledger.SetContext("ah", shown)
+    elseif itype == PIT.MailInfo then Ledger.SetContext("mail", shown)
+    elseif itype == PIT.TaxiNode then Ledger.SetContext("taxi", shown)
+    elseif itype == PIT.Trainer then Ledger.SetContext("trainer", shown)
+    elseif itype == PIT.TradePartner then Ledger.SetContext("trade", shown)
     end
 end
 
@@ -532,13 +632,13 @@ function Ledger.OnPlayerMoney(delta, lootState, onSessionMoney)
     local now = GetTime()
 
     -- 1. Already handled by CHAT_MSG_MONEY a moment ago.
-    if delta > 0 and claimedChatMoney and (now - claimedChatMoney.at) <= CLAIM_WINDOW and claimedChatMoney.amount == delta then
-        claimedChatMoney = nil
+    if delta > 0 and ConsumeClaimedChatMoney(delta, now) then
         return true
     end
 
     -- 2. Loot window coins (when PLAYER_MONEY fires before or without CHAT_MSG_MONEY).
-    if delta > 0 and lootState.category and (lootState.open or now <= (lootState.moneyUntil or 0)) then
+    -- Do not hijack mailbox payouts if the player opened mail within MONEY_GRACE of closing loot.
+    if delta > 0 and lootState.category and (lootState.open or (now <= (lootState.moneyUntil or 0) and not ui.mail and #pendingMails == 0)) then
         recentLootMoney = { amount = delta, at = now }
         local zone = ns.Where()
         local charKey = ns.CharKey()
@@ -554,48 +654,49 @@ function Ledger.OnPlayerMoney(delta, lootState, onSessionMoney)
     end
 
     -- 4. Mailbox incoming money (AH sale, alt transfer or regular mail).
-    if delta > 0 and pendingMail and (now - pendingMail.at) <= MAIL_GRACE then
-        local m = pendingMail
-        pendingMail = nil
-        if m.invoiceType == "seller" then
-            local d = Ledger.EnsureDay()
-            local gross = m.bid > 0 and m.bid or delta
-            local cut = m.consignment or 0
-            local dep = m.deposit or 0
-            d.ah.sales = (d.ah.sales or 0) + 1
-            d.ah.gross = (d.ah.gross or 0) + gross
-            d.ah.cut = (d.ah.cut or 0) + cut
-            d.ah.deposit = (d.ah.deposit or 0) + dep
-            d.ah.net = (d.ah.net or 0) + delta
-            local itemID = m.itemID
-            if not itemID and m.itemName and C_Item and C_Item.GetItemInfoInstant then
-                local okId, id = pcall(C_Item.GetItemInfoInstant, m.itemName)
-                if okId and type(id) == "number" then itemID = id end
+    if delta > 0 then
+        local m = PopPendingMail(delta, now)
+        if m then
+            if m.invoiceType == "seller" then
+                local d = Ledger.EnsureDay()
+                local gross = m.bid > 0 and m.bid or delta
+                local cut = m.consignment or 0
+                local dep = m.deposit or 0
+                local saleNet = (m.bid > 0) and math.max(0, gross - cut) or math.max(0, delta - dep)
+                d.ah.sales = (d.ah.sales or 0) + 1
+                d.ah.gross = (d.ah.gross or 0) + gross
+                d.ah.cut = (d.ah.cut or 0) + cut
+                d.ah.deposit = (d.ah.deposit or 0) + dep
+                d.ah.net = (d.ah.net or 0) + saleNet
+                local itemID = m.itemID or ResolveItemID(m.itemName, m.itemLink)
+                Ledger.RecordCashflow("in", "ah", delta, {
+                    item = m.itemName,
+                    itemID = itemID,
+                    count = m.count or 1,
+                    counterparty = m.playerName,
+                    gross = gross,
+                    cut = cut,
+                    deposit = dep,
+                })
+            elseif ns.Wealth and ns.Wealth.OnMailReceived(m.sender, delta) then
+                -- Internal alt-to-alt transfer (or returned alt mail): neutral for account cashflow.
+                return false
+            else
+                Ledger.RecordCashflow("in", "mail", delta, { counterparty = m.sender, note = m.subject })
             end
-            Ledger.RecordCashflow("in", "ah", delta, {
-                item = m.itemName,
-                itemID = itemID,
-                count = m.count or 1,
-                counterparty = m.playerName,
-                gross = gross,
-                cut = cut,
-                deposit = dep,
-            })
-        elseif ns.Wealth and ns.Wealth.OnMailReceived(m.sender, delta) then
-            -- Internal alt-to-alt transfer: neutral for account cashflow.
             return false
-        else
-            Ledger.RecordCashflow("in", "mail", delta, { counterparty = m.sender, note = m.subject })
         end
-        return false
     end
 
     if delta > 0 and ui.mail then
+        if ns.Wealth and ns.Wealth.OnMailReceived(nil, delta) then
+            return false
+        end
         Ledger.RecordCashflow("in", "mail", delta)
         return false
     end
 
-    -- 5. Mailbox outgoing money (alt transfer vs external mail + postage).
+    -- 5. Mailbox outgoing money (alt transfer vs external mail + postage, C.O.D., or delayed confirm).
     if delta < 0 and pendingSendMail and (now - pendingSendMail.at) <= MAIL_GRACE then
         local sm = pendingSendMail
         pendingSendMail = nil
@@ -611,6 +712,11 @@ function Ledger.OnPlayerMoney(delta, lootState, onSessionMoney)
                 Ledger.RecordCashflow("out", "mail", sent, { counterparty = sm.recipient })
             end
         end
+        return false
+    end
+
+    if delta < 0 and ui.mail then
+        Ledger.RecordCashflow("out", "mail", -delta)
         return false
     end
 
@@ -630,7 +736,8 @@ function Ledger.OnPlayerMoney(delta, lootState, onSessionMoney)
 
     -- 7. Merchant & Repair.
     if ui.merchant then
-        if delta < 0 and now <= repairUntil then
+        local singleRepair = (InRepairMode and InRepairMode()) and true or false
+        if delta < 0 and (now <= repairUntil or singleRepair) then
             repairUntil = 0
             Ledger.RecordCashflow("out", "repair", -delta)
         elseif delta > 0 then
@@ -695,9 +802,22 @@ local function InstallHooks()
     if type(_G.RepairAllItems) == "function" then
         hooksecurefunc("RepairAllItems", function(useGuildBank)
             if not useGuildBank then
+                if GetRepairAllCost then
+                    local cost = GetRepairAllCost()
+                    if type(cost) == "number" and cost <= 0 then return end
+                end
                 repairUntil = GetTime() + REPAIR_WINDOW
             end
         end)
+    end
+    if type(_G.C_AuctionHouse) == "table" then
+        for _, fn in ipairs({ "PostItem", "PostCommodity", "ConfirmPostItem", "ConfirmPostCommodity" }) do
+            if type(_G.C_AuctionHouse[fn]) == "function" then
+                hooksecurefunc(_G.C_AuctionHouse, fn, function()
+                    ahDepositUntil = GetTime() + DEPOSIT_WINDOW
+                end)
+            end
+        end
     end
 end
 
@@ -708,14 +828,16 @@ function Ledger.Init(database)
     db.runs = db.runs or {}
     db.drops = db.drops or {}
     db.ahPending = db.ahPending or {}
+    itemNameToID = {}
     InitPatterns()
+    PruneOldDailyItems()
     InstallHooks()
 end
 
 -- Exposed for tests to clear transient windows between reloads if needed.
 function Ledger.ResetTransient()
-    pendingMail, pendingSendMail, pendingQuest = nil, nil, nil
-    claimedChatMoney, recentLootMoney = nil, nil
+    pendingMails, pendingSendMail, pendingQuest = {}, nil, nil
+    claimedChatMoneys, recentLootMoney = {}, nil
     ahDepositUntil, repairUntil = 0, 0
     for k in pairs(ui) do ui[k] = false end
 end

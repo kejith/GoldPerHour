@@ -2,97 +2,96 @@
 
 [![CI](https://github.com/kejith/GoldPerHour/actions/workflows/ci.yml/badge.svg)](https://github.com/kejith/GoldPerHour/actions/workflows/ci.yml)
 
-Addon for World of Warcraft: Forever (interface 16001). A small meter window shows the gold per hour of the running session and splits the gold into herbs and loot.
+Addon for World of Warcraft: Forever (interface `16001`). Tracks gold per hour in a compact Details!-style HUD, continuously records loot, dungeon/raid runs, auction house activity, cashflow, and multi-character/Warband account wealth, and includes a full 6-tab in-game dashboard.
 
-- **Herbs** is loot taken from a world object right after Herb Gathering. Everything else counts as **Loot**.
-- Items count at their Auctionator price, or at the vendor price without Auctionator. Poor-quality and bind-on-pickup items always count at the vendor price, coins from the loot window count directly.
-- Prices are taken when the item is picked up. A later auction house scan does not change old values.
-
-The addon speaks English and German and follows the language of the game client.
+- **11 dynamic loot & gathering categories:** Herbalism, Mining, Skinning, Fishing, Enchanting (Disenchant), Engineering, Pickpocket, Treasure, Dungeon, Raid, and Overworld — categories appear automatically once loot is recorded in them.
+- **Smart valuation:** Uses Auctionator market prices (with optional -5% AH cut, vendor floor, and minimum BoE gear threshold) or vendor prices as fallback. Poor-quality, quest, soulbound, and account-bound/Warbound items always count at vendor price. Values are locked at pickup time.
+- **Always-on history:** Records daily loot, farm zones, dungeon/raid runs, notable drops, auction house sales/purchases/pending payouts, cashflow, and account-wide wealth snapshots even when the live GPH timer is paused.
+- **Bilingual (EN / DE):** Follows the game client locale automatically, or can be switched live between English and German in Settings without `/reload`.
 
 ## Installation
 
-Unpack the zip of the [latest release](https://github.com/kejith/GoldPerHour/releases/latest) into `World of Warcraft\_forever_\Interface\AddOns`, so that the folder `GoldPerHour` sits there. Then type `/reload` in the game.
+Unpack the zip from the [latest release](https://github.com/kejith/GoldPerHour/releases/latest) (or install via CurseForge) into `World of Warcraft\_forever_\Interface\AddOns`, so that the folder `GoldPerHour` sits there, then type `/reload` in game.
 
-The desktop app from [wow-tools-forever](https://github.com/kejith/wow-tools-forever) installs and updates the addon with one click and shows sessions, history and settings.
+The desktop app from [wow-tools-forever](https://github.com/kejith/wow-tools-forever) installs and updates the addon with one click and provides extended charts, session history, wealth analysis, and remote settings.
 
-## The window
+## Compact HUD
 
-A compact meter in the style of Details!, with the tooltip border of the game:
+A compact movable meter in the style of Details!:
 
-- **Title bar:** the addon icon (grey while the session is not running), "Gold per hour", then play/pause, reset and close. Every button explains itself on hover and names its slash command. Reset asks first and is greyed out while there is nothing to reset.
-- **The big number:** the gold per hour of herbs and loot together. During the first minute of a session it shows `--`, because a few early drops would make the rate jump.
-- **Below it:** the gold of the session on the left; on the right the clock, green while it runs, or "Paused" with the time so far. Before the first start it says what to do: "Press start to count your gold", or "Loot something or press start" with `autoStart`.
-- **Two bars:** herbs (green) and loot (amber), each with icon, name, gold and share. The fill of a bar is its share of the total.
-- **Tooltips:** hovering the window lists the most valuable items of both categories, hovering a bar only those of its category (as many per category as `tooltipItems` says).
+- **Title bar:** Addon icon (grey while paused), "Gold per hour", plus buttons for Dashboard, Play/Pause, Reset (with confirmation), and Close. Every button has a tooltip with its slash command.
+- **Headline rate:** Combined gold per hour across all active categories. Shows `--` during the first minute of a session so early drops do not spike the rate.
+- **Session bar:** Session total on the left and running/paused clock on the right.
+- **Dynamic category bars:** Only active categories are shown, sorted by gold value with icon, localized name, amount, and percentage share.
+- **Footer strip:** Today's loot total on the left and Account wealth on the right.
+- **Tooltips & shortcuts:** Hover the window for top items across all categories, zones, today's loot/cashflow, 7-day AH sales, and wealth delta; hover a bar to filter to that category. Drag anywhere to move, right-click to open the Dashboard, or use the Addon Compartment icon (left-click HUD, right-click Dashboard).
 
-Drag the window (also by a bar) to move it; the position is saved. `scale` from the desktop app sets its size, `/gph` or the close button hide it.
+## In-Game Dashboard (`/gph stats`)
+
+Movable, resizable (`740×500` to `1280×920`, Escape to close, right-click resize grip to reset size) with 6 tabs and consistent period filters (`Today`, `7 days`, `30 days`, `All time` / `24h` for Wealth):
+
+1. **Overview:** Account wealth, loot & vendor value, net cashflow, AH sales, and combined source breakdown.
+2. **Wealth:** Interactive line chart with hover tooltips, Warband/Account Bank & in-transit alt mail tracking, 24h/7d/30d deltas, and clickable per-character curves.
+3. **Loot & Spots:** Sub-views for Top Items, Farm Zones (with time & gold/h), Dungeon Runs (including active runs & drop tooltips), Top Drops, and archived Sessions.
+4. **Auction House:** Sales log and Top Sold items (with average unit price, 5% AH cut, net revenue, and pending mail / active listings).
+5. **Cashflow:** Breakdown by category, full transaction ledger, and daily balance table.
+6. **Settings:** Live toggles and cyclers for HUD visibility, `/reload` resume, auto-start, always-on tracking, -5% AH cut, vendor floor, price source, language (live switch), HUD scale, tooltip count, wealth interval, top-drop thresholds, and BoE AH floor.
+
+Shift-clicking any item row in the dashboard inserts its item link into chat.
 
 ## Commands
 
 | Command | Effect |
 | --- | --- |
-| `/gph` | show or hide the window |
-| `/gph start`, `/gph stop` | start or pause the session |
-| `/gph reset` | move the session to the history and start over |
-| `/gph show`, `/gph hide` | show or hide the window |
-| `/gph herbid <spellID>` | count another spell as herb gathering |
-| `/gph debug` | switch diagnostic chat messages on or off |
+| `/gph` (or `/goldperhour`) | Show or hide the compact HUD |
+| `/gph start`, `/gph stop` | Start or pause the live session |
+| `/gph reset` | Archive the session to history and start over |
+| `/gph show`, `/gph hide` | Show or hide the compact HUD |
+| `/gph stats` | Open or close the in-game dashboard |
+| `/gph wealth`, `/gph loot`, `/gph history`, `/gph ah`, `/gph cashflow`, `/gph settings` | Open the dashboard directly on that tab |
+| `/gph herbid <spellID>`, `/gph miningid <spellID>` | Count an additional spell as herbalism or mining |
+| `/gph debug` | Toggle diagnostic chat output |
+| `/gph capture [views... \| stop]` | Automated PNG screenshot capture for documentation |
 
-The session pauses on logout. After `/reload` it keeps running, after a real login it does not.
+Running sessions pause on logout, resume automatically after `/reload` (when `resumeAfterReload` is enabled), and stay paused after a full login.
 
-## Data for the desktop app
+## Data for the Desktop App
 
-The addon writes to `GoldPerHourDB` (account SavedVariables `GoldPerHour.lua`). The game writes that file only on `/reload` or logout.
+The addon writes to `GoldPerHourDB` (account SavedVariables `GoldPerHour.lua`) on `/reload` or logout:
 
-- `gold`, `coin`, `items`, `elapsed`: the running session
-- `session`: `started`, `lastActive`, `zones`, `chars`, `samples` (gold curve, one point per 5 minutes of session time)
-- `history`: finished sessions, at most 100
-- `settings`: `scale`, `tooltipItems`, `priceSource` (`auctionator` or `vendor`), `resumeAfterReload`, `autoStart`
-- `lastRequest`: result of the last request
+- `gold`, `coin`, `items`, `elapsed`, `session`: Running session (`started`, `lastActive`, `zones`, `chars`, `samples` with per-category gold curves)
+- `history`: Archived sessions (up to 100)
+- `daily`: Per-day loot, zones, chars, cashflow, and AH buckets (item detail lists pruned after 90 days; aggregates preserved)
+- `ledger`, `runs`, `drops`, `ahPending`, `activeRun`: Transaction log (max 1,000), dungeon/raid runs (max 200), notable drops (max 200), and pending AH mail/listings
+- `wealth`: Per-character gold & compacted history (<=7d full, 7–30d hourly, >30d daily), Warband account bank, alt mail in transit, and account history
+- `settings`: `scale`, `tooltipItems`, `priceSource`, `resumeAfterReload`, `autoStart`, `deductAhCut`, `vendorFloor`, `ahMinValue`, `wealthInterval`, `minDropQuality`, `minDropValue`, `trackAlways`, `language`
+- `lastRequest`: Execution status of the latest desktop app request
 
-Requests arrive through `AppRequest.lua` in the addon folder. The app overwrites the file, the game reads it on the next `/reload`:
+Requests arrive through `AppRequest.lua` in the addon folder and execute once per monotonic `id` on the next `/reload`:
 
 ```lua
-GoldPerHour_AppRequest = { id = 1, action = "reset", settings = { scale = 1.2, autoStart = true } }
+GoldPerHour_AppRequest = { id = 1, action = "reset", settings = { scale = 1.2, autoStart = true, language = "en" } }
 ```
-
-`action` is `start`, `stop` or `reset` and may be left out. Every `id` runs once. The addon validates the settings itself (scale 0.5 to 2, tooltip 1 to 30 items).
 
 ## Development
 
-`tests/test_addon.py` runs the addon in Lua 5.4 against a stubbed WoW API (session, herbs against loot, `/reload`, requests, history, the states of the window, both languages, the `.toc`):
+`tests/test_addon.py` runs the addon in Lua against a stubbed WoW API (sessions, dynamic categories, valuation, always-on ledger, AH/cashflow, wealth/transit/compaction, locales, HUD & 6-tab dashboard, capture, and `.toc` validation):
 
-```
+```bash
 uv run tests/test_addon.py
 ```
 
-`--dump <file>` writes the state at the end of the main scenario as a SavedVariables file. wow-tools-forever uses it as test data (`scripts/fixtures/goldperhour`).
+`--dump <file>` writes the state at the end of the main scenario as a SavedVariables file used as test fixture data by `wow-tools-forever` (`scripts/fixtures/goldperhour`).
 
-Texts live in `Locales.lua`. English is the default; a language only lists what it translates. To add a language, add a block for its `GetLocale()` code.
-
-Status of 0.3: tested in the simulation, not yet played in the game.
+Texts live in `Locales.lua`. English is the default; additional locales only list translated keys.
 
 ## Releases
 
-Releases are automatic. Raise `## Version:` in `GoldPerHour.toc` and push to `main`:
+Releases are automated via GitHub Actions. Raise `## Version:` in `GoldPerHour.toc` and push to `main`:
 
-1. The CI workflow runs the tests and builds the zip.
-2. If the version has no tag yet, CI creates the tag `v<version>` and starts the release workflow.
-3. The release workflow builds `GoldPerHour-v<version>.zip` with the [BigWigs packager](https://github.com/BigWigsMods/packager), checks it and publishes it as a GitHub release with the commits since the last release as notes.
-
-A tag pushed by hand (`git tag v<version> && git push origin v<version>`) starts the same release workflow. The tag must match the version in the `.toc`. `.pkgmeta` lists what stays out of the zip.
-
-### CurseForge and Wago
-
-The release workflow also uploads to CurseForge and Wago Addons as soon as both the project id and the API token are present. Until then these uploads are skipped.
-
-| Site | One-time setup | Line in `GoldPerHour.toc` | Repository secret |
-| --- | --- | --- | --- |
-| [CurseForge](https://www.curseforge.com/project/create) | create the project for World of Warcraft, pick a license, wait for approval | `## X-Curse-Project-ID: <id>` (the "Project ID" on the project page) | `CF_API_TOKEN` from <https://authors.curseforge.com/#/settings/api-tokens> |
-| [Wago Addons](https://addons.wago.io/developers) | create the project | `## X-Wago-ID: <id>` | `WAGO_API_TOKEN` from <https://addons.wago.io/account/apikeys> |
-
-Set a secret with `gh secret set CF_API_TOKEN --repo kejith/GoldPerHour`. The packager marks the upload as compatible with WoW: Forever from the interface number in the `.toc`. WoWInterface has no category for WoW: Forever.
+1. CI runs `tests/test_addon.py`, builds the zip with the [BigWigs packager](https://github.com/BigWigsMods/packager), and checks it via `tests/check_package.py`.
+2. If the version has no tag yet, CI creates `v<version>` and triggers `release.yml`.
+3. `release.yml` publishes `GoldPerHour-v<version>.zip` to GitHub Releases and uploads to CurseForge (and Wago when configured). `.pkgmeta` defines excluded development files.
 
 ## License
 

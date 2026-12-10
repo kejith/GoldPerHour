@@ -191,31 +191,35 @@ step = function()
             beforeEpoch = nowEpoch(),
             box = captureBox(target),
         }
+        local waitToken = myToken
         if type(Screenshot) == "function" then
             pcall(Screenshot)
         else
             onShotFinished(false)
             return
         end
-        local waitToken = s.token
-        C_Timer.After(EVENT_TIMEOUT, function()
-            if state == s and s.awaiting and s.token == waitToken then
-                onShotFinished(false)
-            end
-        end)
+        if state == s and s.awaiting and s.token == waitToken then
+            C_Timer.After(EVENT_TIMEOUT, function()
+                if state == s and s.awaiting and s.token == waitToken then
+                    onShotFinished(false)
+                end
+            end)
+        end
     end)
 end
 
 local function parseViews(arg)
-    if not arg or arg == "" then return DEFAULT_VIEWS end
-    local list = {}
+    if not arg or arg == "" then return DEFAULT_VIEWS, {} end
+    local list, invalid = {}, {}
     for word in arg:gmatch("%S+") do
         local key = word:lower()
         if VALID_VIEWS[key] then
             list[#list + 1] = key
+        else
+            invalid[#invalid + 1] = word
         end
     end
-    return #list > 0 and list or DEFAULT_VIEWS
+    return list, invalid
 end
 
 function Capture.IsRunning()
@@ -245,10 +249,16 @@ function Capture.Start(arg)
         return
     end
 
-    local views = parseViews(trimmed)
+    local views, invalid = parseViews(trimmed)
+    if #views == 0 then
+        if ns.Print then
+            ns.Print(ns.L.captureInvalidView:format(table.concat(invalid, ", "), table.concat(DEFAULT_VIEWS, ", ")))
+        end
+        return
+    end
     local physW, physH = screenSize()
     local prevFormat = getCVar("screenshotFormat")
-    if prevFormat and prevFormat:lower() ~= "png" then
+    if prevFormat == nil or prevFormat:lower() ~= "png" then
         setCVar("screenshotFormat", "png")
     end
 

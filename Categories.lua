@@ -7,6 +7,7 @@ local SLOT_ITEM = Enum and Enum.LootSlotType and Enum.LootSlotType.Item or 1
 
 local ITEM_CLASS_TRADEGOODS = Enum and Enum.ItemClass and Enum.ItemClass.Tradegoods or 7
 local ITEM_CLASS_GEM = Enum and Enum.ItemClass and Enum.ItemClass.Gem or 3
+local ITEM_CLASS_QUEST = Enum and Enum.ItemClass and Enum.ItemClass.Questitem or 12
 local SUBCLASS_METAL_STONE = 7
 local SUBCLASS_HERB = 9
 
@@ -107,36 +108,53 @@ end
 -- Only stores recognized profession casts so unrelated combat/buff/mount casts never wipe the window.
 local lastGatherCast = { at = 0, kind = nil }
 
-local function SpellMatchesName(spellID, baseSpellID)
-    if not C_Spell or not C_Spell.GetSpellName then return false end
-    local baseName = C_Spell.GetSpellName(baseSpellID)
-    if not baseName or ns.IsSecret(baseName) then return false end
-    local castName = C_Spell.GetSpellName(spellID)
-    return castName ~= nil and not ns.IsSecret(castName) and castName == baseName
+local BASE_SPELL_KINDS = {
+    { HERB_GATHERING, "herb" },
+    { MINING_BASE, "mining" },
+    { SKINNING_BASE, "skinning" },
+    { FISHING_BASE, "fishing" },
+    { DISENCHANT_BASE, "enchanting" },
+    { ENGINEERING_BASE, "engineering" },
+    { PICKPOCKET_BASE, "pickpocket" },
+}
+
+-- Lazily cached localized spell-name -> gather kind lookup to avoid repeated C_Spell calls on every combat cast.
+local baseSpellNames = nil
+local baseSpellNamesComplete = false
+
+local function BaseSpellNameMap()
+    if baseSpellNamesComplete then return baseSpellNames end
+    if not C_Spell or not C_Spell.GetSpellName then return nil end
+    baseSpellNames = baseSpellNames or {}
+    local allFound = true
+    for _, pair in ipairs(BASE_SPELL_KINDS) do
+        local name = C_Spell.GetSpellName(pair[1])
+        if name and not ns.IsSecret(name) and name ~= "" then
+            baseSpellNames[name] = pair[2]
+        else
+            allFound = false
+        end
+    end
+    baseSpellNamesComplete = allFound
+    return baseSpellNames
 end
 
 local function ClassifyGatherSpell(spellID, db)
     if type(spellID) ~= "number" or ns.IsSecret(spellID) then return nil end
-    if HERB_SPELLS[spellID] or (db and db.herbSpells and db.herbSpells[spellID]) or SpellMatchesName(spellID, HERB_GATHERING) then
-        return "herb"
-    end
-    if MINING_SPELLS[spellID] or (db and db.miningSpells and db.miningSpells[spellID]) or SpellMatchesName(spellID, MINING_BASE) then
-        return "mining"
-    end
-    if SKINNING_SPELLS[spellID] or SpellMatchesName(spellID, SKINNING_BASE) then
-        return "skinning"
-    end
-    if FISHING_SPELLS[spellID] or SpellMatchesName(spellID, FISHING_BASE) then
-        return "fishing"
-    end
-    if ENCHANTING_SPELLS[spellID] or SpellMatchesName(spellID, DISENCHANT_BASE) then
-        return "enchanting"
-    end
-    if ENGINEERING_SPELLS[spellID] or SpellMatchesName(spellID, ENGINEERING_BASE) then
-        return "engineering"
-    end
-    if PICKPOCKET_SPELLS[spellID] or SpellMatchesName(spellID, PICKPOCKET_BASE) then
-        return "pickpocket"
+    if HERB_SPELLS[spellID] or (db and db.herbSpells and db.herbSpells[spellID]) then return "herb" end
+    if MINING_SPELLS[spellID] or (db and db.miningSpells and db.miningSpells[spellID]) then return "mining" end
+    if SKINNING_SPELLS[spellID] then return "skinning" end
+    if FISHING_SPELLS[spellID] then return "fishing" end
+    if ENCHANTING_SPELLS[spellID] then return "enchanting" end
+    if ENGINEERING_SPELLS[spellID] then return "engineering" end
+    if PICKPOCKET_SPELLS[spellID] then return "pickpocket" end
+
+    local nameMap = BaseSpellNameMap()
+    if nameMap and C_Spell and C_Spell.GetSpellName then
+        local castName = C_Spell.GetSpellName(spellID)
+        if castName and not ns.IsSecret(castName) then
+            return nameMap[castName]
+        end
     end
     return nil
 end
@@ -148,6 +166,18 @@ function ns.OnSpellCast(spellID, db)
         lastGatherCast.kind = kind
     end
     return kind
+end
+
+function ns.OnSpellCastFailed(spellID, db)
+    if not lastGatherCast.kind then return end
+    if spellID == nil then
+        ns.ClearGatherCast()
+        return
+    end
+    local kind = ClassifyGatherSpell(spellID, db)
+    if kind and kind == lastGatherCast.kind then
+        ns.ClearGatherCast()
+    end
 end
 
 function ns.ClearGatherCast()
@@ -168,7 +198,7 @@ local function AllSourcesMatch(slotCount, expectedPrefix)
 end
 
 -- Fallback for GameObject nodes whose cast spell ID was not caught:
--- only matches pure TradeGoods/Gem node loot so World Chests containing equipment stay "treasure".
+-- matches TradeGoods/Gem/Quest node loot so World Chests containing equipment stay "treasure".
 local function InferGameObjectGather(slotCount)
     if not C_Item or not C_Item.GetItemInfoInstant then return nil end
     local sawItem, sawHerb, sawOre = false, false, false
@@ -182,7 +212,7 @@ local function InferGameObjectGather(slotCount)
                 if classID == ITEM_CLASS_TRADEGOODS then
                     if subClassID == SUBCLASS_HERB then sawHerb = true end
                     if subClassID == SUBCLASS_METAL_STONE then sawOre = true end
-                elseif classID ~= ITEM_CLASS_GEM then
+                elseif classID ~= ITEM_CLASS_GEM and classID ~= ITEM_CLASS_QUEST then
                     return nil -- contains gear/consumables/etc. -> chest, not a gather node
                 end
             end
@@ -199,11 +229,13 @@ function ns.ClassifyLoot(slotCount, isFromItem)
 
     local recentKind = (lastGatherCast.kind and (GetTime() - lastGatherCast.at <= CAST_WINDOW)) and lastGatherCast.kind or nil
     if recentKind then
-        if recentKind == "fishing" then return "fishing" end
+        if recentKind == "fishing" and not AllSourcesMatch(slotCount, "Creature") and not AllSourcesMatch(slotCount, "GameObject") then
+            return "fishing"
+        end
         if recentKind == "herb" and AllSourcesMatch(slotCount, "GameObject") then return "herb" end
         if recentKind == "mining" and AllSourcesMatch(slotCount, "GameObject") then return "mining" end
         if recentKind == "skinning" and AllSourcesMatch(slotCount, "Creature") then return "skinning" end
-        if recentKind == "enchanting" and (isFromItem or AllSourcesMatch(slotCount, "Item") or slotCount > 0) then
+        if recentKind == "enchanting" and (isFromItem or AllSourcesMatch(slotCount, "Item")) then
             return "enchanting"
         end
         if recentKind == "engineering" and (AllSourcesMatch(slotCount, "Creature") or AllSourcesMatch(slotCount, "GameObject")) then

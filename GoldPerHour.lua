@@ -31,9 +31,12 @@ local L = ns.L
 
 local db
 local running, startedAt = false, 0
+local sessionGen = 0
 local debug = false
 local lastMoney
 local loot = { open = false, anyCleared = false, category = nil, moneyUntil = 0, slots = {} }
+local lastToggleRunning = nil
+local lastBarKey = nil
 
 local SLOT_ITEM = Enum.LootSlotType and Enum.LootSlotType.Item or 1
 
@@ -57,6 +60,16 @@ local function Setting(key)
 end
 ns.Setting = Setting
 
+local function CollectExtraCategories(tbl, seen, list)
+    if type(tbl) ~= "table" then return end
+    for k in pairs(tbl) do
+        if type(k) == "string" and not seen[k] then
+            seen[k] = true
+            list[#list + 1] = k
+        end
+    end
+end
+
 local function AllKnownCategories()
     local list, seen = {}, {}
     for _, category in ipairs(CATEGORIES) do
@@ -64,23 +77,16 @@ local function AllKnownCategories()
         list[#list + 1] = category
     end
     if db then
-        for _, tbl in ipairs({ db.gold, db.coin, db.items }) do
-            if type(tbl) == "table" then
-                for k in pairs(tbl) do
-                    if type(k) == "string" and not seen[k] then
-                        seen[k] = true
-                        list[#list + 1] = k
-                    end
-                end
-            end
-        end
+        CollectExtraCategories(db.gold, seen, list)
+        CollectExtraCategories(db.coin, seen, list)
+        CollectExtraCategories(db.items, seen, list)
     end
     return list
 end
 
-local function TotalGold()
+local function TotalGold(known)
     local sum = 0
-    for _, category in ipairs(AllKnownCategories()) do
+    for _, category in ipairs(known or AllKnownCategories()) do
         sum = sum + (db.gold[category] or 0)
     end
     return sum
@@ -254,9 +260,11 @@ perHourLabel:SetPoint("BOTTOMLEFT", perHourText, "BOTTOMRIGHT", 5, 1)
 local sessionText = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 sessionText:SetPoint("TOPLEFT", PAD, -(TITLE_HEIGHT + 31))
 sessionText:SetJustifyH("LEFT")
+sessionText:SetWordWrap(false)
 local clockText = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 clockText:SetPoint("TOPRIGHT", -PAD, -(TITLE_HEIGHT + 31))
 clockText:SetJustifyH("RIGHT")
+sessionText:SetPoint("RIGHT", clockText, "LEFT", -6, 0)
 
 -- Dynamic status bars created per category; only categories with actual loot are shown.
 local bars = {}
@@ -287,14 +295,17 @@ local function GetBar(category)
     icon:SetTexture(meta.icon)
     icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 
-    local name = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    name:SetPoint("LEFT", icon, "RIGHT", 4, 0)
-    name:SetText(L[category] or category)
-    bar.nameText = name
-
     bar.amount = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     bar.amount:SetPoint("RIGHT", -4, 0)
     bar.amount:SetJustifyH("RIGHT")
+
+    local name = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    name:SetPoint("LEFT", icon, "RIGHT", 4, 0)
+    name:SetPoint("RIGHT", bar.amount, "LEFT", -4, 0)
+    name:SetJustifyH("LEFT")
+    name:SetWordWrap(false)
+    name:SetText(L[category] or category)
+    bar.nameText = name
 
     bar:SetScript("OnDragStart", function() StartMoving() end)
     bar:SetScript("OnDragStop", function() StopMoving() end)
@@ -322,13 +333,15 @@ footerLine:SetPoint("BOTTOMRIGHT", -PAD, FOOTER_HEIGHT + 4)
 footerLine:SetHeight(1)
 footerLine:SetColorTexture(1, 0.82, 0, 0.18)
 
-local footerLeft = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-footerLeft:SetPoint("BOTTOMLEFT", PAD, 5)
-footerLeft:SetJustifyH("LEFT")
-
 local footerRight = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 footerRight:SetPoint("BOTTOMRIGHT", -PAD, 5)
 footerRight:SetJustifyH("RIGHT")
+
+local footerLeft = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+footerLeft:SetPoint("BOTTOMLEFT", PAD, 5)
+footerLeft:SetPoint("RIGHT", footerRight, "LEFT", -6, 0)
+footerLeft:SetJustifyH("LEFT")
+footerLeft:SetWordWrap(false)
 
 ns.ui = {
     frame = frame, perHour = perHourText, perHourLabel = perHourLabel, session = sessionText,
@@ -359,9 +372,9 @@ local function HasActivity(category)
     return next(db.items[category] or {}) ~= nil
 end
 
-local function VisibleCategories()
+local function VisibleCategories(known)
     local active = {}
-    for _, category in ipairs(AllKnownCategories()) do
+    for _, category in ipairs(known or AllKnownCategories()) do
         if HasActivity(category) then
             active[#active + 1] = category
         end
@@ -386,9 +399,10 @@ local function AddCategory(category)
     local shown = Setting("tooltipItems")
     for i = 1, math.min(#items, shown) do
         local entry = items[i]
-        local icon = C_Item.GetItemIconByID(entry.id)
-        local tag = entry.source == "vendor" and (" " .. GREY:format("[V]")) or ""
-        GameTooltip:AddDoubleLine(("%s %s x%d%s"):format(icon and IconText(icon) or "", entry.link, entry.count, tag),
+        local icon = entry.id and C_Item.GetItemIconByID(entry.id)
+        local tag = entry.source == "vendor" and (" " .. GREY:format(L.vendorTag or "[V]")) or ""
+        local label = entry.link or entry.name or ("#" .. tostring(entry.id or "?"))
+        GameTooltip:AddDoubleLine(("%s %s x%d%s"):format(icon and IconText(icon) or "", label, entry.count or 1, tag),
             Money(entry.value), 1, 1, 1, 1, 1, 1)
     end
     if #items > shown then
@@ -476,7 +490,7 @@ local function FillTooltip()
         end
     end
     if ahCount7 > 0 then
-        GameTooltip:AddDoubleLine(L.ahSales .. " (7d)", GREEN:format(Money(ahNet7)) .. " " .. GREY:format("(" .. ahCount7 .. ")"),
+        GameTooltip:AddDoubleLine(L.ahSales .. " (" .. (L.period7d or "7d") .. ")", GREEN:format(Money(ahNet7)) .. " " .. GREY:format("(" .. ahCount7 .. ")"),
             0.75, 0.85, 1, 1, 1, 1)
     end
 
@@ -535,20 +549,18 @@ end
 ---------------------------------------------------------------------------
 -- Display (dynamic category bars)
 ---------------------------------------------------------------------------
-local function HasSession()
-    return running or db.elapsed > 0 or TotalGold() > 0 or #VisibleCategories() > 0
-end
-
-local function State()
-    if running then return "running" end
-    return HasSession() and "paused" or "idle"
+local function HasSession(total, visible)
+    return running or db.elapsed > 0 or (total or TotalGold()) > 0 or #(visible or VisibleCategories()) > 0
 end
 
 local function Refresh()
     if not db then return end
-    local total = TotalGold()
+    local known = AllKnownCategories()
+    local total = TotalGold(known)
+    local visible = VisibleCategories(known)
+    local hasSession = HasSession(total, visible)
     local elapsed = Elapsed()
-    local state = State()
+    local state = running and "running" or (hasSession and "paused" or "idle")
     ns.ui.state = state
 
     if elapsed >= WARMUP then
@@ -571,15 +583,18 @@ local function Refresh()
         end
     end
 
-    local visible = VisibleCategories()
+    local barKey = table.concat(visible, "\0")
+    local layoutChanged = (barKey ~= lastBarKey)
     local visibleSet = {}
     for i, category in ipairs(visible) do
         visibleSet[category] = true
         local bar, gold = GetBar(category), db.gold[category] or 0
-        local y = -(TITLE_HEIGHT + 47) - (i - 1) * (BAR_HEIGHT + BAR_GAP)
-        bar:ClearAllPoints()
-        bar:SetPoint("TOPLEFT", PAD, y)
-        bar:SetPoint("TOPRIGHT", -PAD, y)
+        if layoutChanged then
+            local y = -(TITLE_HEIGHT + 47) - (i - 1) * (BAR_HEIGHT + BAR_GAP)
+            bar:ClearAllPoints()
+            bar:SetPoint("TOPLEFT", PAD, y)
+            bar:SetPoint("TOPRIGHT", -PAD, y)
+        end
         local share = total > 0 and gold / total or 0
         bar:SetValue(share)
         if gold > 0 then
@@ -595,7 +610,10 @@ local function Refresh()
             bar:Hide()
         end
     end
-    frame:SetHeight(BASE_HEIGHT + #visible * (BAR_HEIGHT + BAR_GAP))
+    if layoutChanged then
+        lastBarKey = barKey
+        frame:SetHeight(BASE_HEIGHT + #visible * (BAR_HEIGHT + BAR_GAP))
+    end
     ns.ui.visibleBars = visible
 
     local todayLoot = ns.Ledger.TodayTotals()
@@ -603,16 +621,49 @@ local function Refresh()
     footerLeft:SetText(GREY:format(L.today .. ":") .. " " .. Money(todayLoot))
     footerRight:SetText(GREY:format(L.wealthAccount .. ":") .. " " .. Money(accTotal))
 
-    toggleButton:SetNormalTexture(running and TEXTURE.pause or TEXTURE.play)
-    resetButton:SetEnabled(HasSession())
-    titleIcon:SetDesaturated(not running)
+    if lastToggleRunning ~= running then
+        lastToggleRunning = running
+        toggleButton:SetNormalTexture(running and TEXTURE.pause or TEXTURE.play)
+        titleIcon:SetDesaturated(not running)
+    end
+    resetButton:SetEnabled(hasSession)
 
     if tooltip.owner and GameTooltip:IsOwned(tooltip.owner) then FillTooltip() end
+end
+ns.RefreshHUD = Refresh
+
+local function ApplyHudScale(newScale)
+    local oldScale = (frame.GetScale and frame:GetScale()) or 1
+    if newScale == oldScale then return end
+    frame:SetScale(newScale)
+    if db and db.pos and oldScale > 0 and newScale > 0 then
+        local ratio = oldScale / newScale
+        db.pos[3] = db.pos[3] * ratio
+        db.pos[4] = db.pos[4] * ratio
+        frame:ClearAllPoints()
+        frame:SetPoint(db.pos[1], UIParent, db.pos[2], db.pos[3], db.pos[4])
+    end
+end
+
+function ns.ApplyLanguage()
+    if not db then return end
+    ns.SetLanguage(Setting("language"))
+    title:SetText(L.title)
+    for _, bar in pairs(bars) do
+        bar.nameText:SetText(L[bar.category] or bar.category)
+    end
+    if StaticPopupDialogs and StaticPopupDialogs["GOLDPERHOUR_RESET"] then
+        StaticPopupDialogs["GOLDPERHOUR_RESET"].text = L.resetConfirm
+    end
+    if ns.Stats and ns.Stats.ApplyLanguage then
+        ns.Stats.ApplyLanguage()
+    end
+    Refresh()
 end
 
 function ns.ApplyLiveSettings()
     if not db then return end
-    frame:SetScale(Setting("scale"))
+    ApplyHudScale(Setting("scale"))
     frame:SetShown(not db.hidden)
     Refresh()
 end
@@ -627,6 +678,20 @@ end
 -- Session
 ---------------------------------------------------------------------------
 local nextSample = 0
+local sinceRefresh = 0
+
+local function OnHudUpdate(_, dt)
+    sinceRefresh = sinceRefresh + dt
+    if sinceRefresh >= 0.5 then
+        sinceRefresh = 0
+        Refresh()
+    end
+end
+
+local function SyncHudUpdater()
+    sinceRefresh = 0
+    frame:SetScript("OnUpdate", running and OnHudUpdate or nil)
+end
 
 local function Start()
     if running then return end
@@ -635,6 +700,7 @@ local function Start()
     local _, char = Where()
     if char then db.session.chars[char] = true end
     nextSample = (math.floor(Elapsed() / SAMPLE_EVERY) + 1) * SAMPLE_EVERY
+    SyncHudUpdater()
     Sample()
     Refresh()
 end
@@ -643,6 +709,7 @@ local function Stop()
     if not running then return end
     db.elapsed = Elapsed()
     running = false
+    SyncHudUpdater()
     Sample()
     Refresh()
 end
@@ -661,8 +728,9 @@ local function Archive()
             entry.coin[category] = db.coin[category] or 0
             local list = {}
             for _, item in ipairs(SortedItems(category)) do
+                local itemName = (type(item.link) == "string" and item.link:match("%[(.-)%]")) or item.name or "?"
                 list[#list + 1] = {
-                    id = item.id, name = item.link:match("%[(.-)%]"), quality = item.quality,
+                    id = item.id, name = itemName, quality = item.quality,
                     count = item.count, value = math.floor(item.value + 0.5),
                     vendorValue = math.floor((item.vendorValue or 0) + 0.5),
                     source = item.source,
@@ -680,6 +748,8 @@ local function Reset()
         db.elapsed = Elapsed()
         running = false
     end
+    sessionGen = sessionGen + 1
+    SyncHudUpdater()
     Archive()
     db.elapsed = 0
     db.session = NewSession()
@@ -714,8 +784,8 @@ local function CreditSessionMoney(category, copper)
     Refresh()
 end
 
-local function CreditSessionItem(category, id, link, quality, quantity, value, vendorValue, source, zone)
-    if not running then return end
+local function CreditSessionItem(category, id, link, quality, quantity, value, vendorValue, source, zone, forceCredit)
+    if not running and not forceCredit then return end
     ns.EnsureCategory(db, category)
     local _, char = Where()
     local entry = db.items[category][id]
@@ -738,6 +808,7 @@ local function HandleLootItem(category, link, quantity, creditSession)
     if item:IsItemEmpty() then return end
     local zone = Where()
     local charKey = ns.CharKey()
+    local capturedGen = sessionGen
     item:ContinueOnItemLoad(function()
         local id = item:GetItemID()
         local name = link:match("%[(.-)%]")
@@ -745,8 +816,10 @@ local function HandleLootItem(category, link, quantity, creditSession)
         local value = unit * quantity
         local vendorValue = vendorUnit * quantity
         ns.Ledger.RecordLootItem(category, id, link, name, quality, quantity, value, vendorValue, source, zone, charKey)
-        if creditSession then
-            CreditSessionItem(category, id, link, quality, quantity, value, vendorValue, source, zone)
+        if creditSession and capturedGen == sessionGen then
+            CreditSessionItem(category, id, link, quality, quantity, value, vendorValue, source, zone, true)
+        else
+            Refresh()
         end
     end)
 end
@@ -771,8 +844,9 @@ local function SnapshotLoot(isFromItem)
         if not loot.slots[slot] and GetLootSlotType(slot) == SLOT_ITEM then
             local link = GetLootSlotLink(slot)
             local _, _, quantity = GetLootSlotInfo(slot)
-            if link then
-                loot.slots[slot] = { link = link, quantity = (quantity and quantity > 0) and quantity or 1 }
+            if link and not IsSecret(link) then
+                local qty = (not IsSecret(quantity) and type(quantity) == "number" and quantity > 0) and quantity or 1
+                loot.slots[slot] = { link = link, quantity = qty }
             end
         end
     end
@@ -806,16 +880,12 @@ function handlers.ADDON_LOADED(name)
     db.session.samples = db.session.samples or {}
     db.version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version") or nil
 
-    -- The texts were set from the client's language when the files loaded; the setting may differ.
-    if db.settings.language ~= nil and db.settings.language ~= "auto" then
-        ns.SetLanguage(db.settings.language)
-        title:SetText(L.title)
-        for _, bar in pairs(bars) do bar.nameText:SetText(L[bar.category] or bar.category) end
-    end
-
     ns.Wealth.Init(db)
     ns.Ledger.Init(db)
     ns.Stats.Init(db)
+
+    -- Apply saved language override (updates title, bars, reset popup, and dashboard).
+    ns.ApplyLanguage()
 
     frame:SetScale(Setting("scale"))
     frame:ClearAllPoints()
@@ -866,7 +936,10 @@ local function ApplySettings(s)
             if tonumber(id) then db.miningSpells[tonumber(id)] = true end
         end
     end
-    frame:SetScale(Setting("scale"))
+    ApplyHudScale(Setting("scale"))
+    if s.language ~= nil then
+        ns.ApplyLanguage()
+    end
     if s.shown ~= nil then
         db.hidden = not s.shown or nil
         frame:SetShown(s.shown and true or false)
@@ -877,9 +950,10 @@ local ACTIONS = { start = function() Start() end, stop = function() Stop() end, 
 
 local function RunAppRequest()
     local r = GoldPerHour_AppRequest
-    if type(r) ~= "table" or type(r.id) ~= "number" or r.id == db.lastRequestId then return end
+    if type(r) ~= "table" or type(r.id) ~= "number" or r.id <= (db.lastRequestId or 0) then return false end
     db.lastRequestId = r.id
     local result = { id = r.id, action = r.action, done = time() }
+    local handledAction = false
     local ok, err = pcall(function()
         if type(r.settings) == "table" then
             ApplySettings(r.settings)
@@ -890,11 +964,13 @@ local function RunAppRequest()
             local fn = ACTIONS[r.action]
             if not fn then error("unknown action " .. tostring(r.action)) end
             fn()
+            handledAction = true
         end
     end)
     if not ok then result.error = tostring(err) end
     db.lastRequest = result
     Refresh()
+    return handledAction
 end
 
 local entered = false
@@ -904,12 +980,14 @@ function handlers.PLAYER_ENTERING_WORLD(_, isReloadingUi)
     entered = true
     lastMoney = GetMoney()
     ns.Wealth.Record("login")
-    if isReloadingUi and db.resume and Setting("resumeAfterReload") then
+    local shouldResume = isReloadingUi and db.resume
+    db.resume = nil
+    local requestActed = RunAppRequest()
+    if shouldResume and not requestActed and not running and Setting("resumeAfterReload") then
         Start()
         Print(L.resumed)
     end
-    db.resume = nil
-    RunAppRequest()
+    Refresh()
 end
 
 function handlers.ZONE_CHANGED_NEW_AREA()
@@ -919,6 +997,7 @@ end
 function handlers.PLAYER_LOGOUT()
     -- GetTime() does not survive a logout, so the session pauses. On /reload it continues (resumeAfterReload).
     -- Do NOT call GetMoney() here: WoW Forever tears down character money before PLAYER_LOGOUT.
+    if ns.Capture then ns.Capture.Stop() end
     ns.Wealth.FlushPending()
     db.resume = running or nil
     Stop()
@@ -939,6 +1018,14 @@ end
 
 function handlers.UNIT_SPELLCAST_SUCCEEDED(unit, _, spellID)
     HandleSpellCast(unit, spellID)
+end
+
+function handlers.UNIT_SPELLCAST_FAILED(unit, _, spellID)
+    if unit == "player" then ns.OnSpellCastFailed(spellID, db) end
+end
+
+function handlers.UNIT_SPELLCAST_INTERRUPTED(unit, _, spellID)
+    if unit == "player" then ns.OnSpellCastFailed(spellID, db) end
 end
 
 function handlers.LOOT_READY()
@@ -980,11 +1067,13 @@ function handlers.PLAYER_MONEY()
     if delta ~= 0 then
         ns.Ledger.OnPlayerMoney(delta, loot, CreditSessionMoney)
         ns.Wealth.OnMoneyChanged()
+        Refresh()
     end
 end
 
 function handlers.ACCOUNT_MONEY()
     ns.Wealth.OnAccountMoney()
+    Refresh()
 end
 
 function handlers.QUEST_TURNED_IN(questID, xpReward, moneyReward)
@@ -1029,10 +1118,13 @@ end
 StopMoving = function()
     frame:StopMovingOrSizing()
     local point, _, relativePoint, x, y = frame:GetPoint()
-    db.pos = { point, relativePoint, x, y }
+    if point then
+        db.pos = { point, relativePoint, x, y }
+    end
 end
 
 HideTooltip = function()
+    tooltip.owner, tooltip.category = nil, nil
     GameTooltip:Hide()
 end
 
@@ -1046,21 +1138,15 @@ frame:SetScript("OnEnter", function(self)
 end)
 frame:SetScript("OnLeave", HideTooltip)
 
-local sinceRefresh = 0
-frame:SetScript("OnUpdate", function(_, dt)
-    sinceRefresh = sinceRefresh + dt
-    if sinceRefresh >= 0.5 then
-        sinceRefresh = 0
-        Refresh()
-    end
-end)
-
 -- Periodic ticker (runs even while the window is hidden): session curve, wealth interval & zone time.
 local zoneTickAccum = 0
 C_Timer.NewTicker(5, function()
-    if running and Elapsed() >= nextSample then
-        Sample()
-        nextSample = nextSample + SAMPLE_EVERY
+    if running then
+        local elapsed = Elapsed()
+        if elapsed >= nextSample then
+            Sample()
+            nextSample = (math.floor(elapsed / SAMPLE_EVERY) + 1) * SAMPLE_EVERY
+        end
     end
     ns.Wealth.OnTicker()
     zoneTickAccum = zoneTickAccum + 5
@@ -1087,7 +1173,7 @@ toggleButton:SetScript("OnEnter", ToggleTooltip)
 toggleButton:SetScript("OnLeave", HideTooltip)
 
 resetButton:SetScript("OnClick", function()
-    if Elapsed() > 0 or TotalGold() > 0 then
+    if HasSession() then
         StaticPopup_Show("GOLDPERHOUR_RESET")
     end
 end)
@@ -1104,8 +1190,40 @@ statsButton:SetScript("OnEnter", function(self)
 end)
 statsButton:SetScript("OnLeave", HideTooltip)
 
-function GoldPerHour_OnAddonCompartmentClick()
-    SetVisible(not frame:IsShown())
+function GoldPerHour_OnAddonCompartmentClick(_, button)
+    if button == "RightButton" then
+        ns.Stats.Toggle()
+    else
+        SetVisible(not frame:IsShown())
+    end
+end
+
+function GoldPerHour_OnAddonCompartmentEnter(_, menuButton)
+    if not db then return end
+    GameTooltip:SetOwner(menuButton or UIParent, "ANCHOR_LEFT")
+    GameTooltip:SetText("GoldPerHour", 1, 0.82, 0)
+    local total = TotalGold()
+    local elapsed = Elapsed()
+    if elapsed >= WARMUP then
+        GameTooltip:AddDoubleLine(L.title, Money(PerHour(total)), 0.85, 0.85, 0.85, 1, 1, 1)
+    elseif HasSession(total) then
+        GameTooltip:AddDoubleLine(L.session, Money(total), 0.85, 0.85, 0.85, 1, 1, 1)
+    end
+    local todayLoot = ns.Ledger.TodayTotals()
+    GameTooltip:AddDoubleLine(L.today, Money(todayLoot), 0.85, 0.85, 0.85, 1, 1, 1)
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine(L.compartmentHint, 0.65, 0.65, 0.65)
+    GameTooltip:Show()
+end
+
+function GoldPerHour_OnAddonCompartmentLeave()
+    GameTooltip:Hide()
+end
+
+local function PositiveInt(str)
+    local n = tonumber(str)
+    if n and n > 0 and n == math.floor(n) then return n end
+    return nil
 end
 
 SLASH_GOLDPERHOUR1 = "/gph"
@@ -1142,12 +1260,14 @@ SlashCmdList.GOLDPERHOUR = function(msg)
     elseif cmd == "debug" then
         debug = not debug
         Print(debug and L.debugOn or L.debugOff)
-    elseif cmd == "herbid" and tonumber(arg) then
-        db.herbSpells[tonumber(arg)] = true
-        Print(L.herbAdded:format(tonumber(arg)))
-    elseif cmd == "miningid" and tonumber(arg) then
-        db.miningSpells[tonumber(arg)] = true
-        Print(L.miningAdded:format(tonumber(arg)))
+    elseif cmd == "herbid" and PositiveInt(arg) then
+        local id = PositiveInt(arg)
+        db.herbSpells[id] = true
+        Print(L.herbAdded:format(id))
+    elseif cmd == "miningid" and PositiveInt(arg) then
+        local id = PositiveInt(arg)
+        db.miningSpells[id] = true
+        Print(L.miningAdded:format(id))
     else
         Print(L.usage)
     end
