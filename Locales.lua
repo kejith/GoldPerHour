@@ -306,6 +306,11 @@ local L = {
     tipHudLock = "Prevents accidentally dragging the compact HUD window.",
     tipHudAutoHide = "Hides the HUD button bar until you hover over the HUD.",
     emptyLootHint = "Start a session or loot an item to populate this view.",
+    setHudGold = "Show Gold loot bars on HUD",
+    setHudDarkTheme = "Use Dark Stone HUD theme (matches Dashboard)",
+    overridesCount = "Item price overrides: %d",
+    clearOverridesBtn = "Clear Overrides",
+    overridesCleared = "all item price overrides cleared",
 }
 
 local translations = {
@@ -613,6 +618,11 @@ local translations = {
         tipHudLock = "Verhindert versehentliches Verschieben des kompakten HUD-Fensters.",
         tipHudAutoHide = "Blendet die HUD-Schaltflächen aus, bis der Mauszeiger über dem HUD liegt.",
         emptyLootHint = "Starte eine Sitzung oder loote ein Item, um diese Ansicht zu füllen.",
+        setHudGold = "Gold-Loot-Balken im HUD anzeigen",
+        setHudDarkTheme = "Dark-Stone-HUD-Design nutzen (passend zum Dashboard)",
+        overridesCount = "Item-Preis-Overrides: %d",
+        clearOverridesBtn = "Overrides löschen",
+        overridesCleared = "alle Item-Preis-Overrides gelöscht",
     },
 }
 

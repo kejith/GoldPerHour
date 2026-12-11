@@ -244,10 +244,64 @@ end
 local MAX_COLS = 6
 local MAX_SUBS = 6
 local runsBar, runsBarBtn, exportModal
+local tableSearchBox, tableFilterText = nil, ""
+local sortCol, sortDesc = nil, true
+local rawTableRows = {}
 
 local function StripCodes(s)
     if type(s) ~= "string" then return tostring(s or "") end
     return (s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", ""):gsub("|H.-|h(.-)|h", "%1"))
+end
+
+local function SortKeyOfCell(text)
+    local clean = StripCodes(text):gsub(",", ""):match("^%s*(.-)%s*$")
+    -- Parse copper value from "12g 34s 56c" or "1.2k" or plain numbers
+    local g = tonumber(clean:match("(%-?%d+)%s*g"))
+    local s = tonumber(clean:match("(%d+)%s*s"))
+    local c = tonumber(clean:match("(%d+)%s*c"))
+    if g or s or c then
+        local sign = clean:sub(1, 1) == "-" and -1 or 1
+        return 1, sign * (math.abs(g or 0) * 10000 + (s or 0) * 100 + (c or 0))
+    end
+    local numVal = tonumber(clean:match("^(%-?%d+%.?%d*)"))
+    if numVal then return 1, numVal end
+    return 0, clean:lower()
+end
+
+local function ApplyTableFilterAndSort()
+    local needle = (tableFilterText or ""):lower():match("^%s*(.-)%s*$")
+    local filtered = {}
+    for _, row in ipairs(rawTableRows or {}) do
+        if needle == "" then
+            filtered[#filtered + 1] = row
+        elseif not row.isSection and row.cells then
+            local matched = false
+            for _, cell in ipairs(row.cells) do
+                if StripCodes(cell):lower():find(needle, 1, true) then
+                    matched = true
+                    break
+                end
+            end
+            if matched then filtered[#filtered + 1] = row end
+        end
+    end
+    if sortCol and sortCol >= 1 and sortCol <= MAX_COLS and #filtered > 1 then
+        -- Only sort when there are no section rows (Overview keeps grouped sections intact).
+        local hasSections = false
+        for _, r in ipairs(filtered) do
+            if r.isSection then hasSections = true break end
+        end
+        if not hasSections then
+            table.sort(filtered, function(a, b)
+                local ta, va = SortKeyOfCell(a.cells and a.cells[sortCol] or "")
+                local tb, vb = SortKeyOfCell(b.cells and b.cells[sortCol] or "")
+                if ta ~= tb then return ta > tb end
+                if va == vb then return false end
+                if sortDesc then return va > vb else return va < vb end
+            end)
+        end
+    end
+    currentRows = filtered
 end
 
 local function CsvEscape(s)
@@ -369,8 +423,17 @@ local function RenderTableView()
             h:ClearAllPoints()
             h:SetPoint("LEFT", headerBar, "LEFT", x, 0)
             h:SetWidth(math.max(16, w - 8))
-            h:SetJustifyH(def.align or "LEFT")
-            h:SetText(def.label or "")
+            local lbl = def.label or ""
+            if sortCol == c then
+                lbl = lbl .. (sortDesc and " ▼" or " ▲")
+            end
+            if h.fs then
+                h.fs:SetJustifyH(def.align or "LEFT")
+                h.fs:SetText(lbl)
+            else
+                h:SetJustifyH(def.align or "LEFT")
+                h:SetText(lbl)
+            end
             h:Show()
             x = x + w
         elseif h then
@@ -447,9 +510,10 @@ local function RenderTableView()
 end
 
 local function ConfigureTable(topY, cols, dataRows)
-    currentRows = dataRows or {}
+    rawTableRows = dataRows or {}
     currentTableTop = topY
     currentTableCols = cols
+    ApplyTableFilterAndSort()
     RenderTableView()
 end
 
@@ -767,8 +831,14 @@ local function RenderRates()
         end
 
         local curRate = rateOf(curTotal)
+        local expCopper = (histEntry and histEntry.expenses) or (ratesPeriod == "session" and db.session and db.session.expenses) or 0
+        local kpi2Sub = Duration(elapsed)
+        if metric == "gold" and expCopper > 0 then
+            local netVal = curTotal - expCopper
+            kpi2Sub = L.netProfit .. ": " .. SignedMoney(netVal) .. " · " .. L.sessionExpenses .. ": -" .. ShortMoney(expCopper)
+        end
         SetKpi(1, (L[style.labelKey] or metric) .. " / h", fmtRate(curRate), scopeLabel .. " · " .. Duration(elapsed))
-        SetKpi(2, L.statsTotal, fmtVal(curTotal), Duration(elapsed))
+        SetKpi(2, L.statsTotal, fmtVal(curTotal), kpi2Sub)
 
         if metric == "gold" then
             local catList = {}
@@ -1611,7 +1681,11 @@ local function RenderLoot()
                             GameTooltip:AddDoubleLine(L.statsCategory, SessionCatLabel(h.category), 0.75, 0.75, 0.75, 0.45, 0.78, 1)
                         end
                         GameTooltip:AddDoubleLine(L.statsDuration, Duration(h.elapsed), 0.75, 0.75, 0.75, 1, 1, 1)
-                        GameTooltip:AddDoubleLine(L.statsGold, ns.Money(tot), 0.75, 0.75, 0.75, 1, 1, 1)
+                        GameTooltip:AddDoubleLine(L.grossLoot, ns.Money(tot), 0.75, 0.75, 0.75, 1, 1, 1)
+                        if (h.expenses or 0) > 0 then
+                            GameTooltip:AddDoubleLine(L.sessionExpenses, ColorText("f05454", "-" .. ns.Money(h.expenses)), 0.75, 0.75, 0.75, 1, 1, 1)
+                            GameTooltip:AddDoubleLine(L.netProfit, SignedMoney(tot - h.expenses), 0.75, 0.75, 0.75, 1, 1, 1)
+                        end
                         if (h.xp or 0) > 0 then GameTooltip:AddDoubleLine(L.metricXp, fmt(h.xp), 0.78, 0.56, 1, 1, 1, 1) end
                         if (h.honor or 0) > 0 then GameTooltip:AddDoubleLine(L.metricHonor, fmt(h.honor), 0.96, 0.45, 0.45, 1, 1, 1) end
                         if (h.rep or 0) > 0 then GameTooltip:AddDoubleLine(L.metricRep, fmt(h.rep), 0.28, 0.88, 0.78, 1, 1, 1) end
@@ -1872,19 +1946,34 @@ local function BuildSettingsBox(parent)
     box.box = frameBox(box, THEME.panel, THEME.borderSubtle)
     box:Hide()
 
+    -- Scrollable interior above the 40px status footer so 740x500 minimum window never clips controls
+    local scroll = CreateFrame("ScrollFrame", nil, box)
+    scroll:SetPoint("TOPLEFT", 2, -2)
+    scroll:SetPoint("BOTTOMRIGHT", -2, 42)
+    scroll:EnableMouseWheel(true)
+    local sc = CreateFrame("Frame", nil, scroll)
+    sc:SetSize(700, 460)
+    if scroll.SetScrollChild then scroll:SetScrollChild(sc) end
+    local scrollPos = 0
+    scroll:SetScript("OnMouseWheel", function(self, delta)
+        local maxScroll = math.max(0, (sc:GetHeight() or 460) - (self:GetHeight() or 320))
+        scrollPos = math.max(0, math.min(maxScroll, scrollPos - delta * 28))
+        if self.SetVerticalScroll then self:SetVerticalScroll(scrollPos) end
+    end)
+
     local updaters = {}
     local checkItems = {}
     local cyclerItems = {}
     local sectionHeaders = {}
-    local y = -12
+    local y = -10
 
     local function AddSection(titleKey, colRight, startY)
-        local hdr = box:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        local hdr = sc:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
         if colRight then
-            hdr:SetPoint("TOPRIGHT", -16, startY)
+            hdr:SetPoint("TOPRIGHT", -14, startY)
             hdr:SetWidth(330)
         else
-            hdr:SetPoint("TOPLEFT", 16, startY)
+            hdr:SetPoint("TOPLEFT", 14, startY)
         end
         hdr:SetJustifyH("LEFT")
         hdr:SetTextColor(THEME.gold[1], THEME.gold[2], THEME.gold[3])
@@ -1909,9 +1998,9 @@ local function BuildSettingsBox(parent)
     end
 
     local function AddCheck(labelKey, getFn, setFn, tipKey)
-        local cb = CreateFrame("CheckButton", nil, box)
+        local cb = CreateFrame("CheckButton", nil, sc)
         cb:SetSize(15, 15)
-        cb:SetPoint("TOPLEFT", 16, y)
+        cb:SetPoint("TOPLEFT", 14, y)
         cb.box = frameBox(cb, THEME.card, THEME.border)
         local check = cb:CreateTexture(nil, "OVERLAY")
         check:SetTexture(CHECK_TEX)
@@ -1958,7 +2047,9 @@ local function BuildSettingsBox(parent)
     AddCheck("setHudLock", function() return ns.Setting("hudLocked") end, function(v) db.settings.hudLocked = v end, "tipHudLock")
     AddCheck("setHudAutoHide", function() return ns.Setting("hudAutoHideBar") end, function(v) db.settings.hudAutoHideBar = v end, "tipHudAutoHide")
     AddCheck("setHudCompact", function() return ns.Setting("hudCompact") end, function(v) db.settings.hudCompact = v end)
+    AddCheck("setHudDarkTheme", function() return ns.Setting("hudDarkTheme") end, function(v) db.settings.hudDarkTheme = v end)
     AddCheck("setMinimapButton", function() return ns.Setting("minimapButton") end, function(v) db.settings.minimapButton = v end)
+    AddCheck("setHudGold", function() return ns.Setting("showHudGold") end, function(v) db.settings.showHudGold = v end)
     AddCheck("setHudXp", function() return ns.Setting("showHudXp") end, function(v) db.settings.showHudXp = v end)
     AddCheck("setHudHonor", function() return ns.Setting("showHudHonor") end, function(v) db.settings.showHudHonor = v end)
     AddCheck("setHudRep", function() return ns.Setting("showHudRep") end, function(v) db.settings.showHudRep = v end)
@@ -1972,9 +2063,9 @@ local function BuildSettingsBox(parent)
     AddCheck("setDropAlertToast", function() return ns.Setting("dropAlertToast") end, function(v) db.settings.dropAlertToast = v end, "tipDropAlert")
     AddCheck("setAnnounceReset", function() return ns.Setting("announceReset") end, function(v) db.settings.announceReset = v end)
 
-    local resetGlobalBtn = flatButton(box, "ghost")
-    resetGlobalBtn:SetPoint("TOPLEFT", 16, y - 4)
-    resetGlobalBtn:SetSize(140, 22)
+    local resetGlobalBtn = flatButton(sc, "ghost")
+    resetGlobalBtn:SetPoint("TOPLEFT", 14, y - 4)
+    resetGlobalBtn:SetSize(124, 22)
     resetGlobalBtn.label:SetText(ns.L.resetGlobal)
     resetGlobalBtn:SetScript("OnClick", function()
         if StaticPopup_Show then
@@ -1984,18 +2075,28 @@ local function BuildSettingsBox(parent)
         end
     end)
 
-    local testAlertBtn = flatButton(box, "ghost")
-    testAlertBtn:SetPoint("LEFT", resetGlobalBtn, "RIGHT", 8, 0)
-    testAlertBtn:SetSize(132, 22)
+    local testAlertBtn = flatButton(sc, "ghost")
+    testAlertBtn:SetPoint("LEFT", resetGlobalBtn, "RIGHT", 6, 0)
+    testAlertBtn:SetSize(118, 22)
     testAlertBtn.label:SetText(ns.L.dropToastTest)
     testAlertBtn:SetScript("OnClick", function()
         if ns.TestDropAlert then ns.TestDropAlert() end
     end)
 
-    local ry = -12
+    local clearOvBtn = flatButton(sc, "ghost")
+    clearOvBtn:SetPoint("LEFT", testAlertBtn, "RIGHT", 6, 0)
+    clearOvBtn:SetSize(112, 22)
+    clearOvBtn.label:SetText(ns.L.clearOverridesBtn)
+    clearOvBtn:SetScript("OnClick", function()
+        if db then db.itemOverrides = {} end
+        ns.Print(ns.L.overridesCleared)
+        Stats.RefreshIfShown()
+    end)
+
+    local ry = -10
     local function AddCycler(labelKey, valuesList, getFn, setFn, fmtFn, tipKey)
-        local row = CreateFrame("Frame", nil, box)
-        row:SetPoint("TOPRIGHT", -16, ry)
+        local row = CreateFrame("Frame", nil, sc)
+        row:SetPoint("TOPRIGHT", -14, ry)
         row:SetSize(330, 22)
         local btn = flatButton(row, "ghost")
         btn:SetPoint("RIGHT", 0, 0)
@@ -2130,16 +2231,22 @@ local function BuildSettingsBox(parent)
             statusPrices:SetText(ColorText("f05454", ns.L.priceSourcesNone))
         end
         local lr = db and db.lastRequest
+        local ovCount = ns.ListItemOverrides and #ns.ListItemOverrides() or 0
+        local syncTxt
         if type(lr) == "table" and lr.id then
             local desc = lr.error and ("error: " .. tostring(lr.error)) or tostring(lr.action or "ok")
-            statusSync:SetText(ColorText("a8998a", ns.L.syncStatusLast:format(lr.id, desc)))
+            syncTxt = ns.L.syncStatusLast:format(lr.id, desc)
         else
-            statusSync:SetText(ColorText("75695c", ns.L.syncStatusNone))
+            syncTxt = ns.L.syncStatusNone
         end
+        statusSync:SetText(ColorText("a8998a", syncTxt .. "  ·  " .. ns.L.overridesCount:format(ovCount)))
+        if clearOvBtn.SetEnabled then clearOvBtn:SetEnabled(ovCount > 0) end
+        if clearOvBtn.SetAlpha then clearOvBtn:SetAlpha(ovCount > 0 and 1 or 0.45) end
     end
 
     box.layout = function()
         local innerW = math.max(400, (curW - 2 * PAD) - 32)
+        sc:SetSize(innerW + 24, math.max(460, math.max(math.abs(y), math.abs(ry)) + 44))
         local gap = 20
         local leftW = math.floor((innerW - gap) * 0.50)
         local rightW = math.max(240, innerW - gap - leftW)
@@ -2171,6 +2278,7 @@ local function BuildSettingsBox(parent)
         end
         resetGlobalBtn.label:SetText(ns.L.resetGlobal)
         testAlertBtn.label:SetText(ns.L.dropToastTest)
+        clearOvBtn.label:SetText(ns.L.clearOverridesBtn)
     end
 
     box.refresh = function()
@@ -2644,11 +2752,57 @@ local function BuildFrame()
 
     headerCols = {}
     for c = 1, MAX_COLS do
-        local fs = headerBar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        local hb = CreateFrame("Button", nil, headerBar)
+        hb:SetHeight(24)
+        local fs = hb:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        fs:SetAllPoints()
         fs:SetTextColor(THEME.gold[1], THEME.gold[2], THEME.gold[3])
         fs:SetWordWrap(false)
-        headerCols[c] = fs
+        hb.fs = fs
+        hb:SetScript("OnClick", function()
+            if sortCol == c then
+                sortDesc = not sortDesc
+            else
+                sortCol = c
+                sortDesc = true
+            end
+            scrollOffset = 0
+            ApplyTableFilterAndSort()
+            RenderTableView()
+        end)
+        headerCols[c] = hb
     end
+
+    -- Inline filter EditBox inside top-right of tablePanel (compact search for any table)
+    local searchWrap = CreateFrame("Frame", nil, tablePanel)
+    searchWrap:SetSize(140, 18)
+    searchWrap:SetPoint("TOPRIGHT", headerBar, "TOPRIGHT", -6, -3)
+    searchWrap:SetFrameLevel((headerBar:GetFrameLevel() or 1) + 4)
+    frameBox(searchWrap, THEME.bg, THEME.borderSubtle, 0)
+    local sb = CreateFrame("EditBox", nil, searchWrap)
+    sb:SetPoint("TOPLEFT", 5, -1)
+    sb:SetPoint("BOTTOMRIGHT", -5, 1)
+    if sb.SetAutoFocus then sb:SetAutoFocus(false) end
+    if sb.SetFontObject then sb:SetFontObject("GameFontHighlightSmall") end
+    local ph = searchWrap:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    ph:SetPoint("LEFT", 5, 0)
+    ph:SetText(L.searchPlaceholder)
+    sb:SetScript("OnTextChanged", function(self)
+        local txt = self:GetText() or ""
+        ph:SetShown(txt == "")
+        if txt ~= tableFilterText then
+            tableFilterText = txt
+            scrollOffset = 0
+            ApplyTableFilterAndSort()
+            RenderTableView()
+        end
+    end)
+    sb:SetScript("OnEscapePressed", function(self)
+        self:SetText("")
+        self:ClearFocus()
+    end)
+    tableSearchBox = sb
+    Stats.tableSearchBox = sb
 
     scrollTrack = CreateFrame("Frame", nil, tablePanel)
     scrollTrack:SetPoint("TOPRIGHT", tablePanel, "TOPRIGHT", -2, -27)

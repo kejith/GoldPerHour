@@ -40,6 +40,7 @@ local DEFAULTS = {
     hudLocked = false,            -- lock compact HUD position
     hudAutoHideBar = false,       -- auto-hide HUD title bar buttons until hovered
     hudCompact = false,           -- compact 1-line HUD (hide metric & category bars)
+    hudDarkTheme = false,         -- use Dark Stone & Bronze border matching Dashboard
     minimapButton = false,        -- show optional draggable minimap button
     language = "auto",            -- "auto" (game client), "en" or "de"; applied live
 }
@@ -785,6 +786,14 @@ local function BuildFilterMenu()
     menu.catRows = {}
     local catListStartY = catHdrY - 20
 
+    local allSettingsBtn = UI.flatButton(menu, "ghost")
+    allSettingsBtn:SetHeight(20)
+    allSettingsBtn.label:SetText(L.allSettingsBtn)
+    allSettingsBtn:SetScript("OnClick", function()
+        menu:Close()
+        if ns.Stats then ns.Stats.Show("settings") end
+    end)
+
     local function GetCatRow(category)
         local row = menu.catRows[category]
         if row then return row end
@@ -811,6 +820,7 @@ local function BuildFilterMenu()
         catsLbl:SetText(L.hudMenuCategories)
         allBtn.label:SetText(L.hudMenuAll)
         noneBtn.label:SetText(L.hudMenuNone)
+        if allSettingsBtn.label then allSettingsBtn.label:SetText(L.allSettingsBtn) end
         for _, def in ipairs(METRIC_TOGGLE_DEFS) do
             menu.headlineBtns[def.key].label:SetText(L[def.shortKey] or def.key)
             menu.metricRows[def.key].label:SetText(L[def.labelKey] or def.key)
@@ -846,7 +856,11 @@ local function BuildFilterMenu()
         for cat, row in pairs(menu.catRows) do
             if not shownSet[cat] then row:Hide() end
         end
-        menu:SetHeight(-cy + 8)
+        allSettingsBtn:ClearAllPoints()
+        allSettingsBtn:SetPoint("TOPLEFT", MPAD, cy - 4)
+        allSettingsBtn:SetPoint("TOPRIGHT", -MPAD, cy - 4)
+        allSettingsBtn:Show()
+        menu:SetHeight(-cy + 32)
     end
 
     function menu:Position()
@@ -1709,9 +1723,36 @@ function ns.TestDropAlert()
     })
 end
 
+local hudDarkBorder
+local function ApplyHudTheme()
+    if not frame then return end
+    local dark = db and Setting("hudDarkTheme")
+    if dark then
+        if type(frame.NineSlice) == "table" and frame.NineSlice.SetAlpha then frame.NineSlice:SetAlpha(0) end
+        if frame.SetBackdropColor then frame:SetBackdropColor(0.055, 0.043, 0.031, 0.96) end
+        if frame.SetBackdropBorderColor then frame:SetBackdropBorderColor(0.361, 0.275, 0.157, 0.95) end
+        if not hudDarkBorder and ns.StatsUI and ns.StatsUI.frameBox then
+            hudDarkBorder = ns.StatsUI.frameBox(frame, ns.StatsUI.THEME.bg, ns.StatsUI.THEME.border, 0)
+        end
+        if hudDarkBorder then
+            if hudDarkBorder.bg then hudDarkBorder.bg:Show() end
+            for _, e in ipairs(hudDarkBorder.edges or {}) do e:Show() end
+        end
+    else
+        if type(frame.NineSlice) == "table" and frame.NineSlice.SetAlpha then frame.NineSlice:SetAlpha(1) end
+        if frame.SetBackdropColor then frame:SetBackdropColor(0.03, 0.03, 0.03, 0.88) end
+        if frame.SetBackdropBorderColor then frame:SetBackdropBorderColor(1, 1, 1, 1) end
+        if hudDarkBorder then
+            if hudDarkBorder.bg then hudDarkBorder.bg:Hide() end
+            for _, e in ipairs(hudDarkBorder.edges or {}) do e:Hide() end
+        end
+    end
+end
+
 function ns.ApplyLiveSettings()
     if not db then return end
     ApplyHudScale(Setting("scale"))
+    ApplyHudTheme()
     frame:SetShown(not db.hidden)
     if db.hidden and filterMenu then filterMenu:Close() end
     if ns.Metrics then ns.Metrics.SyncGlobalTracking() end
@@ -2175,6 +2216,7 @@ function handlers.ADDON_LOADED(name)
         frame:SetPoint("CENTER", UIParent, "CENTER", 0, 200)
     end
     frame:SetShown(not db.hidden)
+    ApplyHudTheme()
     if SyncTitleBarVisibility then SyncTitleBarVisibility() end
     if SyncMinimapButton then SyncMinimapButton() end
     Refresh()
@@ -2914,6 +2956,21 @@ SlashCmdList.GOLDPERHOUR = function(msg)
             local names = {}
             for _, s in ipairs(detected) do names[#names + 1] = s.name end
             Print(L.priceSourcesActive:format(table.concat(names, ", ")))
+        end
+    elseif cmd == "overrides" then
+        if (arg or ""):lower() == "clear" then
+            db.itemOverrides = {}
+            Print(L.overridesCleared)
+            if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown() end
+        else
+            local list = ns.ListItemOverrides and ns.ListItemOverrides() or {}
+            Print(L.overridesCount:format(#list))
+            for _, ov in ipairs(list) do
+                local lbl = ov.mode == "ignore" and L.overrideIgnored
+                    or ov.mode == "vendor" and L.overrideVendor
+                    or L.overrideFixed:format(Money(ov.price or 0))
+                Print("  #" .. tostring(ov.itemID) .. (ov.name and (" " .. ov.name) or "") .. ": " .. lbl)
+            end
         end
     elseif cmd == "ignore" then
         local id = ns.ItemIDFromLink(arg) or PositiveInt(arg)
