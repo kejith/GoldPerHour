@@ -210,6 +210,9 @@ function Ledger.RecordCashflow(dir, kind, amount, extra, skipLedger)
     local d = Ledger.EnsureDay()
     local bucket = dir == "in" and d.cashflow.income or d.cashflow.expense
     bucket[kind] = (bucket[kind] or 0) + amount
+    if dir == "out" and ns.RecordSessionExpense then
+        ns.RecordSessionExpense(kind, amount)
+    end
     if not skipLedger then
         AddLedgerEntry(dir, kind, amount, extra)
     end
@@ -270,11 +273,11 @@ function Ledger.RecordLootItem(cat, id, link, name, quality, qty, value, vendorV
         ri.vendor = ri.vendor + vendorValue
     end
 
-    -- Top-drops highlight log.
+    -- Top-drops highlight log + optional audio/toast alert.
     local minQ = ns.Setting("minDropQuality")
     local minV = ns.Setting("minDropValue")
     if (quality and minQ and quality >= minQ) or (minV and minV > 0 and value >= minV) then
-        PushRing(db.drops, {
+        local drop = {
             t = time(),
             char = charKey or ns.CharKey(),
             zone = zone or ns.Where(),
@@ -286,7 +289,11 @@ function Ledger.RecordLootItem(cat, id, link, name, quality, qty, value, vendorV
             value = value,
             vendor = vendorValue,
             source = source,
-        }, MAX_DROPS)
+        }
+        PushRing(db.drops, drop, MAX_DROPS)
+        if ns.OnNotableDrop then
+            ns.OnNotableDrop(drop, link)
+        end
     end
     if ns.Metrics and ns.Metrics.RecordGlobalItem then
         ns.Metrics.RecordGlobalItem(cat, id, link, it.name, quality, qty, value, vendorValue, source, zone)
@@ -358,12 +365,108 @@ function Ledger.TickZone(dt)
     end
 end
 
+local LOCKOUT_HOUR = 3600
+local LOCKOUT_DAY = 86400
+local LOCKOUT_HOUR_LIMIT = 5
+local LOCKOUT_DAY_LIMIT = 30
+
+local function PruneLockouts(nowTs)
+    if not db or type(db.lockouts) ~= "table" then return end
+    nowTs = nowTs or time()
+    local i = 1
+    while i <= #db.lockouts do
+        local lo = db.lockouts[i]
+        local ref = (type(lo) == "table") and (lo.left or lo.entered) or 0
+        if (nowTs - ref) > LOCKOUT_DAY then
+            table.remove(db.lockouts, i)
+        else
+            i = i + 1
+        end
+    end
+end
+
+local function RecordLockoutEnter(name, instanceID, charKey, nowTs)
+    if not db then return end
+    db.lockouts = db.lockouts or {}
+    PruneLockouts(nowTs)
+    db.lockouts[#db.lockouts + 1] = {
+        instance = name or "?",
+        instanceID = instanceID or 0,
+        char = charKey,
+        entered = nowTs,
+        left = nil,
+    }
+end
+
+local function StampLockoutExit(instanceID, charKey, endedTs)
+    if not db or type(db.lockouts) ~= "table" then return end
+    for i = #db.lockouts, 1, -1 do
+        local lo = db.lockouts[i]
+        if type(lo) == "table" and not lo.left and lo.instanceID == instanceID and lo.char == charKey then
+            lo.left = endedTs
+            return
+        end
+    end
+end
+
+function Ledger.GetLockoutStatus(nowTs)
+    nowTs = nowTs or time()
+    PruneLockouts(nowTs)
+    local hourly, daily = 0, 0
+    local oldestHourRef, oldestDayRef
+    local list = (db and db.lockouts) or {}
+    for _, lo in ipairs(list) do
+        if type(lo) == "table" then
+            local ref = lo.left or lo.entered or nowTs
+            local age = nowTs - ref
+            if age <= LOCKOUT_DAY then
+                daily = daily + 1
+                if not oldestDayRef or ref < oldestDayRef then oldestDayRef = ref end
+            end
+            if age <= LOCKOUT_HOUR then
+                hourly = hourly + 1
+                if not oldestHourRef or ref < oldestHourRef then oldestHourRef = ref end
+            end
+        end
+    end
+    local nextHourIn = oldestHourRef and math.max(0, (oldestHourRef + LOCKOUT_HOUR) - nowTs) or 0
+    local nextDayIn = oldestDayRef and math.max(0, (oldestDayRef + LOCKOUT_DAY) - nowTs) or 0
+    return {
+        hourly = hourly,
+        hourlyLimit = LOCKOUT_HOUR_LIMIT,
+        daily = daily,
+        dailyLimit = LOCKOUT_DAY_LIMIT,
+        nextHourIn = nextHourIn,
+        nextDayIn = nextDayIn,
+        entries = list,
+    }
+end
+
+function Ledger.ResetInstances()
+    if type(ResetInstances) ~= "function" then return false end
+    local ok = pcall(ResetInstances)
+    if ok and ns.Setting("announceReset") and type(SendChatMessage) == "function" then
+        local channel
+        if IsInRaid and IsInRaid() then
+            channel = "RAID"
+        elseif IsInGroup and IsInGroup() then
+            channel = "PARTY"
+        end
+        if channel then
+            local msg = (ns.L and ns.L.lockoutsResetAnnounce) or "Instances have been reset."
+            pcall(SendChatMessage, "[GoldPerHour] " .. msg, channel)
+        end
+    end
+    return ok
+end
+
 -- Dungeon / Raid instance run tracking.
 local function FinalizeRun(endedTs)
     local run = db and db.activeRun
     if not run then return end
     db.activeRun = nil
     local ended = endedTs or time()
+    StampLockoutExit(run.instanceID, run.char, ended)
     local elapsed = math.max(0, ended - (run.started or ended))
     local total = (run.coin or 0) + (run.lootValue or 0)
     if elapsed < 30 and total == 0 then return end
@@ -410,6 +513,7 @@ function Ledger.CheckInstance()
             FinalizeRun(endTs)
         end
         local nowTs = time()
+        RecordLockoutEnter(name, instanceID, charKey, nowTs)
         db.activeRun = {
             started = nowTs,
             lastActivity = nowTs,
@@ -856,9 +960,11 @@ function Ledger.Init(database)
     db.runs = db.runs or {}
     db.drops = db.drops or {}
     db.ahPending = db.ahPending or {}
+    db.lockouts = db.lockouts or {}
     itemNameToID = {}
     InitPatterns()
     PruneOldDailyItems()
+    PruneLockouts(time())
     InstallHooks()
 end
 

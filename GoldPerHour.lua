@@ -17,22 +17,31 @@ ns.SESSION_CATEGORIES = {
 local DEFAULTS = {
     scale = 1,                    -- window scale
     tooltipItems = 6,             -- items listed per category in the tooltip
-    priceSource = "auctionator",  -- "auctionator" (vendor price as fallback) or "vendor"
+    priceSource = "auto",         -- "auto" (freshest multi-source), specific addon id, or "vendor"
     resumeAfterReload = true,     -- a running session keeps running across /reload
     autoStart = false,            -- the first loot window starts a stopped session
-    deductAhCut = true,           -- deduct 5% auction house cut from Auctionator prices
+    deductAhCut = true,           -- deduct 5% auction house cut from market prices
     vendorFloor = true,           -- always use vendor price if it beats effective AH price
     ahMinValue = 0,               -- optional copper floor for BoE weapons/armor (0 = disabled)
     wealthInterval = 300,         -- seconds between periodic wealth snapshots
     minDropQuality = 3,           -- minimum quality (3 = Rare) recorded in top drops
     minDropValue = 50000,         -- minimum copper value (5g) recorded in top drops
+    dropAlertSound = true,        -- play sound on notable drops
+    dropAlertToast = true,        -- show visual toast banner on notable drops
+    afkAutoPause = true,          -- auto-pause active session on AFK (and optional idle timeout)
+    idlePauseMinutes = 0,         -- optional idle minutes before auto-pause (0 = AFK flag only)
+    announceReset = false,        -- announce ResetInstances() to party/raid
     trackAlways = true,           -- always record loot, cashflow, AH, XP, honor, rep & runs in the background
     showHudGold = true,           -- show Gold loot category bars on the compact HUD
     showHudXp = true,             -- show XP/h bar on the compact HUD while leveling or earning XP
     showHudHonor = true,          -- show Honor/h bar on the compact HUD when honor/HKs are earned
     showHudRep = true,            -- show Reputation/h bar on the compact HUD when rep is earned
     hudMetric = "gold",           -- primary headline metric in HUD: "gold", "xp", "honor", "rep"
-    language = "auto",            -- "auto" (game client), "en" or "de"; applied at the next /reload
+    hudLocked = false,            -- lock compact HUD position
+    hudAutoHideBar = false,       -- auto-hide HUD title bar buttons until hovered
+    hudCompact = false,           -- compact 1-line HUD (hide metric & category bars)
+    minimapButton = false,        -- show optional draggable minimap button
+    language = "auto",            -- "auto" (game client), "en" or "de"; applied live
 }
 
 local ADDON_ICON = "Interface\\Icons\\INV_Misc_Coin_01"
@@ -123,6 +132,8 @@ local function NewSession()
         hk = 0,
         rep = 0,
         repFactions = {},
+        expenses = 0,
+        expenseByKind = {},
     }
 end
 
@@ -1228,14 +1239,46 @@ local function FillTooltip()
         0.75, 0.85, 1, 1, 1, 1)
 
     GameTooltip:AddLine(" ")
-    if Setting("priceSource") == "vendor" then
+    local psMode = Setting("priceSource")
+    if psMode == "vendor" then
         GameTooltip:AddDoubleLine(L.prices, L.vendorSetting, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6)
-    elseif ns.AuctionatorAPI() then
-        GameTooltip:AddDoubleLine(L.prices, Setting("deductAhCut") and L.auctionCut or L.auction,
-            0.6, 0.6, 0.6, 0.6, 0.6, 0.6)
     else
-        GameTooltip:AddDoubleLine(L.prices, L.vendorOnly, 0.6, 0.6, 0.6, 1, 0.3, 0.3)
+        local detected = ns.DetectedPriceSources and ns.DetectedPriceSources() or {}
+        if #detected > 0 then
+            local names = {}
+            for i = 1, math.min(#detected, 3) do names[#names + 1] = detected[i].name end
+            if #detected > 3 then names[#names + 1] = "+" .. tostring(#detected - 3) end
+            local label
+            if psMode == "auto" then
+                label = L.pricesAuto:format(table.concat(names, ", "))
+            else
+                label = (ns.PRICE_SOURCE_LABELS and ns.PRICE_SOURCE_LABELS[psMode]) or psMode
+            end
+            if Setting("deductAhCut") then label = label .. " (-5% AH)" end
+            GameTooltip:AddDoubleLine(L.prices, label, 0.6, 0.6, 0.6, 0.72, 0.88, 0.72)
+        else
+            GameTooltip:AddDoubleLine(L.prices, L.pricesNone, 0.6, 0.6, 0.6, 1, 0.3, 0.3)
+        end
     end
+    local sExp = db.session and db.session.expenses or 0
+    if HasSession() and sExp > 0 then
+        local net = TotalGold() - sExp
+        local netStr = net >= 0 and GREEN:format(Money(net)) or RED:format("-" .. Money(-net))
+        GameTooltip:AddDoubleLine(L.netProfit .. " / " .. L.sessionExpenses,
+            netStr .. " " .. GREY:format("(" .. "-" .. Money(sExp) .. ")"), 0.75, 0.85, 1, 1, 1, 1)
+    end
+    if ns.Ledger and ns.Ledger.GetLockoutStatus then
+        local lo = ns.Ledger.GetLockoutStatus()
+        if lo and (lo.hourly > 0 or lo.daily > 0) then
+            local loText = L.lockoutsHourly:format(lo.hourly, lo.hourlyLimit) .. " · " .. L.lockoutsDaily:format(lo.daily, lo.dailyLimit)
+            GameTooltip:AddDoubleLine(L.lockoutsLabel, loText, 0.75, 0.85, 1,
+                lo.hourly >= lo.hourlyLimit and 1 or 0.9, lo.hourly >= lo.hourlyLimit and 0.35 or 0.9, 0.35)
+        end
+    end
+    if not HasSession() and Setting("trackAlways") then
+        GameTooltip:AddLine(L.globalVsSessionHint, 0.55, 0.75, 0.95, true)
+    end
+    GameTooltip:AddLine(L.headlineClickHint, 0.6, 0.6, 0.6)
     GameTooltip:AddLine(L.hint, 0.6, 0.6, 0.6)
     GameTooltip:Show()
 end
@@ -1273,15 +1316,16 @@ end
 ---------------------------------------------------------------------------
 local function ActiveMetricBars(snap)
     local out = {}
-    if not snap then return out end
+    if not snap or Setting("hudCompact") then return out end
+    local headlineMetric = Setting("hudMetric")
     local isLeveling = (snap.level or 0) > 0 and (snap.level or 0) < (snap.maxLevel or 60) and (snap.xpMax or 0) > 0
-    if Setting("showHudXp") and ((snap.xp or 0) > 0 or isLeveling) then
+    if headlineMetric ~= "xp" and Setting("showHudXp") and ((snap.xp or 0) > 0 or isLeveling) then
         out[#out + 1] = "xp"
     end
-    if Setting("showHudHonor") and ((snap.honor or 0) > 0 or (snap.hk or 0) > 0) then
+    if headlineMetric ~= "honor" and Setting("showHudHonor") and ((snap.honor or 0) > 0 or (snap.hk or 0) > 0) then
         out[#out + 1] = "honor"
     end
-    if Setting("showHudRep") and (snap.rep or 0) > 0 then
+    if headlineMetric ~= "rep" and Setting("showHudRep") and (snap.rep or 0) > 0 then
         out[#out + 1] = "rep"
     end
     return out
@@ -1307,7 +1351,7 @@ Refresh = function()
     local allActiveCats = VisibleCategories(AllKnownCategories(viewGoldByCat, viewCoinByCat, viewItemsByCat),
         viewGoldByCat, viewCoinByCat, viewItemsByCat)
     local hiddenMap = db.settings.hiddenHudCats or {}
-    local showGoldBars = Setting("showHudGold")
+    local showGoldBars = Setting("showHudGold") and not Setting("hudCompact")
     local visible = {}
     if showGoldBars then
         for _, cat in ipairs(allActiveCats) do
@@ -1471,6 +1515,7 @@ Refresh = function()
     if trackerButton and trackerButton.activeBg then
         trackerButton.activeBg:SetShown(ns.LootTrackerUI and ns.LootTrackerUI.IsShown() or false)
     end
+    if UpdateLDB then UpdateLDB(metric, viewElapsed, metricVal, metricFmt, metricSuffix, todayLoot) end
 
     if tooltip.owner and GameTooltip:IsOwned(tooltip.owner) then FillTooltip() end
 end
@@ -1524,6 +1569,145 @@ function ns.ApplyLanguage()
 end
 
 local SyncHudUpdater -- forward declaration
+local SyncMinimapButton -- forward declaration
+local UpdateLDB -- forward declaration
+local SyncTitleBarVisibility -- forward declaration
+local Start, Stop -- forward declarations
+local lastActivityAt = 0
+local afkPaused = false
+
+local function MarkActivity()
+    lastActivityAt = GetTime()
+    if afkPaused and not running and db and Setting("afkAutoPause") then
+        local isAfk = UnitIsAFK and UnitIsAFK("player")
+        if ns.IsSecret(isAfk) or not isAfk then
+            afkPaused = false
+            Start()
+            Print(L.afkResumed)
+        end
+    end
+end
+ns.MarkActivity = MarkActivity
+
+function ns.RecordSessionExpense(kind, amount)
+    if not db or not running or not amount or amount <= 0 then return end
+    db.session = db.session or NewSession()
+    db.session.expenses = (db.session.expenses or 0) + math.floor(amount + 0.5)
+    db.session.expenseByKind = db.session.expenseByKind or {}
+    db.session.expenseByKind[kind or "other"] = (db.session.expenseByKind[kind or "other"] or 0) + math.floor(amount + 0.5)
+end
+
+-- Movable High-Value Drop Toast Banner (sound + visual alert on notable drops).
+local dropToast
+local dropToastHideAt = 0
+
+local function EnsureDropToast()
+    if dropToast then return dropToast end
+    local S = ns.StatsUI
+    local T = S and S.THEME
+    local f = CreateFrame("Frame", "GoldPerHourDropToast", UIParent, "BackdropTemplate")
+    f:SetSize(270, 54)
+    f:SetPoint("TOP", UIParent, "TOP", 0, -140)
+    f:SetFrameStrata("DIALOG")
+    f:SetMovable(true)
+    f:SetClampedToScreen(true)
+    f:EnableMouse(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", function(self) self:StartMoving() end)
+    f:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        local p, _, rp, x, y = self:GetPoint()
+        if db and p then db.toastPos = { p, rp, x, y } end
+    end)
+    f:SetScript("OnMouseUp", function(self, btn)
+        if btn == "RightButton" then self:Hide() end
+    end)
+
+    if S and S.frameBox and T then
+        S.frameBox(f, T.bg, T.gold, 2)
+    elseif f.SetBackdrop then
+        f:SetBackdrop({
+            bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            edgeSize = 12, insets = { left = 3, right = 3, top = 3, bottom = 3 },
+        })
+        f:SetBackdropColor(0.06, 0.05, 0.04, 0.94)
+        f:SetBackdropBorderColor(1, 0.82, 0, 0.9)
+    end
+
+    local icon = f:CreateTexture(nil, "ARTWORK")
+    icon:SetSize(34, 34)
+    icon:SetPoint("LEFT", 10, 0)
+    icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    f.icon = icon
+
+    local hdr = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    hdr:SetPoint("TOPLEFT", icon, "TOPRIGHT", 8, -1)
+    hdr:SetPoint("TOPRIGHT", -10, -1)
+    hdr:SetJustifyH("LEFT")
+    hdr:SetTextColor(1, 0.82, 0)
+    f.hdr = hdr
+
+    local itemText = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    itemText:SetPoint("BOTTOMLEFT", icon, "BOTTOMRIGHT", 8, 2)
+    itemText:SetPoint("BOTTOMRIGHT", -10, 2)
+    itemText:SetJustifyH("LEFT")
+    itemText:SetWordWrap(false)
+    f.itemText = itemText
+
+    f:SetScript("OnUpdate", function(self)
+        if dropToastHideAt > 0 and GetTime() >= dropToastHideAt then
+            dropToastHideAt = 0
+            self:Hide()
+        end
+    end)
+    f:Hide()
+    dropToast = f
+    ns.ui.dropToast = f
+    return f
+end
+
+function ns.OnNotableDrop(drop, link)
+    if not db or not drop then return end
+    if Setting("dropAlertSound") and type(PlaySound) == "function" then
+        local kit = (SOUNDKIT and (SOUNDKIT.UI_EPICLOOT_TOAST or SOUNDKIT.IG_QUEST_LIST_COMPLETE)) or 8959
+        pcall(PlaySound, kit, "Master")
+    end
+    if Setting("dropAlertToast") then
+        local toast = EnsureDropToast()
+        if db.toastPos then
+            toast:ClearAllPoints()
+            toast:SetPoint(db.toastPos[1], UIParent, db.toastPos[2], db.toastPos[3], db.toastPos[4])
+        end
+        local tex = ADDON_ICON
+        if drop.id and C_Item and C_Item.GetItemIconByID then
+            local ok, t = pcall(C_Item.GetItemIconByID, drop.id)
+            if ok and t then tex = t end
+        end
+        toast.icon:SetTexture(tex)
+        toast.hdr:SetText(L.dropToastHeader .. "  " .. Money(drop.value or 0))
+        local qc = (ns.StatsUI and ns.StatsUI.QUALITY_COLORS and ns.StatsUI.QUALITY_COLORS[drop.quality or 1]) or nil
+        local label = drop.name or (type(link) == "string" and link:match("%[(.-)%]")) or "?"
+        if (drop.count or 1) > 1 then label = label .. " x" .. tostring(drop.count) end
+        if qc and ns.StatsUI and ns.StatsUI.ColorText then
+            toast.itemText:SetText(ns.StatsUI.ColorText(qc, label))
+        else
+            toast.itemText:SetText(label)
+        end
+        dropToastHideAt = GetTime() + 4.5
+        toast:Show()
+    end
+end
+
+function ns.TestDropAlert()
+    ns.OnNotableDrop({
+        id = 19019,
+        name = "Test Notable Drop",
+        quality = 4,
+        count = 1,
+        value = math.max(Setting("minDropValue") or 50000, 125000),
+    })
+end
 
 function ns.ApplyLiveSettings()
     if not db then return end
@@ -1531,6 +1715,8 @@ function ns.ApplyLiveSettings()
     frame:SetShown(not db.hidden)
     if db.hidden and filterMenu then filterMenu:Close() end
     if ns.Metrics then ns.Metrics.SyncGlobalTracking() end
+    if SyncTitleBarVisibility then SyncTitleBarVisibility() end
+    if SyncMinimapButton then SyncMinimapButton() end
     SyncHudUpdater()
     Refresh()
 end
@@ -1564,9 +1750,11 @@ SyncHudUpdater = function()
     frame:SetScript("OnUpdate", needTick and OnHudUpdate or nil)
 end
 
-local function Start()
+Start = function()
     if running then return end
     running, startedAt = true, GetTime()
+    lastActivityAt = startedAt
+    afkPaused = false
     db.session.started = db.session.started or time()
     local _, char = Where()
     if char then db.session.chars[char] = true end
@@ -1576,10 +1764,11 @@ local function Start()
     Refresh()
 end
 
-local function Stop()
+Stop = function(isAfkAuto)
     if not running then return end
     db.elapsed = Elapsed()
     running = false
+    afkPaused = isAfkAuto and true or false
     SyncHudUpdater()
     Sample()
     Refresh()
@@ -1624,6 +1813,8 @@ local function Archive()
         hk = (s.hk or 0) > 0 and s.hk or nil,
         rep = (s.rep or 0) > 0 and math.floor(s.rep + 0.5) or nil,
         repFactions = ShallowCopyMap(s.repFactions),
+        expenses = (s.expenses or 0) > 0 and math.floor(s.expenses + 0.5) or nil,
+        expenseByKind = ShallowCopyMap(s.expenseByKind),
     }
     for _, category in ipairs(AllKnownCategories()) do
         if HasActivity(category) then
@@ -1651,6 +1842,7 @@ local function Reset()
         db.elapsed = Elapsed()
         running = false
     end
+    afkPaused = false
     sessionGen = sessionGen + 1
     Archive()
     db.elapsed = 0
@@ -1661,6 +1853,66 @@ local function Reset()
     end
     SyncHudUpdater()
     Refresh()
+end
+
+-- Reload an archived session back into the live session so farmers can continue a named farm.
+function ns.ResumeArchivedSession(sessionId)
+    if not db or type(db.history) ~= "table" then return false end
+    local entry, idx = ns.FindHistorySession(sessionId)
+    if not entry or not idx then return false end
+    -- Archive any active session first without losing it.
+    if HasSession() then
+        if running then
+            db.elapsed = Elapsed()
+            running = false
+        end
+        Archive()
+        -- Re-locate after Archive() in case history was trimmed.
+        entry, idx = ns.FindHistorySession(sessionId)
+        if not entry or not idx then return false end
+    end
+    table.remove(db.history, idx)
+    sessionGen = sessionGen + 1
+    db.elapsed = tonumber(entry.elapsed) or 0
+    db.session = NewSession()
+    db.session.name = entry.name
+    db.session.category = entry.category
+    db.session.started = entry.started or time()
+    db.session.lastActive = time()
+    db.session.zones = ShallowCopyMap(entry.zones) or {}
+    db.session.chars = ShallowCopyMap(entry.chars) or {}
+    db.session.samples = type(entry.samples) == "table" and entry.samples or {}
+    db.session.xp = tonumber(entry.xp) or 0
+    db.session.xpSources = ShallowCopyMap(entry.xpSources) or {}
+    db.session.levels = tonumber(entry.levels) or 0
+    db.session.honor = tonumber(entry.honor) or 0
+    db.session.honorSources = ShallowCopyMap(entry.honorSources) or {}
+    db.session.hk = tonumber(entry.hk) or 0
+    db.session.rep = tonumber(entry.rep) or 0
+    db.session.repFactions = ShallowCopyMap(entry.repFactions) or {}
+    db.session.expenses = tonumber(entry.expenses) or 0
+    db.session.expenseByKind = ShallowCopyMap(entry.expenseByKind) or {}
+
+    for _, category in ipairs(AllKnownCategories()) do
+        db.gold[category] = (entry.gold and entry.gold[category]) or 0
+        db.coin[category] = (entry.coin and entry.coin[category]) or 0
+        db.items[category] = {}
+        for _, it in ipairs((entry.items and entry.items[category]) or {}) do
+            local key = it.id or it.name
+            if key then
+                db.items[category][key] = {
+                    id = it.id, name = it.name, quality = it.quality,
+                    count = it.count or 1, value = it.value or 0,
+                    vendorValue = it.vendorValue or 0, source = it.source,
+                }
+            end
+        end
+    end
+    Start()
+    local label = entry.name or ("#" .. tostring(entry.id or sessionId))
+    Print(L.sessionResumed:format(label))
+    if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown() end
+    return true
 end
 
 StaticPopupDialogs["GOLDPERHOUR_RESET"] = {
@@ -1875,9 +2127,11 @@ function handlers.ADDON_LOADED(name)
 
     GoldPerHourDB = GoldPerHourDB or {}
     db = GoldPerHourDB
+    ns.db = db
     db.elapsed = db.elapsed or 0
     db.herbSpells = db.herbSpells or {}
     db.miningSpells = db.miningSpells or {}
+    db.itemOverrides = db.itemOverrides or {}
     db.gold, db.coin, db.items = db.gold or {}, db.coin or {}, db.items or {}
     for _, category in ipairs(CATEGORIES) do
         db.gold[category] = db.gold[category] or 0
@@ -1899,6 +2153,8 @@ function handlers.ADDON_LOADED(name)
     db.session.hk = db.session.hk or 0
     db.session.rep = db.session.rep or 0
     db.session.repFactions = db.session.repFactions or {}
+    db.session.expenses = db.session.expenses or 0
+    db.session.expenseByKind = db.session.expenseByKind or {}
     db.version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version") or nil
 
     ns.Wealth.Init(db)
@@ -1919,6 +2175,8 @@ function handlers.ADDON_LOADED(name)
         frame:SetPoint("CENTER", UIParent, "CENTER", 0, 200)
     end
     frame:SetShown(not db.hidden)
+    if SyncTitleBarVisibility then SyncTitleBarVisibility() end
+    if SyncMinimapButton then SyncMinimapButton() end
     Refresh()
 end
 
@@ -1934,7 +2192,12 @@ local function ApplySettings(s)
     end
     db.settings.scale = math.min(2, math.max(0.5, Setting("scale")))
     db.settings.tooltipItems = math.min(30, math.max(1, math.floor(Setting("tooltipItems"))))
-    if db.settings.priceSource ~= "vendor" then db.settings.priceSource = "auctionator" end
+    if not (ns.VALID_PRICE_SOURCES and ns.VALID_PRICE_SOURCES[db.settings.priceSource]) then
+        db.settings.priceSource = "auto"
+    end
+    if db.settings.idlePauseMinutes ~= nil then
+        db.settings.idlePauseMinutes = math.min(60, math.max(0, math.floor(db.settings.idlePauseMinutes)))
+    end
     if db.settings.language ~= "en" and db.settings.language ~= "de" then db.settings.language = "auto" end
     if db.settings.hudMetric ~= "xp" and db.settings.hudMetric ~= "honor" and db.settings.hudMetric ~= "rep" then
         db.settings.hudMetric = "gold"
@@ -2069,6 +2332,7 @@ local function HandleSpellCast(unit, spellID)
 end
 
 function handlers.UNIT_SPELLCAST_SENT(unit, _, _, spellID)
+    if unit == "player" then MarkActivity() end
     HandleSpellCast(unit, spellID)
 end
 
@@ -2084,15 +2348,32 @@ function handlers.UNIT_SPELLCAST_INTERRUPTED(unit, _, spellID)
     if unit == "player" then ns.OnSpellCastFailed(spellID, db) end
 end
 
+function handlers.PLAYER_FLAGS_CHANGED(unit)
+    if unit ~= "player" or not db or not Setting("afkAutoPause") then return end
+    local isAfk = UnitIsAFK and UnitIsAFK("player")
+    if ns.IsSecret(isAfk) then return end
+    if isAfk and running then
+        Stop(true)
+        Print(L.afkPaused)
+    elseif not isAfk and afkPaused and not running then
+        afkPaused = false
+        Start()
+        Print(L.afkResumed)
+    end
+end
+
 function handlers.LOOT_READY()
+    MarkActivity()
     SnapshotLoot(false)
 end
 
 function handlers.LOOT_OPENED(_, isFromItem)
+    MarkActivity()
     SnapshotLoot(isFromItem)
 end
 
 function handlers.LOOT_SLOT_CLEARED(slot)
+    MarkActivity()
     local entry = loot.slots[slot]
     if entry then
         loot.slots[slot] = nil
@@ -2226,7 +2507,24 @@ end
 -- Interaction
 ---------------------------------------------------------------------------
 StartMoving = function()
+    if Setting("hudLocked") then return end
     frame:StartMoving()
+end
+
+local titleButtons = { eyeButton, trackerButton, statsButton, toggleButton, resetButton, closeButton }
+local hudHovered = false
+SyncTitleBarVisibility = function()
+    local hide = Setting("hudAutoHideBar") and not hudHovered and not (filterMenu and filterMenu:IsShown())
+    local alpha = hide and 0 or 1
+    for _, b in ipairs(titleButtons) do
+        if b.SetAlpha then b:SetAlpha(alpha) end
+        if b.EnableMouse then b:EnableMouse(not hide) end
+    end
+end
+
+local function SetHudHovered(on)
+    hudHovered = on and true or false
+    SyncTitleBarVisibility()
 end
 
 StopMoving = function()
@@ -2270,13 +2568,32 @@ frame:SetScript("OnMouseUp", function(_, button)
     if button == "RightButton" then ns.Stats.Toggle() end
 end)
 frame:SetScript("OnEnter", function(self)
+    SetHudHovered(true)
     ShowTooltip(self)
 end)
-frame:SetScript("OnLeave", HideTooltip)
+frame:SetScript("OnLeave", function()
+    SetHudHovered(false)
+    HideTooltip()
+end)
+for _, b in ipairs(titleButtons) do
+    b:HookScript("OnEnter", function() SetHudHovered(true) end)
+    b:HookScript("OnLeave", function() SetHudHovered(false) end)
+end
 
--- Periodic ticker (runs even while the window is hidden): session curve, global tracking, wealth & zone time.
+-- Periodic ticker (runs even while the window is hidden): session curve, AFK/idle auto-pause, global tracking, wealth & zone time.
 local zoneTickAccum = 0
 C_Timer.NewTicker(5, function()
+    if running then
+        if Setting("afkAutoPause") then
+            local isAfk = UnitIsAFK and UnitIsAFK("player")
+            local idleMins = tonumber(Setting("idlePauseMinutes")) or 0
+            local idleExceeded = idleMins > 0 and lastActivityAt > 0 and ((GetTime() - lastActivityAt) >= (idleMins * 60))
+            if (not ns.IsSecret(isAfk) and isAfk) or idleExceeded then
+                Stop(true)
+                Print(L.afkPaused)
+            end
+        end
+    end
     if running then
         local elapsed = Elapsed()
         if elapsed >= nextSample then
@@ -2374,6 +2691,157 @@ function GoldPerHour_OnAddonCompartmentLeave()
     GameTooltip:Hide()
 end
 
+---------------------------------------------------------------------------
+-- Optional Draggable Minimap Button & LibDataBroker-1.1 (LDB) Feed
+---------------------------------------------------------------------------
+local minimapBtn
+local ldbObj
+
+local function PlaceMinimapButton(btn, angle)
+    if not btn or not Minimap then return end
+    local rad = math.rad(angle or 210)
+    local r = ((Minimap.GetWidth and Minimap:GetWidth()) or 140) / 2 + 6
+    btn:ClearAllPoints()
+    btn:SetPoint("CENTER", Minimap, "CENTER", math.cos(rad) * r, math.sin(rad) * r)
+end
+
+local function EnsureMinimapButton()
+    if minimapBtn or not Minimap then return minimapBtn end
+    local b = CreateFrame("Button", "GoldPerHourMinimapButton", Minimap)
+    b:SetSize(31, 31)
+    b:SetFrameStrata("MEDIUM")
+    b:SetFrameLevel(8)
+    b:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+    b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    b:RegisterForDrag("LeftButton")
+
+    local bg = b:CreateTexture(nil, "BACKGROUND")
+    bg:SetSize(20, 20)
+    bg:SetPoint("CENTER")
+    bg:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+
+    local icon = b:CreateTexture(nil, "ARTWORK")
+    icon:SetSize(18, 18)
+    icon:SetPoint("CENTER")
+    icon:SetTexture(ADDON_ICON)
+    icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+
+    local border = b:CreateTexture(nil, "OVERLAY")
+    border:SetSize(53, 53)
+    border:SetPoint("TOPLEFT")
+    border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+
+    local dragging = false
+    b:SetScript("OnDragStart", function(self)
+        dragging = true
+        self:SetScript("OnUpdate", function()
+            if not dragging or not Minimap or not Minimap.GetCenter or not GetCursorPosition then return end
+            local mx, my = Minimap:GetCenter()
+            local scale = (Minimap.GetEffectiveScale and Minimap:GetEffectiveScale()) or 1
+            local cx, cy = GetCursorPosition()
+            if mx and my and cx and cy then
+                local angle = math.deg(math.atan2(cy / scale - my, cx / scale - mx))
+                if db then db.minimapAngle = angle end
+                PlaceMinimapButton(self, angle)
+            end
+        end)
+    end)
+    b:SetScript("OnDragStop", function(self)
+        dragging = false
+        self:SetScript("OnUpdate", nil)
+    end)
+    b:SetScript("OnHide", function(self)
+        dragging = false
+        self:SetScript("OnUpdate", nil)
+    end)
+    b:SetScript("OnClick", function(_, button)
+        if button == "RightButton" then
+            if IsShiftKeyDown and IsShiftKeyDown() then
+                if running then Stop() else Start() end
+            else
+                ns.Stats.Toggle()
+            end
+        else
+            SetVisible(not frame:IsShown())
+        end
+    end)
+    b:SetScript("OnEnter", function(self)
+        GoldPerHour_OnAddonCompartmentEnter(nil, self)
+        GameTooltip:AddLine(L.minimapShiftRight, 0.65, 0.65, 0.65)
+        GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function()
+        if GameTooltip:IsOwned(b) then GameTooltip:Hide() end
+    end)
+    minimapBtn = b
+    ns.ui.minimapButton = b
+    return b
+end
+
+SyncMinimapButton = function()
+    if not db then return end
+    if Setting("minimapButton") then
+        local b = EnsureMinimapButton()
+        if b then
+            PlaceMinimapButton(b, db.minimapAngle or 210)
+            b:Show()
+        end
+    elseif minimapBtn then
+        minimapBtn:Hide()
+    end
+end
+
+local function InitLDB()
+    if ldbObj or type(LibStub) ~= "function" then return end
+    local ok, ldb = pcall(LibStub, "LibDataBroker-1.1", true)
+    if not ok or type(ldb) ~= "table" or type(ldb.NewDataObject) ~= "function" then return end
+    ldbObj = ldb:NewDataObject("GoldPerHour", {
+        type = "data source",
+        text = "GoldPerHour",
+        label = "GoldPerHour",
+        icon = ADDON_ICON,
+        OnClick = function(_, button)
+            if button == "RightButton" then
+                ns.Stats.Toggle()
+            else
+                SetVisible(not frame:IsShown())
+            end
+        end,
+        OnTooltipShow = function(tt)
+            if not tt or not db then return end
+            tt:AddLine("GoldPerHour", 1, 0.82, 0)
+            local total = TotalGold()
+            local elapsed = Elapsed()
+            if elapsed >= WARMUP then
+                tt:AddDoubleLine(L.title, Money(PerHour(total)), 0.85, 0.85, 0.85, 1, 1, 1)
+            elseif HasSession(total) then
+                tt:AddDoubleLine(L.session, Money(total), 0.85, 0.85, 0.85, 1, 1, 1)
+            end
+            local todayLoot = ns.Ledger.TodayTotals()
+            tt:AddDoubleLine(L.today, Money(todayLoot), 0.85, 0.85, 0.85, 1, 1, 1)
+            tt:AddLine(" ")
+            tt:AddLine(L.compartmentHint, 0.65, 0.65, 0.65)
+        end,
+    })
+end
+
+UpdateLDB = function(metric, viewElapsed, metricVal, metricFmt, metricSuffix, todayLoot)
+    InitLDB()
+    if not ldbObj then return end
+    if viewElapsed and viewElapsed >= WARMUP and metricVal and metricFmt then
+        ldbObj.text = metricFmt(metricVal / viewElapsed * 3600) .. (metricSuffix or "/h")
+    else
+        ldbObj.text = Money(todayLoot or 0)
+    end
+end
+
+local function FormatAgeShort(sec)
+    if type(sec) ~= "number" then return "?" end
+    if sec < 3600 then return ("%dm"):format(math.floor(sec / 60)) end
+    if sec < 86400 then return ("%dh"):format(math.floor(sec / 3600)) end
+    return ("%dd"):format(math.floor(sec / 86400))
+end
+
 local function PositiveInt(str)
     local n = tonumber(str)
     if n and n > 0 and n == math.floor(n) then return n end
@@ -2421,6 +2889,9 @@ SlashCmdList.GOLDPERHOUR = function(msg)
         SetVisible(true)
     elseif cmd == "hide" then
         SetVisible(false)
+    elseif cmd == "lock" then
+        db.settings.hudLocked = not Setting("hudLocked")
+        Print(Setting("hudLocked") and L.hudLocked or L.hudUnlocked)
     elseif cmd == "stats" then
         ns.Stats.Toggle()
     elseif cmd == "rates" or cmd == "perhour" then
@@ -2434,6 +2905,83 @@ SlashCmdList.GOLDPERHOUR = function(msg)
             Refresh()
         else
             Print(L.usage)
+        end
+    elseif cmd == "prices" then
+        local detected = ns.DetectedPriceSources and ns.DetectedPriceSources() or {}
+        if #detected == 0 then
+            Print(L.priceSourcesNone)
+        else
+            local names = {}
+            for _, s in ipairs(detected) do names[#names + 1] = s.name end
+            Print(L.priceSourcesActive:format(table.concat(names, ", ")))
+        end
+    elseif cmd == "ignore" then
+        local id = ns.ItemIDFromLink(arg) or PositiveInt(arg)
+        if not id then
+            Print(L.usage)
+        else
+            local cur = ns.GetItemOverride(id)
+            if cur and cur.mode == "ignore" then
+                ns.SetItemOverride(id, "clear")
+                Print(L.overrideCleared:format(id))
+            else
+                ns.SetItemOverride(id, "ignore")
+                Print(L.overrideSet:format(id, L.overrideIgnored))
+            end
+        end
+    elseif cmd == "price" then
+        local itemToken, rest = (arg or ""):match("^(|%x+|Hitem:[^|]+|h%[[^%]]+%]|h|r)%s*(.-)%s*$")
+        if not itemToken then
+            itemToken, rest = (arg or ""):match("^(%S+)%s*(.-)%s*$")
+        end
+        local id = ns.ItemIDFromLink(itemToken) or PositiveInt(itemToken)
+        if not id then
+            Print(L.usage)
+        elseif rest == "" then
+            local link = itemToken:find("item:") and itemToken or ("item:" .. tostring(id))
+            local quotes = ns.GetAllPriceQuotes(link)
+            local winner = ns.ResolvePriceQuotes(quotes)
+            Print(L.priceCheckTitle:format(itemToken))
+            for _, q in ipairs(quotes) do
+                local lbl = (ns.PRICE_SOURCE_LABELS and ns.PRICE_SOURCE_LABELS[q.source]) or q.source
+                Print("  " .. lbl .. ": " .. Money(q.price) .. " (" .. q.kind .. ", age=" .. FormatAgeShort(q.age) .. ")")
+            end
+            if winner then
+                local wlbl = (ns.PRICE_SOURCE_LABELS and ns.PRICE_SOURCE_LABELS[winner.source]) or winner.source
+                Print(L.priceCheckWinner:format(wlbl, Money(winner.price)))
+            end
+        elseif rest:lower() == "clear" or rest:lower() == "none" then
+            ns.SetItemOverride(id, "clear")
+            Print(L.overrideCleared:format(id))
+        elseif rest:lower() == "vendor" then
+            ns.SetItemOverride(id, "vendor")
+            Print(L.overrideSet:format(id, L.overrideVendor))
+        elseif rest:lower() == "ignore" then
+            ns.SetItemOverride(id, "ignore")
+            Print(L.overrideSet:format(id, L.overrideIgnored))
+        elseif PositiveInt(rest) then
+            local copper = PositiveInt(rest)
+            ns.SetItemOverride(id, "fixed", copper)
+            Print(L.overrideSet:format(id, L.overrideFixed:format(Money(copper))))
+        else
+            Print(L.usage)
+        end
+    elseif cmd == "lockouts" then
+        local lo = ns.Ledger.GetLockoutStatus()
+        local msgTxt = L.lockoutsHourly:format(lo.hourly, lo.hourlyLimit) .. " · " .. L.lockoutsDaily:format(lo.daily, lo.dailyLimit)
+        if lo.nextHourIn > 0 then
+            msgTxt = msgTxt .. " (" .. L.lockoutsNextFree:format(Clock(lo.nextHourIn)) .. ")"
+        end
+        Print(msgTxt)
+    elseif cmd == "resume" and PositiveInt(arg) then
+        if not ns.ResumeArchivedSession(PositiveInt(arg)) then
+            Print(L.noSessionToEdit)
+        end
+    elseif cmd == "testalert" then
+        ns.TestDropAlert()
+    elseif cmd == "export" then
+        if ns.Stats and ns.Stats.ExportCurrentCSV then
+            ns.Stats.ExportCurrentCSV()
         end
     elseif cmd == "wealth" then
         ns.Stats.Show("wealth")

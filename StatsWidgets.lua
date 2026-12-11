@@ -63,6 +63,8 @@ end
 
 local function solid(parent, layer, c, sublevel)
     local tex = parent:CreateTexture(nil, layer or "BACKGROUND", nil, sublevel)
+    if tex.SetSnapToPixelGrid then tex:SetSnapToPixelGrid(false) end
+    if tex.SetTexelSnappingBias then tex:SetTexelSnappingBias(0) end
     return colorTex(tex, c)
 end
 

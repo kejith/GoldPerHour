@@ -241,6 +241,106 @@ local function UpdateScrollbar(visibleCount, totalRows)
     scrollThumb:SetPoint("TOPRIGHT", scrollTrack, "TOPRIGHT", -1, -1 - math.floor(ratio * travel))
 end
 
+local MAX_COLS = 6
+local MAX_SUBS = 6
+local runsBar, runsBarBtn, exportModal
+
+local function StripCodes(s)
+    if type(s) ~= "string" then return tostring(s or "") end
+    return (s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", ""):gsub("|H.-|h(.-)|h", "%1"))
+end
+
+local function CsvEscape(s)
+    local t = StripCodes(s)
+    if t:find('[,"\n]') then
+        return '"' .. t:gsub('"', '""') .. '"'
+    end
+    return t
+end
+
+function Stats.ShowExportModal(titleText, csvText)
+    if not exportModal then
+        local m = CreateFrame("Frame", "GoldPerHourExportFrame", UIParent)
+        m:SetSize(520, 320)
+        m:SetPoint("CENTER")
+        m:SetFrameStrata("DIALOG")
+        m:SetMovable(true)
+        m:SetClampedToScreen(true)
+        m:EnableMouse(true)
+        m:RegisterForDrag("LeftButton")
+        m:SetScript("OnDragStart", function(self) self:StartMoving() end)
+        m:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+        frameBox(m, nil, THEME.outerShadow, -1)
+        frameBox(m, THEME.bg, THEME.border, 0)
+
+        local hdr = m:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        hdr:SetPoint("TOPLEFT", 12, -10)
+        hdr:SetTextColor(THEME.gold[1], THEME.gold[2], THEME.gold[3])
+        m.hdr = hdr
+
+        local close = flatButton(m, "ghost")
+        close:SetSize(22, 22)
+        close:SetPoint("TOPRIGHT", -8, -6)
+        close.label:SetText("×")
+        close:SetScript("OnClick", function() m:Hide() end)
+
+        local boxFrame = CreateFrame("Frame", nil, m)
+        boxFrame:SetPoint("TOPLEFT", 12, -34)
+        boxFrame:SetPoint("BOTTOMRIGHT", -12, 32)
+        frameBox(boxFrame, THEME.panel, THEME.borderSubtle, 0)
+
+        local eb = CreateFrame("EditBox", nil, boxFrame)
+        eb:SetPoint("TOPLEFT", 6, -6)
+        eb:SetPoint("BOTTOMRIGHT", -6, 6)
+        if eb.SetMultiLine then eb:SetMultiLine(true) end
+        if eb.SetAutoFocus then eb:SetAutoFocus(true) end
+        if eb.SetFontObject then eb:SetFontObject("GameFontHighlightSmall") end
+        eb:SetScript("OnEscapePressed", function() m:Hide() end)
+        m.eb = eb
+
+        local hint = m:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        hint:SetPoint("BOTTOMLEFT", 12, 10)
+        m.hint = hint
+
+        if UISpecialFrames then
+            table.insert(UISpecialFrames, "GoldPerHourExportFrame")
+        end
+        m:Hide()
+        exportModal = m
+        Stats.exportModal = m
+    end
+    exportModal.hdr:SetText(titleText or ns.L.exportTitle)
+    exportModal.hint:SetText(ns.L.exportHint)
+    exportModal.eb:SetText(csvText or "")
+    exportModal:Show()
+    if exportModal.eb.HighlightText then exportModal.eb:HighlightText() end
+    if exportModal.eb.SetFocus then exportModal.eb:SetFocus() end
+    return csvText
+end
+
+function Stats.ExportCurrentCSV()
+    local lines = {}
+    if currentTableCols and #currentTableCols > 0 then
+        local hdr = {}
+        for _, col in ipairs(currentTableCols) do
+            hdr[#hdr + 1] = CsvEscape(col.label or "")
+        end
+        lines[#lines + 1] = table.concat(hdr, ",")
+    end
+    for _, row in ipairs(currentRows or {}) do
+        if not row.isSection and row.cells then
+            local colsOut = {}
+            for c = 1, #(currentTableCols or {}) do
+                colsOut[#colsOut + 1] = CsvEscape(row.cells[c] or "")
+            end
+            lines[#lines + 1] = table.concat(colsOut, ",")
+        end
+    end
+    local csv = table.concat(lines, "\n")
+    Stats.ShowExportModal(ns.L.exportTitle, csv)
+    return csv
+end
+
 local function RenderTableView()
     if not currentTableTop or not currentTableCols then return end
     local topY, cols = currentTableTop, currentTableCols
@@ -261,10 +361,10 @@ local function RenderTableView()
     local hasScroll = #currentRows > visibleCount
     local innerW = (curW - 2 * PAD) - (hasScroll and 18 or 8)
     local x = 8
-    for c = 1, 5 do
+    for c = 1, MAX_COLS do
         local h = headerCols[c]
         local def = cols[c]
-        if def then
+        if h and def then
             local w = math.floor(innerW * def.w)
             h:ClearAllPoints()
             h:SetPoint("LEFT", headerBar, "LEFT", x, 0)
@@ -273,7 +373,7 @@ local function RenderTableView()
             h:SetText(def.label or "")
             h:Show()
             x = x + w
-        else
+        elseif h then
             h:Hide()
         end
     end
@@ -287,14 +387,14 @@ local function RenderTableView()
             rf:SetPoint("TOPRIGHT", tablePanel, "TOPRIGHT", hasScroll and -11 or -1, -26 - (i - 1) * ROW_HEIGHT)
             rf.entry = entry
             if entry then
-                rf.stripe:SetShown((scrollOffset + i) % 2 == 0)
-                rf.sel:SetShown(entry.selected == true)
-                rf.selBar:SetShown(entry.selected == true)
+                rf.stripe:SetShown((not entry.isSection) and ((scrollOffset + i) % 2 == 0))
+                rf.sel:SetShown(entry.selected == true or entry.isSection == true)
+                rf.selBar:SetShown(entry.selected == true or entry.isSection == true)
                 local cx = 8
-                for c = 1, 5 do
+                for c = 1, MAX_COLS do
                     local fs = rf.cols[c]
                     local def = cols[c]
-                    if def then
+                    if fs and def then
                         local w = math.floor(innerW * def.w)
                         fs:ClearAllPoints()
                         fs:SetPoint("LEFT", rf, "LEFT", cx, 0)
@@ -303,7 +403,7 @@ local function RenderTableView()
                         fs:SetText(entry.cells[c] or "")
                         fs:Show()
                         cx = cx + w
-                    else
+                    elseif fs then
                         fs:Hide()
                     end
                 end
@@ -324,9 +424,11 @@ local function RenderTableView()
                 rf.cols[1]:SetPoint("LEFT", rf, "LEFT", 10, 0)
                 rf.cols[1]:SetWidth(innerW)
                 rf.cols[1]:SetJustifyH("LEFT")
-                rf.cols[1]:SetText(ColorText("75695c", ns.L.nothing))
+                rf.cols[1]:SetText(ColorText("75695c", ns.L.nothing .. " — " .. ns.L.emptyLootHint))
                 rf.cols[1]:Show()
-                for c = 2, 5 do rf.cols[c]:Hide() end
+                for c = 2, MAX_COLS do
+                    if rf.cols[c] then rf.cols[c]:Hide() end
+                end
             end
             rf:Show()
         else
@@ -336,7 +438,8 @@ local function RenderTableView()
     end
 
     UpdateScrollbar(visibleCount, #currentRows)
-    if hasScroll and not (sessionBar and sessionBar:IsShown()) then
+    local footerBarActive = (sessionBar and sessionBar:IsShown()) or (mobBar and mobBar:IsShown()) or (runsBar and runsBar:IsShown())
+    if hasScroll and not footerBarActive then
         footLeft:SetText(ns.L.scrollHint:format(scrollOffset + 1, math.min(#currentRows, scrollOffset + visibleCount), #currentRows))
     else
         footLeft:SetText("")
@@ -363,27 +466,29 @@ local function LayoutContextBar()
     local count = math.max(1, currentSubCount)
     local availLeft = math.max(160, (curW - 2 * PAD) - rightReserved)
     local subGap = 4
-    local subW = math.min(96, math.max(64, math.floor((availLeft - (count - 1) * subGap) / count)))
-    for i = 1, 5 do
+    local subW = math.min(96, math.max(58, math.floor((availLeft - (count - 1) * subGap) / count)))
+    for i = 1, MAX_SUBS do
         local btn = subButtons[i]
-        btn:ClearAllPoints()
-        btn:SetSize(subW, 20)
-        btn:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD + (i - 1) * (subW + subGap), barY)
+        if btn then
+            btn:ClearAllPoints()
+            btn:SetSize(subW, 20)
+            btn:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD + (i - 1) * (subW + subGap), barY)
+        end
     end
 end
 
 local function SetSubButtons(items, activeKey, onPick)
     currentSubCount = items and #items or 0
-    for i = 1, 5 do
+    for i = 1, MAX_SUBS do
         local btn = subButtons[i]
         local def = items and items[i]
-        if def then
+        if btn and def then
             btn.label:SetText(def.label)
             btn.subKey = def.key
             btn.onPick = onPick
             btn:setActive(def.key == activeKey)
             btn:Show()
-        else
+        elseif btn then
             btn.subKey = nil
             btn.onPick = nil
             btn:Hide()
@@ -538,30 +643,39 @@ local function UpdateSessionBar(target, showGraphsBtn, showDeleteBtn)
     local L = ns.L
     local b = sessionBarBtns
     sessionBar.target = target
+    local isArchived = (target and target.id ~= nil)
     b.graphs.label:SetText(L.viewSessionGraphs)
+    if b.resume then b.resume.label:SetText(L.resumeSessionBtn) end
     b.rename.label:SetText(L.renameSession)
     b.cat.label:SetText(L.sessionCategoryBtn:format(SessionCatLabel(target.category)))
+    if b.export then b.export.label:SetText(L.exportBtn) end
+    if b.report then b.report.label:SetText(L.chatReportBtn) end
     b.del.label:SetText(L.deleteSession)
     b.graphs:SetShown(showGraphsBtn and true or false)
+    if b.resume then b.resume:SetShown(isArchived and showGraphsBtn and true or false) end
     b.del:SetShown(showDeleteBtn and true or false)
 
     local x = 0
     for _, spec in ipairs({
-        { btn = b.graphs, w = 112, shown = showGraphsBtn },
-        { btn = b.rename, w = 88, shown = true },
-        { btn = b.cat, w = 152, shown = true },
-        { btn = b.del, w = 74, shown = showDeleteBtn },
+        { btn = b.graphs, w = 96, shown = showGraphsBtn },
+        { btn = b.resume, w = 78, shown = isArchived and showGraphsBtn },
+        { btn = b.rename, w = 78, shown = true },
+        { btn = b.cat, w = 132, shown = true },
+        { btn = b.export, w = 78, shown = true },
+        { btn = b.report, w = 84, shown = true },
+        { btn = b.del, w = 68, shown = showDeleteBtn },
     }) do
-        if spec.shown then
+        if spec.btn and spec.shown then
             spec.btn:ClearAllPoints()
             spec.btn:SetSize(spec.w, 20)
             spec.btn:SetPoint("LEFT", sessionBar, "LEFT", x, 0)
             spec.btn:Show()
-            x = x + spec.w + 6
-        else
+            x = x + spec.w + 5
+        elseif spec.btn then
             spec.btn:Hide()
         end
     end
+    sessionBar:SetWidth(math.max(460, x))
     sessionBar:Show()
 end
 
@@ -934,6 +1048,9 @@ local function RenderOverview()
         if oa ~= ob then return oa < ob end
         return a.cat < b.cat
     end)
+    if #catEntries > 0 then
+        list[#list + 1] = { isSection = true, cells = { ColorText("ffd100", L.secOverviewLoot), "", "", "" } }
+    end
     for _, entry in ipairs(catEntries) do
         local cat, v = entry.cat, entry.v
         local share = p.lootTotal > 0 and (v / p.lootTotal) or 0
@@ -943,6 +1060,9 @@ local function RenderOverview()
             barShare = share,
             barColor = meta and meta.color or nil,
         }
+    end
+    if p.income > 0 or p.expense > 0 then
+        list[#list + 1] = { isSection = true, cells = { ColorText("ffd100", L.secOverviewCashflow), "", "", "" } }
     end
     for _, pair in ipairs({
         { "ah", L.cfAh }, { "dungeon", L.cfDungeon }, { "loot", L.cfLoot }, { "quest", L.cfQuest },
@@ -974,6 +1094,9 @@ local function RenderOverview()
     local items = {}
     for _, it in pairs(p.items) do items[#items + 1] = it end
     table.sort(items, function(a, b) return a.v > b.v end)
+    if #items > 0 then
+        list[#list + 1] = { isSection = true, cells = { ColorText("ffd100", L.secOverviewTopItems), "", "", "" } }
+    end
     for i = 1, math.min(#items, 12) do
         local it = items[i]
         local share = p.lootTotal > 0 and (it.v / p.lootTotal) or 0
@@ -1395,6 +1518,16 @@ local function RenderLoot()
             { label = L.statsPerHour, w = 0.18, align = "RIGHT" },
         }, list)
     elseif view == "runs" then
+        local lo = ns.Ledger and ns.Ledger.GetLockoutStatus and ns.Ledger.GetLockoutStatus()
+        if lo then
+            local subTxt = L.lockoutsDaily:format(lo.daily, lo.dailyLimit)
+            if lo.nextHourIn > 0 then
+                subTxt = subTxt .. " · " .. L.lockoutsNextFree:format(Duration(lo.nextHourIn))
+            end
+            SetKpi(3, L.lockoutsLabel,
+                ColorText(lo.hourly >= lo.hourlyLimit and "f05454" or "ffd100", L.lockoutsHourly:format(lo.hourly, lo.hourlyLimit)),
+                subTxt)
+        end
         for _, r in ipairs(filteredRuns) do
             local gph = (r.elapsed and r.elapsed >= 60) and ns.Money((r.total or 0) / r.elapsed * 3600) or ColorText("75695c", "--")
             local instName = r.instance or "?"
@@ -1408,6 +1541,10 @@ local function RenderLoot()
                 onTooltip = BuildRunTooltip(r),
                 cells = { ColorText("a8998a", date("%m-%d %H:%M", r.started or 0)), instName, Duration(r.elapsed), ns.Money(r.total or 0), gph },
             }
+        end
+        if runsBar then
+            runsBarBtn.label:SetText(L.lockoutsResetBtn)
+            runsBar:Show()
         end
         ConfigureTable(tableTop, {
             { label = L.statsWhen, w = 0.18, align = "LEFT" },
@@ -1738,23 +1875,54 @@ local function BuildSettingsBox(parent)
     local updaters = {}
     local checkItems = {}
     local cyclerItems = {}
-    local y = -18
+    local sectionHeaders = {}
+    local y = -12
 
-    local function AddCheck(labelKey, getFn, setFn)
+    local function AddSection(titleKey, colRight, startY)
+        local hdr = box:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        if colRight then
+            hdr:SetPoint("TOPRIGHT", -16, startY)
+            hdr:SetWidth(330)
+        else
+            hdr:SetPoint("TOPLEFT", 16, startY)
+        end
+        hdr:SetJustifyH("LEFT")
+        hdr:SetTextColor(THEME.gold[1], THEME.gold[2], THEME.gold[3])
+        hdr:SetText(ns.L[titleKey] or titleKey)
+        sectionHeaders[#sectionHeaders + 1] = { fs = hdr, key = titleKey, right = colRight }
+        return startY - 18
+    end
+
+    local function AttachTip(widget, tipKey)
+        if not tipKey then return end
+        widget:HookScript("OnEnter", function(self)
+            local txt = ns.L[tipKey]
+            if txt and GameTooltip then
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:SetText(txt, 0.9, 0.9, 0.9, 1, true)
+                GameTooltip:Show()
+            end
+        end)
+        widget:HookScript("OnLeave", function(self)
+            if GameTooltip and GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+        end)
+    end
+
+    local function AddCheck(labelKey, getFn, setFn, tipKey)
         local cb = CreateFrame("CheckButton", nil, box)
-        cb:SetSize(16, 16)
+        cb:SetSize(15, 15)
         cb:SetPoint("TOPLEFT", 16, y)
         cb.box = frameBox(cb, THEME.card, THEME.border)
         local check = cb:CreateTexture(nil, "OVERLAY")
         check:SetTexture(CHECK_TEX)
-        check:SetSize(18, 18)
+        check:SetSize(17, 17)
         check:SetPoint("CENTER", cb, "CENTER", 0, 0)
         check:SetVertexColor(THEME.gold[1], THEME.gold[2], THEME.gold[3])
         if cb.SetCheckedTexture then cb:SetCheckedTexture(check) end
         cb.checkTex = check
 
         local text = cb:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        text:SetPoint("LEFT", cb, "RIGHT", 9, 0)
+        text:SetPoint("LEFT", cb, "RIGHT", 8, 0)
         text:SetJustifyH("LEFT")
         text:SetWordWrap(false)
         text:SetText(ns.L[labelKey] or labelKey)
@@ -1772,11 +1940,13 @@ local function BuildSettingsBox(parent)
         end)
         cb:SetScript("OnEnter", function(self) self.box:setBorder(THEME.borderHi) end)
         cb:SetScript("OnLeave", function(self) self.box:setBorder(THEME.border) end)
+        AttachTip(cb, tipKey)
         updaters[#updaters + 1] = sync
         checkItems[#checkItems + 1] = { cb = cb, text = text, labelKey = labelKey }
-        y = y - 28
+        y = y - 22
     end
 
+    y = AddSection("secHud", false, y)
     AddCheck("setShown", function() return not db.hidden end, function(v) db.hidden = not v or nil end)
     AddCheck("setTrackerShown",
         function() return ns.LootTrackerUI and ns.LootTrackerUI.IsShown() end,
@@ -1785,18 +1955,26 @@ local function BuildSettingsBox(parent)
                 if v then ns.LootTrackerUI.Show() else ns.LootTrackerUI.Hide() end
             end
         end)
-    AddCheck("setResume", function() return ns.Setting("resumeAfterReload") end, function(v) db.settings.resumeAfterReload = v end)
-    AddCheck("setAutoStart", function() return ns.Setting("autoStart") end, function(v) db.settings.autoStart = v end)
-    AddCheck("setTrackAlways", function() return ns.Setting("trackAlways") end, function(v) db.settings.trackAlways = v end)
+    AddCheck("setHudLock", function() return ns.Setting("hudLocked") end, function(v) db.settings.hudLocked = v end, "tipHudLock")
+    AddCheck("setHudAutoHide", function() return ns.Setting("hudAutoHideBar") end, function(v) db.settings.hudAutoHideBar = v end, "tipHudAutoHide")
+    AddCheck("setHudCompact", function() return ns.Setting("hudCompact") end, function(v) db.settings.hudCompact = v end)
+    AddCheck("setMinimapButton", function() return ns.Setting("minimapButton") end, function(v) db.settings.minimapButton = v end)
     AddCheck("setHudXp", function() return ns.Setting("showHudXp") end, function(v) db.settings.showHudXp = v end)
     AddCheck("setHudHonor", function() return ns.Setting("showHudHonor") end, function(v) db.settings.showHudHonor = v end)
     AddCheck("setHudRep", function() return ns.Setting("showHudRep") end, function(v) db.settings.showHudRep = v end)
-    AddCheck("setAhCut", function() return ns.Setting("deductAhCut") end, function(v) db.settings.deductAhCut = v end)
-    AddCheck("setVendorFloor", function() return ns.Setting("vendorFloor") end, function(v) db.settings.vendorFloor = v end)
+
+    y = AddSection("secTracking", false, y - 4)
+    AddCheck("setResume", function() return ns.Setting("resumeAfterReload") end, function(v) db.settings.resumeAfterReload = v end)
+    AddCheck("setAutoStart", function() return ns.Setting("autoStart") end, function(v) db.settings.autoStart = v end)
+    AddCheck("setTrackAlways", function() return ns.Setting("trackAlways") end, function(v) db.settings.trackAlways = v end)
+    AddCheck("setAfkAutoPause", function() return ns.Setting("afkAutoPause") end, function(v) db.settings.afkAutoPause = v end, "tipAfkAutoPause")
+    AddCheck("setDropAlertSound", function() return ns.Setting("dropAlertSound") end, function(v) db.settings.dropAlertSound = v end, "tipDropAlert")
+    AddCheck("setDropAlertToast", function() return ns.Setting("dropAlertToast") end, function(v) db.settings.dropAlertToast = v end, "tipDropAlert")
+    AddCheck("setAnnounceReset", function() return ns.Setting("announceReset") end, function(v) db.settings.announceReset = v end)
 
     local resetGlobalBtn = flatButton(box, "ghost")
-    resetGlobalBtn:SetPoint("TOPLEFT", 16, y - 6)
-    resetGlobalBtn:SetSize(164, 24)
+    resetGlobalBtn:SetPoint("TOPLEFT", 16, y - 4)
+    resetGlobalBtn:SetSize(140, 22)
     resetGlobalBtn.label:SetText(ns.L.resetGlobal)
     resetGlobalBtn:SetScript("OnClick", function()
         if StaticPopup_Show then
@@ -1806,14 +1984,23 @@ local function BuildSettingsBox(parent)
         end
     end)
 
-    local ry = -16
-    local function AddCycler(labelKey, valuesList, getFn, setFn, fmtFn)
+    local testAlertBtn = flatButton(box, "ghost")
+    testAlertBtn:SetPoint("LEFT", resetGlobalBtn, "RIGHT", 8, 0)
+    testAlertBtn:SetSize(132, 22)
+    testAlertBtn.label:SetText(ns.L.dropToastTest)
+    testAlertBtn:SetScript("OnClick", function()
+        if ns.TestDropAlert then ns.TestDropAlert() end
+    end)
+
+    local ry = -12
+    local function AddCycler(labelKey, valuesList, getFn, setFn, fmtFn, tipKey)
         local row = CreateFrame("Frame", nil, box)
         row:SetPoint("TOPRIGHT", -16, ry)
-        row:SetSize(330, 24)
+        row:SetSize(330, 22)
         local btn = flatButton(row, "ghost")
         btn:SetPoint("RIGHT", 0, 0)
-        btn:SetSize(156, 22)
+        btn:SetSize(156, 20)
+        btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 
         local lbl = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         lbl:SetPoint("LEFT", 0, 0)
@@ -1826,26 +2013,65 @@ local function BuildSettingsBox(parent)
         local function sync()
             btn.label:SetText(fmtFn(getFn()))
         end
-        btn:SetScript("OnClick", function()
+        btn:SetScript("OnClick", function(_, mouseBtn)
             local cur = getFn()
             local idx = 1
             for i, v in ipairs(valuesList) do
                 if v == cur then idx = i break end
             end
-            setFn(valuesList[(idx % #valuesList) + 1])
+            local nextIdx
+            if mouseBtn == "RightButton" then
+                nextIdx = ((idx - 2) % #valuesList) + 1
+            else
+                nextIdx = (idx % #valuesList) + 1
+            end
+            setFn(valuesList[nextIdx])
             sync()
             if ns.ApplyLiveSettings then ns.ApplyLiveSettings() end
         end)
+        AttachTip(btn, tipKey)
         updaters[#updaters + 1] = sync
         cyclerItems[#cyclerItems + 1] = { row = row, lbl = lbl, btn = btn, labelKey = labelKey }
-        ry = ry - 30
+        ry = ry - 26
     end
 
-    AddCycler("setPriceSource", { "auctionator", "vendor" },
+    ry = AddSection("secPricing", true, ry)
+    AddCycler("setPriceSource", ns.PRICE_SOURCE_ORDER or { "auto", "auctionator", "vendor" },
         function() return ns.Setting("priceSource") end,
         function(v) db.settings.priceSource = v end,
-        function(v) return v == "vendor" and ns.L.setPriceVendor or ns.L.setPriceAh end)
+        function(v)
+            if v == "auto" then return ns.L.setPriceAuto end
+            if v == "vendor" then return ns.L.setPriceVendor end
+            return (ns.PRICE_SOURCE_LABELS and ns.PRICE_SOURCE_LABELS[v]) or v
+        end, "tipPriceSource")
 
+    -- Pricing checkboxes on right column beneath price source
+    AddCycler("setAhCut", { true, false },
+        function() return ns.Setting("deductAhCut") end,
+        function(v) db.settings.deductAhCut = v end,
+        function(v) return v and "−5%" or ns.L.optOff end, "tipAhCut")
+
+    AddCycler("setVendorFloor", { true, false },
+        function() return ns.Setting("vendorFloor") end,
+        function(v) db.settings.vendorFloor = v end,
+        function(v) return v and "On" or ns.L.optOff end, "tipVendorFloor")
+
+    AddCycler("setAhMinValue", { 0, 5000, 10000, 50000, 100000 },
+        function() return ns.Setting("ahMinValue") end,
+        function(v) db.settings.ahMinValue = v end,
+        function(v) return v == 0 and ns.L.optOff or ShortMoney(v) end)
+
+    AddCycler("setDropQuality", { 2, 3, 4, 5 },
+        function() return ns.Setting("minDropQuality") end,
+        function(v) db.settings.minDropQuality = v end,
+        function(v) return ColorText(QUALITY_COLORS[v], ns.L["q" .. tostring(v)] or tostring(v)) end, "tipDropAlert")
+
+    AddCycler("setDropValue", { 0, 10000, 50000, 100000, 500000 },
+        function() return ns.Setting("minDropValue") end,
+        function(v) db.settings.minDropValue = v end,
+        function(v) return v == 0 and ns.L.optOff or ShortMoney(v) end, "tipDropAlert")
+
+    ry = AddSection("secSystem", true, ry - 4)
     AddCycler("setLanguage", { "auto", "en", "de" },
         function() return ns.Setting("language") end,
         function(v)
@@ -1853,6 +2079,14 @@ local function BuildSettingsBox(parent)
             if ns.ApplyLanguage then ns.ApplyLanguage() end
         end,
         function(v) return v == "en" and ns.L.langEn or v == "de" and ns.L.langDe or ns.L.langAuto end)
+
+    AddCycler("setHudMetric", { "gold", "xp", "honor", "rep" },
+        function() return ns.Setting("hudMetric") end,
+        function(v) db.settings.hudMetric = v end,
+        function(v)
+            local map = { gold = ns.L.metricGold, xp = ns.L.metricXpShort, honor = ns.L.metricHonor, rep = ns.L.metricRep }
+            return map[v] or v
+        end)
 
     AddCycler("setScale", { 0.8, 0.9, 1, 1.1, 1.25, 1.5 },
         function() return ns.Setting("scale") end,
@@ -1869,28 +2103,40 @@ local function BuildSettingsBox(parent)
         function(v) db.settings.wealthInterval = v end,
         function(v) return ns.L.optMinutes:format(math.floor(v / 60)) end)
 
-    AddCycler("setDropQuality", { 2, 3, 4, 5 },
-        function() return ns.Setting("minDropQuality") end,
-        function(v) db.settings.minDropQuality = v end,
-        function(v) return ColorText(QUALITY_COLORS[v], ns.L["q" .. tostring(v)] or tostring(v)) end)
+    AddCycler("setIdleMinutes", { 0, 3, 5, 10, 15 },
+        function() return ns.Setting("idlePauseMinutes") end,
+        function(v) db.settings.idlePauseMinutes = v end,
+        function(v) return v == 0 and ns.L.optOff or ns.L.optMinutes:format(v) end, "tipAfkAutoPause")
 
-    AddCycler("setDropValue", { 0, 10000, 50000, 100000, 500000 },
-        function() return ns.Setting("minDropValue") end,
-        function(v) db.settings.minDropValue = v end,
-        function(v) return v == 0 and ns.L.optOff or ShortMoney(v) end)
+    local statusPrices = box:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    statusPrices:SetPoint("BOTTOMLEFT", 16, 22)
+    statusPrices:SetPoint("BOTTOMRIGHT", -16, 22)
+    statusPrices:SetJustifyH("LEFT")
+    statusPrices:SetWordWrap(false)
 
-    AddCycler("setAhMinValue", { 0, 5000, 10000, 50000, 100000 },
-        function() return ns.Setting("ahMinValue") end,
-        function(v) db.settings.ahMinValue = v end,
-        function(v) return v == 0 and ns.L.optOff or ShortMoney(v) end)
+    local statusSync = box:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    statusSync:SetPoint("BOTTOMLEFT", 16, 7)
+    statusSync:SetPoint("BOTTOMRIGHT", -16, 7)
+    statusSync:SetJustifyH("LEFT")
+    statusSync:SetWordWrap(false)
 
-    AddCycler("setHudMetric", { "gold", "xp", "honor", "rep" },
-        function() return ns.Setting("hudMetric") end,
-        function(v) db.settings.hudMetric = v end,
-        function(v)
-            local map = { gold = ns.L.metricGold, xp = ns.L.metricXpShort, honor = ns.L.metricHonor, rep = ns.L.metricRep }
-            return map[v] or v
-        end)
+    updaters[#updaters + 1] = function()
+        local detected = ns.DetectedPriceSources and ns.DetectedPriceSources() or {}
+        if #detected > 0 then
+            local names = {}
+            for _, s in ipairs(detected) do names[#names + 1] = s.name end
+            statusPrices:SetText(ColorText("8ec07c", ns.L.priceSourcesActive:format(table.concat(names, ", "))))
+        else
+            statusPrices:SetText(ColorText("f05454", ns.L.priceSourcesNone))
+        end
+        local lr = db and db.lastRequest
+        if type(lr) == "table" and lr.id then
+            local desc = lr.error and ("error: " .. tostring(lr.error)) or tostring(lr.action or "ok")
+            statusSync:SetText(ColorText("a8998a", ns.L.syncStatusLast:format(lr.id, desc)))
+        else
+            statusSync:SetText(ColorText("75695c", ns.L.syncStatusNone))
+        end
+    end
 
     box.layout = function()
         local innerW = math.max(400, (curW - 2 * PAD) - 32)
@@ -1901,12 +2147,15 @@ local function BuildSettingsBox(parent)
         for _, item in ipairs(checkItems) do
             item.text:SetWidth(math.max(100, leftW - 28))
             if item.cb.SetHitRectInsets then
-                item.cb:SetHitRectInsets(0, -math.max(80, leftW - 20), -4, -4)
+                item.cb:SetHitRectInsets(0, -math.max(80, leftW - 20), -3, -3)
             end
         end
         for _, item in ipairs(cyclerItems) do
             item.row:SetWidth(rightW)
             item.btn:SetWidth(btnW)
+        end
+        for _, sh in ipairs(sectionHeaders) do
+            if sh.right then sh.fs:SetWidth(rightW) end
         end
     end
 
@@ -1917,7 +2166,11 @@ local function BuildSettingsBox(parent)
         for _, item in ipairs(cyclerItems) do
             item.lbl:SetText(ns.L[item.labelKey] or item.labelKey)
         end
+        for _, sh in ipairs(sectionHeaders) do
+            sh.fs:SetText(ns.L[sh.key] or sh.key)
+        end
         resetGlobalBtn.label:SetText(ns.L.resetGlobal)
+        testAlertBtn.label:SetText(ns.L.dropToastTest)
     end
 
     box.refresh = function()
@@ -2039,8 +2292,11 @@ local function BuildSessionBar()
     sessionBar:SetSize(460, 20)
     sessionBar:Hide()
     local btnGraphs = flatButton(sessionBar, "primary")
+    local btnResume = flatButton(sessionBar, "ghost")
     local btnRename = flatButton(sessionBar, "ghost")
     local btnCat = flatButton(sessionBar, "ghost")
+    local btnExport = flatButton(sessionBar, "ghost")
+    local btnReport = flatButton(sessionBar, "ghost")
     local btnDel = flatButton(sessionBar, "ghost")
     btnGraphs:SetScript("OnClick", function()
         local t = sessionBar.target
@@ -2049,6 +2305,12 @@ local function BuildSessionBar()
             activeTab = "rates"
             scrollOffset = 0
             Stats.Refresh()
+        end
+    end)
+    btnResume:SetScript("OnClick", function()
+        local t = sessionBar.target
+        if t and t.id and ns.ResumeArchivedSession then
+            ns.ResumeArchivedSession(t.id)
         end
     end)
     btnRename:SetScript("OnClick", function()
@@ -2063,6 +2325,30 @@ local function BuildSessionBar()
             ns.EditSession(t, nil, NextSessionCategory(t.category), false, true)
         end
     end)
+    btnExport:SetScript("OnClick", function()
+        Stats.ExportCurrentCSV()
+    end)
+    btnReport:SetScript("OnClick", function()
+        local t = sessionBar.target
+        if not t then return end
+        local tot = 0
+        for _, v in pairs(t.gold or (db and db.gold) or {}) do tot = tot + v end
+        local elapsed = t.elapsed or (db and db.elapsed) or 0
+        local gph = elapsed >= 60 and (tot / elapsed * 3600) or 0
+        local label = (t.name and t.name ~= "") and t.name or ns.L.session
+        local line = ns.L.chatReportSummary:format(label, StripCodes(ns.Money(tot)), StripCodes(ns.Money(gph)), Duration(elapsed))
+        if type(SendChatMessage) == "function" then
+            if IsInRaid and IsInRaid() then
+                pcall(SendChatMessage, line, "RAID")
+            elseif IsInGroup and IsInGroup() then
+                pcall(SendChatMessage, line, "PARTY")
+            else
+                ns.Print(line)
+            end
+        else
+            ns.Print(line)
+        end
+    end)
     btnDel:SetScript("OnClick", function()
         local t = sessionBar.target
         if t and t.id then
@@ -2073,7 +2359,24 @@ local function BuildSessionBar()
             end
         end
     end)
-    sessionBarBtns = { graphs = btnGraphs, rename = btnRename, cat = btnCat, del = btnDel }
+    sessionBarBtns = { graphs = btnGraphs, resume = btnResume, rename = btnRename, cat = btnCat, export = btnExport, report = btnReport, del = btnDel }
+
+    runsBar = CreateFrame("Frame", nil, frame)
+    runsBar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", PAD, 7)
+    runsBar:SetSize(320, 20)
+    runsBar:Hide()
+    runsBarBtn = flatButton(runsBar, "primary")
+    runsBarBtn:SetSize(130, 20)
+    runsBarBtn:SetPoint("LEFT", 0, 0)
+    runsBarBtn:SetScript("OnClick", function()
+        if ns.Ledger and ns.Ledger.ResetInstances then ns.Ledger.ResetInstances() end
+    end)
+    local runsExportBtn = flatButton(runsBar, "ghost")
+    runsExportBtn:SetSize(84, 20)
+    runsExportBtn:SetPoint("LEFT", runsBarBtn, "RIGHT", 6, 0)
+    runsExportBtn.label:SetText(ns.L.exportBtn)
+    runsExportBtn:SetScript("OnClick", function() Stats.ExportCurrentCSV() end)
+    runsBar.exportBtn = runsExportBtn
 end
 
 local function BuildMobBar()
@@ -2254,7 +2557,7 @@ local function BuildFrame()
 
     -- Sub-view buttons (left of context bar; single static OnClick bound once)
     subButtons = {}
-    for i = 1, 5 do
+    for i = 1, MAX_SUBS do
         local btn = flatButton(frame, "ghost")
         btn:SetScript("OnClick", function(self)
             if not self.subKey or not self.onPick then return end
@@ -2340,7 +2643,7 @@ local function BuildFrame()
     divider(tablePanel, "TOPLEFT", 1, -25, "TOPRIGHT", -1, -25, THEME.line)
 
     headerCols = {}
-    for c = 1, 5 do
+    for c = 1, MAX_COLS do
         local fs = headerBar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
         fs:SetTextColor(THEME.gold[1], THEME.gold[2], THEME.gold[3])
         fs:SetWordWrap(false)
@@ -2422,14 +2725,31 @@ local function BuildFrame()
         rf.bar:SetPoint("BOTTOMLEFT", rf, "BOTTOMLEFT", 0, 1)
         rf.bar:Hide()
         rf.cols = {}
-        for c = 1, 5 do
+        for c = 1, MAX_COLS do
             local fs = rf:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             fs:SetWordWrap(false)
             fs:SetTextColor(THEME.text[1], THEME.text[2], THEME.text[3])
             rf.cols[c] = fs
         end
-        rf:SetScript("OnClick", function(self)
+        rf:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        rf:SetScript("OnClick", function(self, btn)
             if not self.entry then return end
+            if btn == "RightButton" and self.entry.itemID and ns.SetItemOverride then
+                local id = self.entry.itemID
+                local cur = ns.GetItemOverride(id)
+                if not cur then
+                    ns.SetItemOverride(id, "ignore")
+                    ns.Print(ns.L.overrideSet:format(id, ns.L.overrideIgnored))
+                elseif cur.mode == "ignore" then
+                    ns.SetItemOverride(id, "vendor")
+                    ns.Print(ns.L.overrideSet:format(id, ns.L.overrideVendor))
+                else
+                    ns.SetItemOverride(id, "clear")
+                    ns.Print(ns.L.overrideCleared:format(id))
+                end
+                Stats.Refresh()
+                return
+            end
             if self.entry.itemID and IsShiftKeyDown and IsShiftKeyDown() and ChatEdit_InsertLink and C_Item and C_Item.GetItemInfo then
                 local ok, _, link = pcall(C_Item.GetItemInfo, self.entry.itemID)
                 if ok and link then
@@ -2448,11 +2768,24 @@ local function BuildFrame()
             elseif self.entry.itemID and GameTooltip and GameTooltip.SetItemByID then
                 GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
                 pcall(GameTooltip.SetItemByID, GameTooltip, self.entry.itemID)
+                local ov = ns.GetItemOverride and ns.GetItemOverride(self.entry.itemID)
+                if ov then
+                    local ovTxt = ov.mode == "ignore" and ns.L.overrideIgnored
+                        or ov.mode == "vendor" and ns.L.overrideVendor
+                        or (ov.mode == "fixed" and ns.L.overrideFixed:format(ns.Money(ov.price or 0))) or ""
+                    if ovTxt ~= "" then
+                        GameTooltip:AddLine(" ")
+                        GameTooltip:AddDoubleLine(ns.L.prices, ovTxt, 0.75, 0.75, 0.75, 1, 0.75, 0.3)
+                    end
+                end
+                GameTooltip:AddLine(" ")
+                GameTooltip:AddLine(ns.L.shiftLinkHint, 0.60, 0.60, 0.60)
+                GameTooltip:AddLine(ns.L.overrideHint, 0.60, 0.60, 0.60)
                 GameTooltip:Show()
             end
         end)
-        rf:SetScript("OnLeave", function()
-            GameTooltip:Hide()
+        rf:SetScript("OnLeave", function(self)
+            if GameTooltip and GameTooltip:IsOwned(self) then GameTooltip:Hide() end
         end)
         rowFrames[i] = rf
     end
@@ -2489,8 +2822,34 @@ local function BuildFrame()
     }
 end
 
+local blizzSettingsRegistered = false
+local function RegisterBlizzardSettings()
+    if blizzSettingsRegistered then return end
+    blizzSettingsRegistered = true
+    local panel = CreateFrame("Frame")
+    panel.name = "GoldPerHour"
+    local hdr = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+    hdr:SetPoint("TOPLEFT", 16, -16)
+    hdr:SetText("GoldPerHour")
+    local desc = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    desc:SetPoint("TOPLEFT", hdr, "BOTTOMLEFT", 0, -8)
+    desc:SetText("Open the full GoldPerHour Dashboard & Settings (/gph settings).")
+    local openBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    openBtn:SetSize(200, 24)
+    openBtn:SetPoint("TOPLEFT", desc, "BOTTOMLEFT", 0, -14)
+    openBtn:SetText("Open GoldPerHour Settings")
+    openBtn:SetScript("OnClick", function() Stats.Show("settings") end)
+    if Settings and Settings.RegisterCanvasLayoutCategory and Settings.RegisterAddOnCategory then
+        local ok, cat = pcall(Settings.RegisterCanvasLayoutCategory, panel, "GoldPerHour")
+        if ok and cat then pcall(Settings.RegisterAddOnCategory, cat) end
+    elseif InterfaceOptions_AddCategory then
+        pcall(InterfaceOptions_AddCategory, panel)
+    end
+end
+
 function Stats.Init(database)
     db = database
+    RegisterBlizzardSettings()
 end
 
 function Stats.ApplyLanguage()
@@ -2522,6 +2881,7 @@ function Stats.Refresh()
     titleSub:SetText(ns.L.wealthChar .. ": " .. ns.Money(charMoney) .. "   |   " .. ns.L.wealthAccount .. ": " .. ns.Money(accTotal))
     footRight:SetText("GoldPerHour " .. tostring(db.version or ""))
     UpdateMobBar(false)
+    if runsBar then runsBar:Hide() end
 
     RENDERERS[activeTab]()
 end

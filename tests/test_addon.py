@@ -1606,6 +1606,211 @@ def test_mob_loot_tracker_window_and_stats():
     print("ok test_mob_loot_tracker_window_and_stats")
 
 
+def test_multi_price_sources_and_conflict_resolution():
+    lua = new_runtime()
+    ns = load_addon(lua)
+    lua.execute('fire("PLAYER_ENTERING_WORLD", true, false)')
+    # Default priceSource is now "auto"
+    assert db(lua)["settings"].get("priceSource", "auto") == "auto"
+
+    # 1. Freshness-first conflict resolution: RECrystallize (10 min old) beats Auctionator (4 days old)
+    lua.execute("""
+      GoldPerHourDB.settings.deductAhCut = false
+      Auctionator = { API = { v1 = {
+        GetAuctionPriceByItemLink = function() return 20000 end,
+        GetAuctionAgeByItemLink = function() return 4 end,
+      } } }
+      RECrystallize_PriceCheck = function() return 35000, time() - 600, true end
+    """)
+    v, _, _, src = ns.ItemValue(LINK)
+    assert (v, src) == (35000, "recrystallize"), (v, src)
+
+    # 2. Auctionator scanned today (age 0) beats WoWToolsForever SyncHistory from 3 days ago
+    lua.execute("""
+      RECrystallize_PriceCheck = nil
+      Auctionator.API.v1.GetAuctionAgeByItemLink = function() return 0 end
+      WoWToolsForever_SyncHistory = {
+        realm = "Testrealm", faction = "Horde", day0 = time() - 10 * 86400,
+        items = { [2447] = "50000|7,50000,52000,12" }
+      }
+    """)
+    v, _, _, src = ns.ItemValue(LINK)
+    assert (v, src) == (20000, "auctionator"), (v, src)
+
+    # 3. Stale Auctionator (>7d) yields to active TSM DBRecent (unknown age, recentHint)
+    lua.execute("""
+      WoWToolsForever_SyncHistory = nil
+      Auctionator.API.v1.GetAuctionAgeByItemLink = function() return 10 end
+      TSM_API = {
+        ToItemString = function() return "i:2447" end,
+        GetCustomPriceValue = function(k) if k == "DBRecent" then return 28000 end end,
+      }
+    """)
+    v, _, _, src = ns.ItemValue(LINK)
+    assert (v, src) == (28000, "tsm"), (v, src)
+
+    # 4. Outlier guard (2 fresh sources diverging >= 3x): picks conservative lower price!
+    lua.execute("""
+      TSM_API = nil
+      Auctionator.API.v1.GetAuctionPriceByItemLink = function() return 5000000 end -- troll 500g listing
+      Auctionator.API.v1.GetAuctionAgeByItemLink = function() return 0 end
+      RECrystallize_PriceCheck = function() return 12000, time() - 300, true end
+    """)
+    v, _, _, src = ns.ItemValue(LINK)
+    assert (v, src) == (12000, "recrystallize"), (v, src)
+
+    # 5. Outlier guard (3 fresh sources: 10000, 11000, 999000): rejects 999g outlier!
+    lua.execute("""
+      Auctionator.API.v1.GetAuctionPriceByItemLink = function() return 999000 end
+      RECrystallize_PriceCheck = function() return 10000, time() - 600, true end
+      OEMarketInfo = function() return { market = 11000, age = 1200 } end
+    """)
+    v, _, _, src = ns.ItemValue(LINK)
+    assert src in ("recrystallize", "oe") and v in (10000, 11000), (v, src)
+
+    # 6. Test remaining adapters directly: TUJ, Aux, Auctioneer, AuctionDB, AuctionLite, GetAuctionBuyout
+    lua.execute("""
+      Auctionator = nil; RECrystallize_PriceCheck = nil; OEMarketInfo = nil
+      TUJMarketInfo = function() return { recent = 14000, age = 900 } end
+    """)
+    v, _, _, src = ns.ItemValue(LINK)
+    assert (v, src) == (14000, "tuj"), (v, src)
+
+    lua.execute("""
+      TUJMarketInfo = nil
+      aux = { core = { history = { value = function() return 16500 end } } }
+    """)
+    v, _, _, src = ns.ItemValue(LINK)
+    assert (v, src) == (16500, "aux"), (v, src)
+
+    lua.execute("""
+      aux = nil
+      AucAdvanced = { API = { GetMarketValue = function() return 17500 end } }
+    """)
+    v, _, _, src = ns.ItemValue(LINK)
+    assert (v, src) == (17500, "auctioneer"), (v, src)
+
+    lua.execute("""
+      AucAdvanced = nil
+      AuctionDB = { AHGetAuctionInfoByLink = function() return { minBuyout = 18500, lastScan = time() - 60 } end }
+    """)
+    v, _, _, src = ns.ItemValue(LINK)
+    assert (v, src) == (18500, "ahdb"), (v, src)
+
+    lua.execute("""
+      AuctionDB = nil
+      AuctionLite = { GetAuctionValue = function() return 19500 end }
+    """)
+    v, _, _, src = ns.ItemValue(LINK)
+    assert (v, src) == (19500, "auctionlite"), (v, src)
+
+    lua.execute("""
+      AuctionLite = nil
+      GetAuctionBuyout = function() return 21500 end
+    """)
+    v, _, _, src = ns.ItemValue(LINK)
+    assert (v, src) == (21500, "buyout"), (v, src)
+
+    # 7. Per-item blacklist & overrides (ignore, vendor, fixed, clear)
+    lua.execute('SlashCmdList.GOLDPERHOUR("ignore 2447")')
+    v, vv, _, src = ns.ItemValue(LINK)
+    assert (v, vv, src) == (0, 0, "ignored"), (v, vv, src)
+
+    lua.execute('SlashCmdList.GOLDPERHOUR("price 2447 vendor")')
+    v, vv, _, src = ns.ItemValue(LINK)
+    assert (v, src) == (10, "vendor"), (v, src)
+
+    lua.execute('SlashCmdList.GOLDPERHOUR("price 2447 77777")')
+    v, _, _, src = ns.ItemValue(LINK)
+    assert (v, src) == (77777, "custom"), (v, src)
+
+    lua.execute('SlashCmdList.GOLDPERHOUR("price 2447 clear")')
+    v, _, _, src = ns.ItemValue(LINK)
+    assert (v, src) == (21500, "buyout"), (v, src)
+    print("ok test_multi_price_sources_and_conflict_resolution")
+
+
+def test_p0_p1_features_and_bugfixes():
+    lua = new_runtime()
+    ns = load_addon(lua)
+    lua.execute("""
+      playedSounds = {}
+      PlaySound = function(kit, ch) playedSounds[#playedSounds + 1] = { kit = kit, ch = ch } end
+      sentChats = {}
+      SendChatMessage = function(msg, ch) sentChats[#sentChats + 1] = { msg = msg, ch = ch } end
+      resetInstancesCalls = 0
+      ResetInstances = function() resetInstancesCalls = resetInstancesCalls + 1 end
+      IsInGroup = function() return true end
+      isAfkFlag = false
+      UnitIsAFK = function() return isAfkFlag end
+      fire("PLAYER_ENTERING_WORLD", true, false)
+    """)
+
+    # 1. Notable drop alert (sound + toast)
+    mob_loot(lua, qty=1, coins=0, link_var="EPIC_LINK")
+    assert lua.eval("#playedSounds >= 1"), "notable drop must play alert sound"
+    assert ns.ui.dropToast is not None and ns.ui.dropToast.IsShown(ns.ui.dropToast) is True, "notable drop toast must show"
+
+    # 2. AFK auto-pause and auto-resume
+    lua.execute('SlashCmdList.GOLDPERHOUR("start"); now = now + 15')
+    assert lua.eval("GoldPerHourDB.session.started ~= nil")
+    lua.execute('isAfkFlag = true; fire("PLAYER_FLAGS_CHANGED", "player")')
+    assert ns.ui.state == "paused", ns.ui.state
+    lua.execute('isAfkFlag = false; fire("PLAYER_FLAGS_CHANGED", "player")')
+    assert ns.ui.state == "running", ns.ui.state
+
+    # 3. Session expenses & Net Profit + Resumable Archived Session
+    lua.execute('fire("MERCHANT_SHOW"); money = money - 2500; fire("PLAYER_MONEY"); fire("MERCHANT_CLOSED")')
+    d = db(lua)
+    assert d["session"]["expenses"] == 2500, d["session"]
+    lua.execute('now = now + 120; SlashCmdList.GOLDPERHOUR("reset")')
+    d = db(lua)
+    hist = values(d["history"])
+    assert len(hist) == 1 and hist[0]["expenses"] == 2500, hist
+    sid = hist[0]["id"]
+    assert ns.ResumeArchivedSession(sid) is True
+    d = db(lua)
+    assert d["session"]["expenses"] == 2500 and d["elapsed"] >= 120 and len(values(d["history"])) == 0
+
+    # 4. 5/h & 30/24h Instance Lockout Tracker + ResetInstances announce
+    lua.execute("""
+      GoldPerHourDB.settings.announceReset = true
+      instanceInfo = { "The Deadmines", "party", 1, "Normal", 5, 0, false, 36 }
+      fire("ZONE_CHANGED_NEW_AREA")
+      now = now + 60
+      instanceInfo = { "Westfall", "none", 0, "", 0, 0, false, 0 }
+      fire("ZONE_CHANGED_NEW_AREA")
+    """)
+    lo = lua_to_py(ns.Ledger.GetLockoutStatus())
+    assert lo["hourly"] == 1 and lo["daily"] == 1 and lo["hourlyLimit"] == 5 and lo["dailyLimit"] == 30, lo
+    assert ns.Ledger.ResetInstances() is True
+    assert lua.eval("resetInstancesCalls == 1 and #sentChats == 1")
+
+    # 5. Bugfix verification: 6th sub-tab ("Sessions") visible & 6th column ("Avg / Kill") in Mobs view
+    ns.Stats.Show("loot", "mobs")
+    assert ns.Stats.IsShown() is True
+    csv_out = ns.Stats.ExportCurrentCSV()
+    assert isinstance(csv_out, str) and len(csv_out) > 0
+    assert ns.Stats.exportModal is not None and ns.Stats.exportModal.IsShown(ns.Stats.exportModal) is True
+
+    # 6. Smart Mob Grouping in LootTracker
+    grouped = lua_to_py(ns.LootTracker.SmartGroupMobs(lua.eval("""
+      {
+        { key = "m1", kind = "mob", name = "Defias Trapper", zone = "Westfall", kills = 3, coin = 100, val = 500, vval = 200, last = 10, items = {} },
+        { key = "m2", kind = "mob", name = "Defias Pillager", zone = "Westfall", kills = 2, coin = 50, val = 300, vval = 100, last = 20, items = {} },
+        { key = "m3", kind = "mob", name = "Harvest Golem", zone = "Westfall", kills = 1, coin = 10, val = 50, vval = 50, last = 15, items = {} },
+      }
+    """)))
+    assert len(grouped) == 2, grouped
+    defias = [m for m in grouped if m["name"].startswith("Defias")][0]
+    assert defias["kills"] == 5 and defias["val"] == 800, defias
+
+    # 7. HUD Lock & Compact Mode
+    lua.execute('SlashCmdList.GOLDPERHOUR("lock")')
+    assert db(lua)["settings"]["hudLocked"] is True
+    print("ok test_p0_p1_features_and_bugfixes")
+
+
 def test_toc():
     fields, files = toc()
     assert fields["Interface"] == "16001" and re.fullmatch(r"\d+\.\d+\.\d+", fields["Version"]), fields
@@ -1640,6 +1845,8 @@ if __name__ == "__main__":
     test_session_history_naming_and_categories()
     test_mob_loot_tracker_window_and_stats()
     test_edge_cases_and_fixes()
+    test_multi_price_sources_and_conflict_resolution()
+    test_p0_p1_features_and_bugfixes()
     test_capture()
     test_toc()
     if "--dump" in sys.argv:

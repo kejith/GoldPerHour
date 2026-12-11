@@ -193,6 +193,20 @@ local function ShowTileTooltip(owner, tileData)
     if (it.vv or 0) > 0 then
         GameTooltip:AddDoubleLine(L.vendorGuaranteed, ns.Money(it.vv), 0.75, 0.75, 0.75, 0.66, 0.60, 0.54)
     end
+    if it.id and ns.GetItemOverride then
+        local ov = ns.GetItemOverride(it.id)
+        if ov then
+            local ovTxt = ov.mode == "ignore" and L.overrideIgnored
+                or ov.mode == "vendor" and L.overrideVendor
+                or (ov.mode == "fixed" and L.overrideFixed:format(ns.Money(ov.price or 0))) or ""
+            if ovTxt ~= "" then
+                GameTooltip:AddDoubleLine(L.prices, ovTxt, 0.75, 0.75, 0.75, 1, 0.75, 0.3)
+            end
+        end
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine(L.shiftLinkHint, 0.60, 0.60, 0.60)
+        GameTooltip:AddLine(L.overrideHint, 0.60, 0.60, 0.60)
+    end
     GameTooltip:Show()
 end
 
@@ -312,10 +326,37 @@ local function AcquireTile(idx)
     tile.qtyFS:SetJustifyH("RIGHT")
     tile.qtyFS:SetWordWrap(false)
 
+    tile:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    tile:SetScript("OnClick", function(self, btn)
+        local td = self.tileData
+        if not td or td.isCoin or not td.item or not td.item.id then return end
+        local it = td.item
+        if btn == "LeftButton" and IsShiftKeyDown and IsShiftKeyDown() then
+            local link = C_Item and C_Item.GetItemInfo and select(2, C_Item.GetItemInfo(it.id))
+            if link and ChatEdit_InsertLink then ChatEdit_InsertLink(link) end
+            return
+        end
+        if btn == "RightButton" and ns.SetItemOverride then
+            local cur = ns.GetItemOverride(it.id)
+            if not cur then
+                ns.SetItemOverride(it.id, "ignore", nil, it.name)
+                ns.Print(ns.L.overrideSet:format(it.id, ns.L.overrideIgnored))
+            elseif cur.mode == "ignore" then
+                ns.SetItemOverride(it.id, "vendor", nil, it.name)
+                ns.Print(ns.L.overrideSet:format(it.id, ns.L.overrideVendor))
+            else
+                ns.SetItemOverride(it.id, "clear")
+                ns.Print(ns.L.overrideCleared:format(it.id))
+            end
+            if GameTooltip and GameTooltip:IsOwned(self) then ShowTileTooltip(self, td) end
+        end
+    end)
     tile:SetScript("OnEnter", function(self)
         if self.tileData then ShowTileTooltip(self, self.tileData) end
     end)
-    tile:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    tile:SetScript("OnLeave", function(self)
+        if GameTooltip and GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+    end)
 
     tilePool[idx] = tile
     return tile
@@ -594,6 +635,13 @@ local function BuildFrame()
     end
 
     frame = CreateFrame("Frame", "GoldPerHourLootTrackerFrame", UIParent)
+    if UISpecialFrames then
+        local exists = false
+        for _, n in ipairs(UISpecialFrames) do
+            if n == "GoldPerHourLootTrackerFrame" then exists = true break end
+        end
+        if not exists then table.insert(UISpecialFrames, "GoldPerHourLootTrackerFrame") end
+    end
     frame:SetSize(curW, curH)
     frame:SetFrameStrata("MEDIUM")
     frame:SetToplevel(true)
@@ -643,7 +691,7 @@ local function BuildFrame()
     local closeBtn = UI.flatButton(titleBar, "ghost")
     closeBtn:SetSize(20, 20)
     closeBtn:SetPoint("RIGHT", -6, 0)
-    closeBtn.label:SetText("x")
+    closeBtn.label:SetText("×")
     closeBtn:SetScript("OnClick", function() TrackerUI.Hide() end)
     closeBtn:SetScript("OnEnter", function(self)
         self.box:setBg(THEME.closeHover)
@@ -654,7 +702,11 @@ local function BuildFrame()
     clearBtn = UI.flatButton(titleBar, "ghost")
     clearBtn:SetSize(22, 20)
     clearBtn:SetPoint("RIGHT", closeBtn, "LEFT", -3, 0)
-    clearBtn.label:SetText("R")
+    clearBtn.label:SetText("")
+    local clearIcon = clearBtn:CreateTexture(nil, "ARTWORK")
+    clearIcon:SetSize(13, 13)
+    clearIcon:SetPoint("CENTER")
+    clearIcon:SetTexture("Interface\\TimeManager\\ResetButton")
     clearBtn:SetScript("OnClick", function()
         if StaticPopup_Show then
             StaticPopup_Show("GOLDPERHOUR_CLEAR_TRACKER")
@@ -674,7 +726,11 @@ local function BuildFrame()
     historyBtn = UI.flatButton(titleBar, "ghost")
     historyBtn:SetSize(22, 20)
     historyBtn:SetPoint("RIGHT", clearBtn, "LEFT", -3, 0)
-    historyBtn.label:SetText("H")
+    historyBtn.label:SetText("")
+    local histIcon = historyBtn:CreateTexture(nil, "ARTWORK")
+    histIcon:SetSize(13, 13)
+    histIcon:SetPoint("CENTER")
+    histIcon:SetTexture("Interface\\Buttons\\UI-GuildButton-PublicNote-Up")
     historyBtn:SetScript("OnClick", function()
         if ns.Stats then ns.Stats.Show("loot", "mobs") end
     end)
@@ -827,6 +883,17 @@ local function BuildFrame()
         viewBtns[#viewBtns + 1] = b
         prevView = b
     end
+
+    local smartBtn = UI.flatButton(row2, "ghost")
+    smartBtn:SetSize(74, 20)
+    smartBtn:SetPoint("LEFT", prevView, "RIGHT", 3, 0)
+    smartBtn:SetScript("OnClick", function()
+        local state = ns.LootTracker.GetState()
+        if state then state.smartGroup = not state.smartGroup end
+        scrollOffset = 0
+        TrackerUI.Refresh()
+    end)
+    frame.smartBtn = smartBtn
 
     sortBtn = UI.flatButton(row2, "ghost")
     sortBtn:SetSize(84, 20)
@@ -981,10 +1048,25 @@ function TrackerUI.Refresh()
     local L = ns.L
     HidePools()
 
-    local mobs, summary = ns.LootTracker.Aggregate(lt.scope, lt.filter)
+    local effectiveScope = (lt.view == "recent") and "live" or lt.scope
+    local mobs, summary = ns.LootTracker.Aggregate(effectiveScope, lt.filter)
+    if lt.smartGroup and lt.view ~= "recent" and ns.LootTracker.SmartGroupMobs then
+        mobs = ns.LootTracker.SmartGroupMobs(mobs)
+    end
     ns.LootTracker.SortMobs(mobs, lt.sort)
     SetSummary(summary)
     SyncControls(lt, mobs)
+    -- Dim non-Live scope buttons when Feed view is active so summary and rows always match.
+    for _, b in ipairs(scopeBtns or {}) do
+        local isFeedDisabled = (lt.view == "recent" and b.key ~= "live")
+        if b.SetAlpha then b:SetAlpha(isFeedDisabled and 0.4 or 1.0) end
+        if b.SetEnabled then b:SetEnabled(not isFeedDisabled) end
+    end
+    if frame.smartBtn then
+        frame.smartBtn.label:SetText(lt.smartGroup and L.trackerGroupSmart or L.trackerGroupExact)
+        frame.smartBtn:setActive(lt.smartGroup and true or false)
+        frame.smartBtn:SetShown(lt.view ~= "recent")
+    end
 
     local innerW = math.max(180, curW - 30)
     scrollChild:SetWidth(innerW)
@@ -1000,7 +1082,7 @@ function TrackerUI.Refresh()
             emptyFS:Hide()
             contentHeight = RenderFeed(events, innerW)
         end
-        footLeft:SetText(L.trackerFeedFooter:format(#events))
+        footLeft:SetText(L.trackerFeedFooter:format(#events) .. " · " .. L.trackerFeedLiveOnly)
     else
         if #mobs == 0 then
             emptyFS:SetText(L.trackerEmpty)

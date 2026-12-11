@@ -718,6 +718,82 @@ function LootTracker.Aggregate(scope, filterKind, cutoffDay)
     return list, summary
 end
 
+-- Smart mob grouping key: groups mob variants sharing a common zone + first word (when >= 2 distinct mobs match).
+local function SmartPrefix(name)
+    if type(name) ~= "string" then return nil end
+    local w1, w2 = name:match("^([%a\128-\255][%a'%-\128-\255]+)%s+([%a\128-\255])")
+    if w1 and w2 and #w1 >= 4 then
+        return w1
+    end
+    return nil
+end
+
+function LootTracker.SmartGroupMobs(list)
+    if not list or #list <= 1 then return list end
+    local counts = {}
+    for _, m in ipairs(list) do
+        if m.kind == "mob" then
+            local p = SmartPrefix(m.name)
+            if p then
+                local gk = (m.zone or "") .. "|" .. p
+                counts[gk] = (counts[gk] or 0) + 1
+            end
+        end
+    end
+    local grouped, order = {}, {}
+    for _, m in ipairs(list) do
+        local p = (m.kind == "mob") and SmartPrefix(m.name) or nil
+        local gk = p and ((m.zone or "") .. "|" .. p) or nil
+        if gk and (counts[gk] or 0) >= 2 then
+            local dst = grouped[gk]
+            if not dst then
+                dst = {
+                    key = "grp:" .. gk,
+                    kind = "mob",
+                    name = p .. " (" .. tostring(counts[gk]) .. ")",
+                    kills = 0, coin = 0, val = 0, vval = 0,
+                    zone = m.zone, last = m.last or 0,
+                    items = {}, isSmartGroup = true, variantCount = counts[gk],
+                }
+                grouped[gk] = dst
+                order[#order + 1] = dst
+            end
+            dst.kills = dst.kills + (m.kills or 0)
+            dst.coin = dst.coin + (m.coin or 0)
+            dst.val = dst.val + (m.val or 0)
+            dst.vval = dst.vval + (m.vval or 0)
+            if (m.last or 0) > (dst.last or 0) then dst.last = m.last end
+            for itemKey, it in pairs(m.items or {}) do
+                local dit = dst.items[itemKey]
+                if not dit then
+                    dit = { id = it.id, name = it.name, q = it.q, n = 0, v = 0, vv = 0 }
+                    dst.items[itemKey] = dit
+                end
+                dit.n = dit.n + (it.n or 0)
+                dit.v = dit.v + (it.v or 0)
+                dit.vv = dit.vv + (it.vv or 0)
+            end
+        else
+            order[#order + 1] = m
+        end
+    end
+    for _, dst in pairs(grouped) do
+        local itemList, itemVal = {}, 0
+        for _, it in pairs(dst.items) do
+            itemList[#itemList + 1] = it
+            itemVal = itemVal + (it.v or 0)
+        end
+        table.sort(itemList, function(a, b)
+            if (a.v or 0) ~= (b.v or 0) then return (a.v or 0) > (b.v or 0) end
+            return (a.n or 0) > (b.n or 0)
+        end)
+        dst.itemList = itemList
+        dst.itemVal = itemVal
+        dst.avgPerKill = dst.kills > 0 and (dst.val / dst.kills) or dst.val
+    end
+    return order
+end
+
 function LootTracker.SortMobs(list, mode)
     table.sort(list, function(a, b)
         if mode == "recent" then

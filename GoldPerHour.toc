@@ -9,7 +9,7 @@
 ## AddonCompartmentFuncOnEnter: GoldPerHour_OnAddonCompartmentEnter
 ## AddonCompartmentFuncOnLeave: GoldPerHour_OnAddonCompartmentLeave
 ## SavedVariables: GoldPerHourDB
-## OptionalDeps: Auctionator
+## OptionalDeps: Auctionator, TradeSkillMaster, RECrystallize, aux-addon, OribosExchange, TheUndermineJournal, Auc-Advanced, AuctionDB, AuctionLite, WoWToolsForever, LibStub, LibDataBroker-1.1
 ## X-Website: https://github.com/kejith/GoldPerHour
 ## X-Curse-Project-ID: 1834129
 
