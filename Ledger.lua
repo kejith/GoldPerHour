@@ -129,6 +129,14 @@ function Ledger.EnsureDay(dayKey)
             chars = {},
             cashflow = { income = {}, expense = {} },
             ah = { sales = 0, gross = 0, cut = 0, deposit = 0, net = 0, buys = 0, buyTotal = 0 },
+            activeTime = 0,
+            xp = 0,
+            xpSources = {},
+            honor = 0,
+            honorSources = {},
+            hk = 0,
+            rep = 0,
+            repFactions = {},
         }
         db.daily[dayKey] = d
     else
@@ -140,6 +148,14 @@ function Ledger.EnsureDay(dayKey)
         d.cashflow.income = d.cashflow.income or {}
         d.cashflow.expense = d.cashflow.expense or {}
         d.ah = d.ah or { sales = 0, gross = 0, cut = 0, deposit = 0, net = 0, buys = 0, buyTotal = 0 }
+        d.activeTime = d.activeTime or 0
+        d.xp = d.xp or 0
+        d.xpSources = d.xpSources or {}
+        d.honor = d.honor or 0
+        d.honorSources = d.honorSources or {}
+        d.hk = d.hk or 0
+        d.rep = d.rep or 0
+        d.repFactions = d.repFactions or {}
     end
     return d
 end
@@ -272,6 +288,9 @@ function Ledger.RecordLootItem(cat, id, link, name, quality, qty, value, vendorV
             source = source,
         }, MAX_DROPS)
     end
+    if ns.Metrics and ns.Metrics.RecordGlobalItem then
+        ns.Metrics.RecordGlobalItem(cat, id, link, it.name, quality, qty, value, vendorValue, source, zone)
+    end
     if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown() end
 end
 
@@ -312,6 +331,9 @@ function Ledger.RecordLootMoney(cat, copper, zone, charKey)
         if cat == "dungeon" or cat == "raid" then
             run.dungeonCoin = (run.dungeonCoin or 0) + copper
         end
+    end
+    if ns.Metrics and ns.Metrics.RecordGlobalMoney then
+        ns.Metrics.RecordGlobalMoney(cat, copper, zone)
     end
     if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown() end
 end

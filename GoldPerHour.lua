@@ -5,7 +5,12 @@ local CATEGORIES = ns.CATEGORIES
 local MONEY_GRACE = 1.5       -- seconds after LOOT_CLOSED in which PLAYER_MONEY still counts as loot
 local SAMPLE_EVERY = 300      -- seconds of session time between two points of the gold curve
 local MAX_SAMPLES = 288       -- 24 h at 5 min; above that every second point is dropped
-local MAX_HISTORY = 100       -- finished sessions kept for the desktop app
+local MAX_HISTORY = 200       -- finished sessions kept in history for inspection & the desktop app
+
+ns.SESSION_CATEGORIES = {
+    "farming", "gathering", "questing", "grinding",
+    "dungeon", "raid", "pvp", "reputation", "leveling", "other",
+}
 
 -- Settings the desktop app can change through AppRequest.lua (window visibility and custom spells live in
 -- db.hidden, db.herbSpells and db.miningSpells).
@@ -21,7 +26,12 @@ local DEFAULTS = {
     wealthInterval = 300,         -- seconds between periodic wealth snapshots
     minDropQuality = 3,           -- minimum quality (3 = Rare) recorded in top drops
     minDropValue = 50000,         -- minimum copper value (5g) recorded in top drops
-    trackAlways = true,           -- always record loot, cashflow, AH & runs in the background
+    trackAlways = true,           -- always record loot, cashflow, AH, XP, honor, rep & runs in the background
+    showHudGold = true,           -- show Gold loot category bars on the compact HUD
+    showHudXp = true,             -- show XP/h bar on the compact HUD while leveling or earning XP
+    showHudHonor = true,          -- show Honor/h bar on the compact HUD when honor/HKs are earned
+    showHudRep = true,            -- show Reputation/h bar on the compact HUD when rep is earned
+    hudMetric = "gold",           -- primary headline metric in HUD: "gold", "xp", "honor", "rep"
     language = "auto",            -- "auto" (game client), "en" or "de"; applied at the next /reload
 }
 
@@ -52,6 +62,8 @@ end
 local function Elapsed()
     return db.elapsed + (running and (GetTime() - startedAt) or 0)
 end
+ns.IsSessionRunning = function() return running end
+ns.SessionElapsed = Elapsed
 
 local function Setting(key)
     local value = db and db.settings[key]
@@ -70,31 +82,126 @@ local function CollectExtraCategories(tbl, seen, list)
     end
 end
 
-local function AllKnownCategories()
+local function AllKnownCategories(goldTbl, coinTbl, itemsTbl)
     local list, seen = {}, {}
     for _, category in ipairs(CATEGORIES) do
         seen[category] = true
         list[#list + 1] = category
     end
     if db then
-        CollectExtraCategories(db.gold, seen, list)
-        CollectExtraCategories(db.coin, seen, list)
-        CollectExtraCategories(db.items, seen, list)
+        CollectExtraCategories(goldTbl or db.gold, seen, list)
+        CollectExtraCategories(coinTbl or db.coin, seen, list)
+        CollectExtraCategories(itemsTbl or db.items, seen, list)
     end
     return list
 end
 
-local function TotalGold(known)
+local function TotalGold(known, goldTbl)
+    local src = goldTbl or (db and db.gold) or {}
     local sum = 0
-    for _, category in ipairs(known or AllKnownCategories()) do
-        sum = sum + (db.gold[category] or 0)
+    for _, category in ipairs(known or AllKnownCategories(src)) do
+        sum = sum + (src[category] or 0)
     end
     return sum
 end
+ns.SessionGoldTotal = function() return TotalGold() end
 
--- Metadata of the running session for the app: wall-clock start, zones, characters and the gold curve.
+-- Metadata of the running session for the app: wall-clock start, optional name/category, zones, chars, metrics & curves.
 local function NewSession()
-    return { zones = {}, chars = {}, samples = {} }
+    return {
+        name = nil,
+        category = nil,
+        zones = {},
+        chars = {},
+        samples = {},
+        xp = 0,
+        xpSources = {},
+        levels = 0,
+        honor = 0,
+        honorSources = {},
+        hk = 0,
+        rep = 0,
+        repFactions = {},
+    }
+end
+
+local function NextSessionId()
+    db.nextSessionId = (db.nextSessionId or 0) + 1
+    return db.nextSessionId
+end
+
+local function EnsureHistoryIds()
+    if not db or type(db.history) ~= "table" then return end
+    local maxId = db.nextSessionId or 0
+    for _, h in ipairs(db.history) do
+        if type(h) == "table" and type(h.id) == "number" and h.id > maxId then
+            maxId = h.id
+        end
+    end
+    db.nextSessionId = maxId
+    for _, h in ipairs(db.history) do
+        if type(h) == "table" and not h.id then
+            h.id = NextSessionId()
+        end
+    end
+end
+
+local function SanitizeText(s, maxLen)
+    if type(s) ~= "string" then return nil end
+    local clean = s:gsub("[%c]", " "):match("^%s*(.-)%s*$")
+    if clean == "" then return nil end
+    if maxLen and #clean > maxLen then
+        clean = clean:sub(1, maxLen):match("^%s*(.-)%s*$")
+    end
+    return clean ~= "" and clean or nil
+end
+
+function ns.FindHistorySession(sessionId, fallbackTs)
+    if not db or type(db.history) ~= "table" then return nil, nil end
+    if type(sessionId) == "number" and sessionId > 0 then
+        for i, h in ipairs(db.history) do
+            if type(h) == "table" and h.id == sessionId then return h, i end
+        end
+    end
+    if type(fallbackTs) == "number" and fallbackTs > 0 then
+        for i = #db.history, 1, -1 do
+            local h = db.history[i]
+            if type(h) == "table" and (h.started == fallbackTs or h.archived == fallbackTs) then
+                return h, i
+            end
+        end
+    end
+    return nil, nil
+end
+
+function ns.EditSession(target, name, category, updateName, updateCategory)
+    if not db then return false end
+    local entry
+    if target == "current" or target == 0 then
+        entry = db.session
+    elseif type(target) == "table" then
+        entry = target
+    elseif type(target) == "number" then
+        entry = ns.FindHistorySession(target)
+    end
+    if not entry then return false end
+    if updateName ~= false then
+        entry.name = SanitizeText(name, 80)
+    end
+    if updateCategory ~= false then
+        entry.category = SanitizeText(category, 32)
+    end
+    if ns.RefreshHUD then ns.RefreshHUD() end
+    if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown() end
+    return true
+end
+
+function ns.DeleteHistorySession(sessionId, fallbackTs)
+    local _, idx = ns.FindHistorySession(sessionId, fallbackTs)
+    if not idx then return false end
+    table.remove(db.history, idx)
+    if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown() end
+    return true
 end
 
 local function Sample()
@@ -105,7 +212,10 @@ local function Sample()
         local v = math.floor((db.gold[category] or 0) + 0.5)
         if v > 0 then cats[category] = v end
     end
-    local point = { t = t, c = cats }
+    local point = { t = t, ts = time(), c = cats }
+    if (db.session.xp or 0) > 0 then point.xp = math.floor(db.session.xp + 0.5) end
+    if (db.session.honor or 0) > 0 then point.h = math.floor(db.session.honor + 0.5) end
+    if (db.session.rep or 0) > 0 then point.r = math.floor(db.session.rep + 0.5) end
     local last = s[#s]
     if last and (last.t or last[1]) == t then
         s[#s] = point
@@ -165,9 +275,9 @@ end
 -- Window: a compact meter in the style of Details!. A slim title bar with controls, gold per hour as
 -- the big number, session total below it, and dynamic bars for active categories.
 ---------------------------------------------------------------------------
-local WIDTH, PAD = 240, 8
-local TITLE_HEIGHT, BAR_HEIGHT, BAR_GAP, FOOTER_HEIGHT = 20, 18, 2, 18
-local BASE_HEIGHT = TITLE_HEIGHT + 47 + FOOTER_HEIGHT + PAD + 4 -- height above bars + footer + bottom padding
+local WIDTH, PAD = 260, 8
+local TITLE_HEIGHT, HEADER_ROW_H, BAR_HEIGHT, BAR_GAP, FOOTER_HEIGHT = 20, 26, 18, 2, 18
+local BASE_HEIGHT = TITLE_HEIGHT + HEADER_ROW_H + FOOTER_HEIGHT + PAD + 4 -- header + footer + padding
 local WARMUP = 60 -- seconds of session time before the gold per hour is shown; earlier it is mostly noise
 
 local TEXTURE = {
@@ -179,6 +289,13 @@ local TEXTURE = {
     highlight = "Interface\\Buttons\\UI-Common-MouseHilight",
 }
 local GREY, GREEN, YELLOW, RED = "|cff9d9d9d%s|r", "|cff4ce64c%s|r", "|cffffd100%s|r", "|cfff05454%s|r"
+local BLUE, PURPLE, TEAL = "|cff66b8ff%s|r", "|cffb87aff%s|r", "|cff42d4ba%s|r"
+local HUD_METRICS = { "gold", "xp", "honor", "rep" }
+local METRIC_META = {
+    xp = { icon = "Interface\\Icons\\XP_Icon", color = { 0.68, 0.40, 0.96 } },
+    honor = { icon = "Interface\\Icons\\INV_BannerPVP_01", color = { 0.88, 0.34, 0.34 } },
+    rep = { icon = "Interface\\Icons\\Achievement_Reputation_01", color = { 0.22, 0.78, 0.68 } },
+}
 
 local modernBorder = TooltipBackdropTemplateMixin ~= nil
 local frame = CreateFrame("Frame", "GoldPerHourFrame", UIParent,
@@ -244,27 +361,55 @@ local statsButton = IconButton(TEXTURE.stats)
 statsButton:SetSize(15, 15)
 statsButton:SetPoint("RIGHT", toggleButton, "LEFT", -2, 0)
 
+local eyeButton = CreateFrame("Button", nil, frame)
+eyeButton:SetSize(16, 16)
+eyeButton:SetPoint("RIGHT", statsButton, "LEFT", -3, 0)
+eyeButton:SetHighlightTexture(TEXTURE.highlight, "ADD")
+local eyeActive = eyeButton:CreateTexture(nil, "BACKGROUND")
+eyeActive:SetAllPoints()
+eyeActive:SetColorTexture(1, 0.82, 0, 0.25)
+eyeActive:Hide()
+eyeButton.activeBg = eyeActive
+local eyeTex = eyeButton:CreateTexture(nil, "ARTWORK")
+eyeTex:SetSize(15, 15)
+eyeTex:SetPoint("CENTER")
+if eyeTex.SetAtlas then
+    eyeTex:SetAtlas("socialqueuing-icon-eye")
+else
+    eyeTex:SetTexture("Interface\\Icons\\INV_Misc_Eye_01")
+    eyeTex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+end
+eyeButton.icon = eyeTex
+
 local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 title:SetPoint("LEFT", titleIcon, "RIGHT", 4, 0)
-title:SetPoint("RIGHT", statsButton, "LEFT", -4, 0)
+title:SetPoint("RIGHT", eyeButton, "LEFT", -4, 0)
 title:SetJustifyH("LEFT")
 title:SetWordWrap(false)
 title:SetText(L.title)
 
-local perHourText = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
-perHourText:SetPoint("TOPLEFT", PAD, -(TITLE_HEIGHT + 11))
+local perHourText = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+perHourText:SetPoint("TOPLEFT", PAD, -(TITLE_HEIGHT + 8))
 perHourText:SetJustifyH("LEFT")
 local perHourLabel = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-perHourLabel:SetPoint("BOTTOMLEFT", perHourText, "BOTTOMRIGHT", 5, 1)
+perHourLabel:SetPoint("BOTTOMLEFT", perHourText, "BOTTOMRIGHT", 3, 1)
+
+local clockText = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+clockText:SetPoint("TOPRIGHT", -PAD, -(TITLE_HEIGHT + 9))
+clockText:SetJustifyH("RIGHT")
 
 local sessionText = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-sessionText:SetPoint("TOPLEFT", PAD, -(TITLE_HEIGHT + 31))
-sessionText:SetJustifyH("LEFT")
-sessionText:SetWordWrap(false)
-local clockText = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-clockText:SetPoint("TOPRIGHT", -PAD, -(TITLE_HEIGHT + 31))
-clockText:SetJustifyH("RIGHT")
+sessionText:SetPoint("LEFT", perHourLabel, "RIGHT", 6, 0)
 sessionText:SetPoint("RIGHT", clockText, "LEFT", -6, 0)
+sessionText:SetJustifyH("RIGHT")
+sessionText:SetWordWrap(false)
+
+local headlineButton = CreateFrame("Button", nil, frame)
+headlineButton:SetPoint("TOPLEFT", PAD, -(TITLE_HEIGHT + 4))
+headlineButton:SetPoint("BOTTOMRIGHT", perHourLabel, "BOTTOMRIGHT", 4, -4)
+headlineButton:SetHeight(18)
+headlineButton:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+headlineButton:RegisterForDrag("LeftButton")
 
 -- Dynamic status bars created per category; only categories with actual loot are shown.
 local bars = {}
@@ -326,7 +471,67 @@ for _, category in ipairs(CATEGORIES) do
     GetBar(category)
 end
 
--- Subtle footer strip at the bottom of the compact meter: Today loot on the left, Account wealth on the right.
+-- Compact per-hour metric strips (XP, Honor, Reputation) shown dynamically above gold category bars.
+local metricBars = {}
+local function GetMetricBar(metricKey)
+    local bar = metricBars[metricKey]
+    if bar then return bar end
+    local meta = METRIC_META[metricKey]
+    bar = CreateFrame("StatusBar", nil, frame)
+    bar:SetHeight(BAR_HEIGHT)
+    bar:SetStatusBarTexture(TEXTURE.bar)
+    bar:SetStatusBarColor(meta.color[1], meta.color[2], meta.color[3], 0.85)
+    bar:SetMinMaxValues(0, 1)
+    bar:SetValue(0)
+    bar:EnableMouse(true)
+    bar:RegisterForDrag("LeftButton")
+    bar.metricKey = metricKey
+
+    local background = bar:CreateTexture(nil, "BACKGROUND")
+    background:SetAllPoints()
+    background:SetColorTexture(1, 1, 1, 0.06)
+
+    local icon = bar:CreateTexture(nil, "OVERLAY")
+    icon:SetSize(BAR_HEIGHT, BAR_HEIGHT)
+    icon:SetPoint("LEFT")
+    icon:SetTexture(meta.icon)
+    icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+
+    bar.amount = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    bar.amount:SetPoint("RIGHT", -4, 0)
+    bar.amount:SetJustifyH("RIGHT")
+
+    local name = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    name:SetPoint("LEFT", icon, "RIGHT", 4, 0)
+    name:SetPoint("RIGHT", bar.amount, "LEFT", -4, 0)
+    name:SetJustifyH("LEFT")
+    name:SetWordWrap(false)
+    bar.nameText = name
+
+    bar:SetScript("OnDragStart", function() StartMoving() end)
+    bar:SetScript("OnDragStop", function() StopMoving() end)
+    bar:SetScript("OnMouseUp", function(_, button)
+        if button == "RightButton" or button == "LeftButton" then
+            if ns.Stats and ns.Stats.Show then
+                ns.Stats.Show("rates", metricKey)
+            end
+        end
+    end)
+    bar:SetScript("OnEnter", function(self)
+        ShowTooltip(self, nil, self.metricKey)
+    end)
+    bar:SetScript("OnLeave", function() HideTooltip() end)
+    bar:Hide()
+
+    metricBars[metricKey] = bar
+    return bar
+end
+
+for _, mk in ipairs({ "xp", "honor", "rep" }) do
+    GetMetricBar(mk)
+end
+
+-- Subtle footer strip (Today loot / Account wealth) at the bottom of the window.
 local footerLine = frame:CreateTexture(nil, "ARTWORK")
 footerLine:SetPoint("BOTTOMLEFT", PAD, FOOTER_HEIGHT + 4)
 footerLine:SetPoint("BOTTOMRIGHT", -PAD, FOOTER_HEIGHT + 4)
@@ -343,20 +548,341 @@ footerLeft:SetPoint("RIGHT", footerRight, "LEFT", -6, 0)
 footerLeft:SetJustifyH("LEFT")
 footerLeft:SetWordWrap(false)
 
+local tooltip = { owner = nil, category = nil, metric = nil }
+local Refresh -- forward declaration for menu item clicks
+local METRIC_TOGGLE_DEFS = {
+    { key = "gold", setting = "showHudGold", icon = ADDON_ICON, labelKey = "metricGold", shortKey = "metricGold", color = { 1, 0.82, 0 } },
+    { key = "xp", setting = "showHudXp", icon = METRIC_META.xp.icon, labelKey = "metricXp", shortKey = "metricXpShort", color = METRIC_META.xp.color },
+    { key = "honor", setting = "showHudHonor", icon = METRIC_META.honor.icon, labelKey = "metricHonor", shortKey = "metricHonorShort", color = METRIC_META.honor.color },
+    { key = "rep", setting = "showHudRep", icon = METRIC_META.rep.icon, labelKey = "metricRep", shortKey = "metricRepShort", color = METRIC_META.rep.color },
+}
+
+-- Multi-select display popover menu opened by the title bar eye icon (Details!/DPS-meter style).
+local function BuildFilterMenu()
+    local UI = ns.StatsUI
+    local T = UI.THEME
+    local MENU_W, MPAD = 220, 8
+    local ROW_H = 20
+
+    local menu = CreateFrame("Frame", "GoldPerHourFilterMenu", UIParent)
+    menu:SetSize(MENU_W, 200)
+    menu:SetFrameStrata("DIALOG")
+    menu:SetClampedToScreen(true)
+    menu:EnableMouse(true)
+    UI.frameBox(menu, T.bg, T.borderHi)
+    if UISpecialFrames then
+        table.insert(UISpecialFrames, "GoldPerHourFilterMenu")
+    end
+
+    -- Header strip
+    local hdr = UI.solid(menu, "BACKGROUND", T.bar, -4)
+    hdr:SetPoint("TOPLEFT", 1, -1)
+    hdr:SetPoint("TOPRIGHT", -1, -1)
+    hdr:SetHeight(24)
+    local hdrEye = menu:CreateTexture(nil, "OVERLAY")
+    hdrEye:SetSize(13, 13)
+    hdrEye:SetPoint("LEFT", hdr, "LEFT", MPAD, 0)
+    if hdrEye.SetAtlas then
+        hdrEye:SetAtlas("socialqueuing-icon-eye")
+    else
+        hdrEye:SetTexture("Interface\\Icons\\INV_Misc_Eye_01")
+        hdrEye:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    end
+    local hdrTitle = menu:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    hdrTitle:SetPoint("LEFT", hdrEye, "RIGHT", 5, 0)
+    hdrTitle:SetTextColor(T.gold[1], T.gold[2], T.gold[3])
+
+    local closeBtn = CreateFrame("Button", nil, menu)
+    closeBtn:SetSize(18, 18)
+    closeBtn:SetPoint("RIGHT", hdr, "RIGHT", -3, 0)
+    local closeBg = UI.solid(closeBtn, "BACKGROUND", { 0, 0, 0, 0 })
+    closeBg:SetAllPoints()
+    local closeLbl = closeBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    closeLbl:SetPoint("CENTER", 0, 1)
+    closeLbl:SetText("x")
+    closeBtn:SetScript("OnEnter", function() UI.colorTex(closeBg, T.closeHover) end)
+    closeBtn:SetScript("OnLeave", function() closeBg:SetColorTexture(0, 0, 0, 0) end)
+    closeBtn:SetScript("OnClick", function() menu:Close() end)
+    UI.divider(menu, "TOPLEFT", 1, -25, "TOPRIGHT", -1, -25, T.border)
+
+    local y = -32
+
+    -- Section 1: Headline metric (single-select pills)
+    local headlineLbl = menu:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    headlineLbl:SetPoint("TOPLEFT", MPAD, y)
+    headlineLbl:SetTextColor(T.muted[1], T.muted[2], T.muted[3])
+    y = y - 15
+
+    local pillGap = 4
+    local pillW = math.floor((MENU_W - MPAD * 2 - pillGap * (#METRIC_TOGGLE_DEFS - 1)) / #METRIC_TOGGLE_DEFS)
+    menu.headlineBtns = {}
+    for i, def in ipairs(METRIC_TOGGLE_DEFS) do
+        local btn = UI.flatButton(menu, "ghost")
+        btn:SetSize(pillW, 20)
+        btn:SetPoint("TOPLEFT", MPAD + (i - 1) * (pillW + pillGap), y)
+        btn.metricKey = def.key
+        btn.shortKey = def.shortKey
+        btn:SetScript("OnClick", function(self)
+            if not db then return end
+            db.settings.hudMetric = self.metricKey
+            Refresh()
+            if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown() end
+            menu:Sync()
+        end)
+        menu.headlineBtns[def.key] = btn
+    end
+    y = y - 28
+    UI.divider(menu, "TOPLEFT", MPAD, y, "TOPRIGHT", -MPAD, y, T.line)
+    y = y - 7
+
+    -- Reusable multi-select checkbox row with icon
+    local function MakeCheckRow(iconPath, accentColor)
+        local row = CreateFrame("Button", nil, menu)
+        row:SetHeight(ROW_H)
+        local hl = UI.solid(row, "BACKGROUND", T.hover)
+        hl:SetAllPoints()
+        hl:Hide()
+
+        local box = CreateFrame("Frame", nil, row)
+        box:SetSize(13, 13)
+        box:SetPoint("LEFT", 2, 0)
+        box.frame = UI.frameBox(box, T.panel, T.ghostBorder)
+        local fill = UI.solid(box, "ARTWORK", accentColor or T.goldSoft)
+        fill:SetPoint("TOPLEFT", 2, -2)
+        fill:SetPoint("BOTTOMRIGHT", -2, 2)
+        fill:SetAlpha(0.28)
+        local check = box:CreateTexture(nil, "OVERLAY")
+        check:SetSize(16, 16)
+        check:SetPoint("CENTER", 0, 1)
+        check:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+
+        local ico = row:CreateTexture(nil, "ARTWORK")
+        ico:SetSize(14, 14)
+        ico:SetPoint("LEFT", box, "RIGHT", 6, 0)
+        ico:SetTexture(iconPath)
+        ico:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+
+        local txt = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        txt:SetPoint("LEFT", ico, "RIGHT", 6, 0)
+        txt:SetPoint("RIGHT", -4, 0)
+        txt:SetJustifyH("LEFT")
+        txt:SetWordWrap(false)
+
+        row.label = txt
+        row.icon = ico
+        row.check = check
+        row.fill = fill
+        row.boxFrame = box.frame
+        row:SetScript("OnEnter", function() hl:Show() end)
+        row:SetScript("OnLeave", function() hl:Hide() end)
+
+        function row:setChecked(checked, dimmed)
+            self.checked = checked and true or false
+            check:SetShown(self.checked)
+            fill:SetShown(self.checked)
+            box.frame:setBorder(self.checked and T.borderHi or T.ghostBorder)
+            ico:SetDesaturated(not self.checked)
+            local alpha = dimmed and 0.45 or (self.checked and 1 or 0.45)
+            ico:SetAlpha(alpha)
+            if self.checked and not dimmed then
+                txt:SetTextColor(T.text[1], T.text[2], T.text[3])
+            else
+                txt:SetTextColor(T.dim[1], T.dim[2], T.dim[3])
+            end
+        end
+        return row
+    end
+
+    -- Section 2: Main metrics multi-select
+    local metricsLbl = menu:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    metricsLbl:SetPoint("TOPLEFT", MPAD, y)
+    metricsLbl:SetTextColor(T.muted[1], T.muted[2], T.muted[3])
+    y = y - 15
+
+    menu.metricRows = {}
+    for _, def in ipairs(METRIC_TOGGLE_DEFS) do
+        local row = MakeCheckRow(def.icon, def.color)
+        row:SetPoint("TOPLEFT", MPAD, y)
+        row:SetPoint("TOPRIGHT", -MPAD, y)
+        row.metricKey = def.key
+        row.settingKey = def.setting
+        row.labelKey = def.labelKey
+        row:SetScript("OnClick", function(self)
+            if not db then return end
+            db.settings[self.settingKey] = not Setting(self.settingKey)
+            Refresh()
+            if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown() end
+            menu:Sync()
+        end)
+        menu.metricRows[def.key] = row
+        y = y - (ROW_H + 1)
+    end
+    y = y - 5
+    UI.divider(menu, "TOPLEFT", MPAD, y, "TOPRIGHT", -MPAD, y, T.line)
+    y = y - 7
+
+    -- Section 3: Loot categories multi-select + All / None quick buttons
+    local catHdrY = y
+    local catsLbl = menu:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    catsLbl:SetPoint("TOPLEFT", MPAD, catHdrY - 2)
+    catsLbl:SetTextColor(T.muted[1], T.muted[2], T.muted[3])
+
+    local noneBtn = UI.flatButton(menu, "ghost")
+    noneBtn:SetSize(42, 16)
+    noneBtn:SetPoint("TOPRIGHT", -MPAD, catHdrY)
+    noneBtn:SetScript("OnClick", function()
+        if not db then return end
+        db.settings.hiddenHudCats = db.settings.hiddenHudCats or {}
+        for _, cat in ipairs(AllKnownCategories()) do
+            db.settings.hiddenHudCats[cat] = true
+        end
+        Refresh()
+        menu:Sync()
+    end)
+
+    local allBtn = UI.flatButton(menu, "ghost")
+    allBtn:SetSize(36, 16)
+    allBtn:SetPoint("RIGHT", noneBtn, "LEFT", -4, 0)
+    allBtn:SetScript("OnClick", function()
+        if not db then return end
+        db.settings.showHudGold = true
+        db.settings.hiddenHudCats = {}
+        Refresh()
+        if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown() end
+        menu:Sync()
+    end)
+
+    menu.allBtn = allBtn
+    menu.noneBtn = noneBtn
+    menu.catRows = {}
+    local catListStartY = catHdrY - 20
+
+    local function GetCatRow(category)
+        local row = menu.catRows[category]
+        if row then return row end
+        local meta = ns.CategoryMeta(category)
+        row = MakeCheckRow(meta.icon, meta.color)
+        row.category = category
+        row:SetScript("OnClick", function(self)
+            if not db then return end
+            db.settings.hiddenHudCats = db.settings.hiddenHudCats or {}
+            local nowHidden = not db.settings.hiddenHudCats[self.category]
+            db.settings.hiddenHudCats[self.category] = nowHidden or nil
+            Refresh()
+            menu:Sync()
+        end)
+        row:Hide()
+        menu.catRows[category] = row
+        return row
+    end
+
+    function menu:ApplyLanguage()
+        hdrTitle:SetText(L.hudDisplay)
+        headlineLbl:SetText(L.hudMenuHeadline)
+        metricsLbl:SetText(L.hudMenuMetrics)
+        catsLbl:SetText(L.hudMenuCategories)
+        allBtn.label:SetText(L.hudMenuAll)
+        noneBtn.label:SetText(L.hudMenuNone)
+        for _, def in ipairs(METRIC_TOGGLE_DEFS) do
+            menu.headlineBtns[def.key].label:SetText(L[def.shortKey] or def.key)
+            menu.metricRows[def.key].label:SetText(L[def.labelKey] or def.key)
+        end
+        for cat, row in pairs(menu.catRows) do
+            row.label:SetText(L[cat] or cat)
+        end
+    end
+
+    function menu:Sync()
+        if not db then return end
+        local curMetric = Setting("hudMetric")
+        for _, def in ipairs(METRIC_TOGGLE_DEFS) do
+            menu.headlineBtns[def.key]:setActive(curMetric == def.key)
+            menu.metricRows[def.key]:setChecked(Setting(def.setting), false)
+        end
+        local showGold = Setting("showHudGold")
+        local hiddenMap = db.settings.hiddenHudCats or {}
+        local known = AllKnownCategories()
+        local shownSet = {}
+        local cy = catListStartY
+        for _, cat in ipairs(known) do
+            shownSet[cat] = true
+            local row = GetCatRow(cat)
+            row.label:SetText(L[cat] or cat)
+            row:ClearAllPoints()
+            row:SetPoint("TOPLEFT", MPAD, cy)
+            row:SetPoint("TOPRIGHT", -MPAD, cy)
+            row:setChecked(not hiddenMap[cat], not showGold)
+            row:Show()
+            cy = cy - ROW_H
+        end
+        for cat, row in pairs(menu.catRows) do
+            if not shownSet[cat] then row:Hide() end
+        end
+        menu:SetHeight(-cy + 8)
+    end
+
+    function menu:Position()
+        menu:ClearAllPoints()
+        local fRight = frame.GetRight and frame:GetRight()
+        local uiW = UIParent and UIParent.GetWidth and UIParent:GetWidth()
+        if fRight and uiW and (fRight + MENU_W + 12) > uiW then
+            menu:SetPoint("TOPRIGHT", frame, "TOPLEFT", -4, 0)
+        else
+            menu:SetPoint("TOPLEFT", frame, "TOPRIGHT", 4, 0)
+        end
+    end
+
+    function menu:Open()
+        menu:ApplyLanguage()
+        menu:Sync()
+        menu:Position()
+        menu:Show()
+        eyeActive:Show()
+        pcall(frame.RegisterEvent, frame, "GLOBAL_MOUSE_DOWN")
+    end
+
+    function menu:Close()
+        menu:Hide()
+        eyeActive:Hide()
+        pcall(frame.UnregisterEvent, frame, "GLOBAL_MOUSE_DOWN")
+    end
+
+    function menu:Toggle()
+        if menu:IsShown() then menu:Close() else menu:Open() end
+    end
+
+    menu:SetScript("OnShow", function()
+        eyeActive:Show()
+        pcall(frame.RegisterEvent, frame, "GLOBAL_MOUSE_DOWN")
+    end)
+    menu:SetScript("OnHide", function()
+        eyeActive:Hide()
+        pcall(frame.UnregisterEvent, frame, "GLOBAL_MOUSE_DOWN")
+    end)
+
+    menu:ApplyLanguage()
+    menu:Hide()
+    return menu
+end
+
+local filterMenu = BuildFilterMenu()
+
 ns.ui = {
-    frame = frame, perHour = perHourText, perHourLabel = perHourLabel, session = sessionText,
-    clock = clockText, bars = bars, toggle = toggleButton, reset = resetButton,
-    close = closeButton, stats = statsButton, footerLeft = footerLeft, footerRight = footerRight,
+    frame = frame, perHour = perHourText, perHourLabel = perHourLabel, headline = headlineButton,
+    session = sessionText, clock = clockText, bars = bars, metricBars = metricBars,
+    toggle = toggleButton, reset = resetButton, close = closeButton, stats = statsButton,
+    eye = eyeButton, filterMenu = filterMenu,
+    footerLeft = footerLeft, footerRight = footerRight,
 }
 
 ---------------------------------------------------------------------------
 -- Tooltip
 ---------------------------------------------------------------------------
-local tooltip = { owner = nil, category = nil }
 
-local function SortedItems(category)
+local function SortedItems(category, itemsTbl)
+    local src = itemsTbl or db.items
     local list = {}
-    for _, entry in pairs(db.items[category] or {}) do
+    for _, entry in pairs((src and src[category]) or {}) do
         list[#list + 1] = entry
     end
     table.sort(list, function(a, b)
@@ -366,21 +892,25 @@ local function SortedItems(category)
     return list
 end
 
-local function HasActivity(category)
-    if (db.gold[category] or 0) > 0 then return true end
-    if (db.coin[category] or 0) > 0 then return true end
-    return next(db.items[category] or {}) ~= nil
+local function HasActivity(category, goldTbl, coinTbl, itemsTbl)
+    local g = goldTbl or db.gold
+    local c = coinTbl or db.coin
+    local it = itemsTbl or db.items
+    if ((g and g[category]) or 0) > 0 then return true end
+    if ((c and c[category]) or 0) > 0 then return true end
+    return next((it and it[category]) or {}) ~= nil
 end
 
-local function VisibleCategories(known)
+local function VisibleCategories(known, goldTbl, coinTbl, itemsTbl)
+    local g = goldTbl or db.gold
     local active = {}
-    for _, category in ipairs(known or AllKnownCategories()) do
-        if HasActivity(category) then
+    for _, category in ipairs(known or AllKnownCategories(goldTbl, coinTbl, itemsTbl)) do
+        if HasActivity(category, goldTbl, coinTbl, itemsTbl) then
             active[#active + 1] = category
         end
     end
     table.sort(active, function(a, b)
-        local ga, gb = db.gold[a] or 0, db.gold[b] or 0
+        local ga, gb = (g and g[a]) or 0, (g and g[b]) or 0
         if ga ~= gb then return ga > gb end
         local oa, ob = ns.CategoryMeta(a).order, ns.CategoryMeta(b).order
         if oa ~= ob then return oa < ob end
@@ -389,13 +919,39 @@ local function VisibleCategories(known)
     return active
 end
 
-local function AddCategory(category)
+local function HasSession(total, visible)
+    local s = db and db.session
+    if running or (db and db.elapsed > 0) or (total or TotalGold()) > 0 or #(visible or VisibleCategories()) > 0 then
+        return true
+    end
+    if s and ((s.xp or 0) > 0 or (s.honor or 0) > 0 or (s.hk or 0) > 0 or (s.rep or 0) > 0) then
+        return true
+    end
+    return false
+end
+ns.HasActiveSession = function() return HasSession() end
+
+local function ActiveViewScope(hasSession)
+    if hasSession == nil then hasSession = HasSession() end
+    if hasSession then return "session" end
+    if Setting("trackAlways") and ns.Metrics then return "global" end
+    return "session"
+end
+
+local function RateFor(amount, elapsedSec)
+    if not elapsedSec or elapsedSec < WARMUP then return nil end
+    return (amount or 0) / elapsedSec * 3600
+end
+
+local function AddCategory(category, goldTbl, coinTbl, itemsTbl)
+    local g = goldTbl or db.gold
+    local c = coinTbl or db.coin
     local meta = ns.CategoryMeta(category)
     GameTooltip:AddLine(" ")
-    GameTooltip:AddDoubleLine(IconText(meta.icon) .. " " .. (L[category] or category), Money(db.gold[category] or 0),
+    GameTooltip:AddDoubleLine(IconText(meta.icon) .. " " .. (L[category] or category), Money((g and g[category]) or 0),
         1, 0.82, 0, 1, 1, 1)
 
-    local items = SortedItems(category)
+    local items = SortedItems(category, itemsTbl)
     local shown = Setting("tooltipItems")
     for i = 1, math.min(#items, shown) do
         local entry = items[i]
@@ -408,54 +964,203 @@ local function AddCategory(category)
     if #items > shown then
         GameTooltip:AddLine(L.more:format(#items - shown), 0.6, 0.6, 0.6)
     end
-    if (db.coin[category] or 0) > 0 then
-        GameTooltip:AddDoubleLine(L.coins, Money(db.coin[category]), 1, 1, 1, 1, 1, 1)
+    if ((c and c[category]) or 0) > 0 then
+        GameTooltip:AddDoubleLine(L.coins, Money(c[category]), 1, 1, 1, 1, 1, 1)
     end
-    if #items == 0 and (db.coin[category] or 0) == 0 then
+    if #items == 0 and ((c and c[category]) or 0) == 0 then
         GameTooltip:AddLine(L.nothing, 0.6, 0.6, 0.6)
     end
 end
 
-local function SessionVendorTotal()
+local function VendorTotalFor(coinTbl, itemsTbl)
     local vendor = 0
-    for _, category in ipairs(AllKnownCategories()) do
-        vendor = vendor + (db.coin[category] or 0)
-        for _, entry in pairs(db.items[category] or {}) do
+    for _, category in ipairs(AllKnownCategories(nil, coinTbl, itemsTbl)) do
+        vendor = vendor + ((coinTbl and coinTbl[category]) or 0)
+        for _, entry in pairs((itemsTbl and itemsTbl[category]) or {}) do
             vendor = vendor + (entry.vendorValue or 0)
         end
     end
     return vendor
 end
 
+local function FillMetricTooltip(metricKey, snap)
+    local M = ns.Metrics
+    local fmt = M and M.FormatCompact or tostring
+    local eta = M and M.FormatETA or function() return "--" end
+    local scopeLbl = snap.scope == "global" and L.global or L.session
+    local otherSnap = M and M.Snapshot(snap.scope == "global" and "session" or "global")
+    local otherLbl = snap.scope == "global" and L.session or L.global
+
+    GameTooltip:ClearLines()
+    if metricKey == "xp" then
+        GameTooltip:AddLine(IconText(METRIC_META.xp.icon) .. " " .. L.metricXp, 0.78, 0.56, 1)
+        local r = RateFor(snap.xp, snap.elapsed)
+        GameTooltip:AddDoubleLine(scopeLbl .. " (" .. Clock(snap.elapsed) .. ")",
+            fmt(snap.xp) .. (r and (" · " .. PURPLE:format(fmt(r) .. "/h")) or ""), 1, 1, 1, 1, 1, 1)
+        if snap.xpMax and snap.xpMax > 0 and (snap.level or 0) < (snap.maxLevel or 60) then
+            local pct = math.floor(snap.xpCurrent / snap.xpMax * 100 + 0.5)
+            GameTooltip:AddDoubleLine(L.levelLabel:format(snap.level or 0),
+                ("%s / %s (%d%%)"):format(fmt(snap.xpCurrent), fmt(snap.xpMax), pct), 0.85, 0.85, 0.85, 1, 1, 1)
+            if r and r > 0 then
+                local rem = math.max(0, snap.xpMax - snap.xpCurrent)
+                GameTooltip:AddDoubleLine(L.timeToLevel, eta(rem / r * 3600), 0.85, 0.85, 0.85, 0.45, 0.95, 0.55)
+            end
+            if (snap.xpRested or 0) > 0 then
+                GameTooltip:AddDoubleLine(L.restedXp, fmt(snap.xpRested), 0.5, 0.75, 1, 1, 1, 1)
+            end
+        end
+        local src = snap.xpSources or {}
+        if (src.mob or 0) > 0 or (src.quest or 0) > 0 or (src.other or 0) > 0 then
+            GameTooltip:AddLine(" ")
+            if (src.mob or 0) > 0 then GameTooltip:AddDoubleLine(L.srcMobs, fmt(src.mob), 0.85, 0.85, 0.85, 1, 1, 1) end
+            if (src.quest or 0) > 0 then GameTooltip:AddDoubleLine(L.srcQuests, fmt(src.quest), 0.85, 0.85, 0.85, 1, 1, 1) end
+            if (src.other or 0) > 0 then GameTooltip:AddDoubleLine(L.srcOther, fmt(src.other), 0.85, 0.85, 0.85, 1, 1, 1) end
+        end
+        if otherSnap and (otherSnap.xp or 0) > 0 then
+            GameTooltip:AddLine(" ")
+            local orate = RateFor(otherSnap.xp, otherSnap.elapsed)
+            GameTooltip:AddDoubleLine(otherLbl, fmt(otherSnap.xp) .. (orate and (" (" .. fmt(orate) .. "/h)") or ""),
+                0.65, 0.78, 0.92, 0.9, 0.9, 0.9)
+        end
+    elseif metricKey == "honor" then
+        GameTooltip:AddLine(IconText(METRIC_META.honor.icon) .. " " .. L.metricHonor, 0.96, 0.45, 0.45)
+        local r = RateFor(snap.honor, snap.elapsed)
+        GameTooltip:AddDoubleLine(scopeLbl .. " (" .. Clock(snap.elapsed) .. ")",
+            fmt(snap.honor) .. (r and (" · " .. RED:format(fmt(r) .. "/h")) or ""), 1, 1, 1, 1, 1, 1)
+        if (snap.hk or 0) > 0 then
+            GameTooltip:AddDoubleLine(L.honorableKills, tostring(snap.hk), 0.85, 0.85, 0.85, 1, 1, 1)
+        end
+        if (snap.pvpRank or 0) > 0 or (snap.pvpRankThreshold or 0) > 0 then
+            local rkText = L.pvpRankLabel:format(snap.pvpRank or 0)
+            local prog = (snap.pvpRankThreshold or 0) > 0
+                and ("%s / %s"):format(fmt(snap.pvpRankPoints or 0), fmt(snap.pvpRankThreshold))
+                or fmt(snap.pvpRankPoints or 0)
+            GameTooltip:AddDoubleLine(rkText, prog, 0.85, 0.85, 0.85, 1, 0.85, 0.4)
+        end
+        local src = snap.honorSources or {}
+        if (src.hk or 0) > 0 or (src.bonus or 0) > 0 or (src.other or 0) > 0 then
+            GameTooltip:AddLine(" ")
+            if (src.hk or 0) > 0 then GameTooltip:AddDoubleLine(L.honorableKills, fmt(src.hk), 0.85, 0.85, 0.85, 1, 1, 1) end
+            if (src.bonus or 0) > 0 then GameTooltip:AddDoubleLine(L.srcHonorBonus, fmt(src.bonus), 0.85, 0.85, 0.85, 1, 1, 1) end
+            if (src.other or 0) > 0 then GameTooltip:AddDoubleLine(L.srcOther, fmt(src.other), 0.85, 0.85, 0.85, 1, 1, 1) end
+        end
+        if otherSnap and ((otherSnap.honor or 0) > 0 or (otherSnap.hk or 0) > 0) then
+            GameTooltip:AddLine(" ")
+            local orate = RateFor(otherSnap.honor, otherSnap.elapsed)
+            GameTooltip:AddDoubleLine(otherLbl, fmt(otherSnap.honor) .. (orate and (" (" .. fmt(orate) .. "/h)") or ""),
+                0.65, 0.78, 0.92, 0.9, 0.9, 0.9)
+        end
+    elseif metricKey == "rep" then
+        GameTooltip:AddLine(IconText(METRIC_META.rep.icon) .. " " .. L.metricRep, 0.28, 0.88, 0.78)
+        local r = RateFor(snap.rep, snap.elapsed)
+        GameTooltip:AddDoubleLine(scopeLbl .. " (" .. Clock(snap.elapsed) .. ")",
+            fmt(snap.rep) .. (r and (" · " .. TEAL:format(fmt(r) .. "/h")) or ""), 1, 1, 1, 1, 1, 1)
+        local facs = M and M.SortedFactions(snap.repFactions) or {}
+        if #facs > 0 then
+            GameTooltip:AddLine(" ")
+            for i = 1, math.min(#facs, 6) do
+                local f = facs[i]
+                local fr = RateFor(f.gained or 0, snap.elapsed)
+                local _, rem = M.FactionProgress(f)
+                local right = "+" .. fmt(f.gained or 0)
+                if fr and fr > 0 then
+                    right = right .. " " .. GREY:format("(" .. fmt(fr) .. "/h" .. (rem > 0 and (", " .. eta(rem / fr * 3600)) or "") .. ")")
+                end
+                local left = (f.name or "?") .. (f.standing and f.standing ~= "" and (" " .. GREY:format("[" .. f.standing .. "]")) or "")
+                GameTooltip:AddDoubleLine(left, right, 0.9, 0.95, 0.92, 1, 1, 1)
+            end
+        end
+        if otherSnap and (otherSnap.rep or 0) > 0 then
+            GameTooltip:AddLine(" ")
+            local orate = RateFor(otherSnap.rep, otherSnap.elapsed)
+            GameTooltip:AddDoubleLine(otherLbl, fmt(otherSnap.rep) .. (orate and (" (" .. fmt(orate) .. "/h)") or ""),
+                0.65, 0.78, 0.92, 0.9, 0.9, 0.9)
+        end
+    end
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine(L.metricClickHint, 0.6, 0.6, 0.6)
+    GameTooltip:Show()
+end
+
 local function FillTooltip()
+    local hasSession = HasSession()
+    local scope = ActiveViewScope(hasSession)
+    local snap = ns.Metrics and ns.Metrics.Snapshot(scope)
+
+    if tooltip.metric and snap then
+        FillMetricTooltip(tooltip.metric, snap)
+        return
+    end
+
+    local viewGold = snap and snap.goldByCat or db.gold
+    local viewCoin = snap and snap.coinByCat or db.coin
+    local viewItems = snap and snap.itemsByCat or db.items
+    local viewZones = snap and snap.zones or (db.session and db.session.zones) or {}
+    local viewElapsed = snap and snap.elapsed or Elapsed()
+    local viewTotal = snap and snap.goldTotal or TotalGold()
+
     GameTooltip:ClearLines()
     GameTooltip:AddLine("GoldPerHour")
-    GameTooltip:AddDoubleLine(L.session, ("%s (%s)"):format(Clock(Elapsed()), running and L.running or L.paused),
-        1, 1, 1, 1, 1, 1)
+    if scope == "global" then
+        GameTooltip:AddDoubleLine(L.global, ("%s (%s)"):format(Clock(viewElapsed), L.alwaysOnActive),
+            0.45, 0.78, 1, 1, 1, 1)
+    else
+        GameTooltip:AddDoubleLine(L.session, ("%s (%s)"):format(Clock(viewElapsed), running and L.running or L.paused),
+            1, 1, 1, 1, 1, 1)
+        if Setting("trackAlways") and ns.Metrics then
+            local gSnap = ns.Metrics.Snapshot("global")
+            local gRate = RateFor(gSnap.goldTotal, gSnap.elapsed)
+            GameTooltip:AddDoubleLine(L.global,
+                Money(gSnap.goldTotal) .. (gRate and (" · " .. Money(gRate) .. "/h") or "") .. " " .. GREY:format("(" .. Clock(gSnap.elapsed) .. ")"),
+                0.45, 0.78, 1, 0.85, 0.92, 1)
+        end
+    end
 
     if tooltip.category then
-        AddCategory(tooltip.category)
+        AddCategory(tooltip.category, viewGold, viewCoin, viewItems)
     else
-        local visible = VisibleCategories()
+        local visible = VisibleCategories(nil, viewGold, viewCoin, viewItems)
         if #visible == 0 then
             GameTooltip:AddLine(" ")
             GameTooltip:AddLine(L.nothing, 0.6, 0.6, 0.6)
         else
             for _, category in ipairs(visible) do
-                AddCategory(category)
+                AddCategory(category, viewGold, viewCoin, viewItems)
             end
         end
     end
 
-    local vendorTotal = SessionVendorTotal()
-    if vendorTotal > 0 and TotalGold() > 0 then
+    -- XP, Honor, Rep quick lines in main tooltip when active.
+    if snap and ((snap.xp or 0) > 0 or (snap.honor or 0) > 0 or (snap.hk or 0) > 0 or (snap.rep or 0) > 0) then
+        local fmt = ns.Metrics.FormatCompact
+        GameTooltip:AddLine(" ")
+        if (snap.xp or 0) > 0 then
+            local r = RateFor(snap.xp, snap.elapsed)
+            GameTooltip:AddDoubleLine(L.metricXp, fmt(snap.xp) .. (r and (" · " .. PURPLE:format(fmt(r) .. "/h")) or ""),
+                0.78, 0.56, 1, 1, 1, 1)
+        end
+        if (snap.honor or 0) > 0 or (snap.hk or 0) > 0 then
+            local r = RateFor(snap.honor, snap.elapsed)
+            GameTooltip:AddDoubleLine(L.metricHonor,
+                fmt(snap.honor) .. (r and (" · " .. RED:format(fmt(r) .. "/h")) or "") .. ((snap.hk or 0) > 0 and (" " .. GREY:format("(" .. snap.hk .. " HK)")) or ""),
+                0.96, 0.45, 0.45, 1, 1, 1)
+        end
+        if (snap.rep or 0) > 0 then
+            local r = RateFor(snap.rep, snap.elapsed)
+            GameTooltip:AddDoubleLine(L.metricRep, fmt(snap.rep) .. (r and (" · " .. TEAL:format(fmt(r) .. "/h")) or ""),
+                0.28, 0.88, 0.78, 1, 1, 1)
+        end
+    end
+
+    local vendorTotal = VendorTotalFor(viewCoin, viewItems)
+    if vendorTotal > 0 and viewTotal > 0 then
         GameTooltip:AddLine(" ")
         GameTooltip:AddDoubleLine(L.vendorShare, Money(vendorTotal), 0.75, 0.75, 0.75, 0.85, 0.85, 0.85)
     end
 
-    -- Top zones of the running session
+    -- Top zones of the displayed scope
     local zList = {}
-    for zName, zVal in pairs((db.session and db.session.zones) or {}) do
+    for zName, zVal in pairs(viewZones) do
         if zVal > 0 then zList[#zList + 1] = { name = zName, val = zVal } end
     end
     if #zList > 0 then
@@ -518,8 +1223,8 @@ local function FillTooltip()
     GameTooltip:Show()
 end
 
-ShowTooltip = function(owner, category)
-    tooltip.owner, tooltip.category = owner, category
+ShowTooltip = function(owner, category, metric)
+    tooltip.owner, tooltip.category, tooltip.metric = owner, category, metric
     GameTooltip:SetOwner(owner, "ANCHOR_NONE")
     if (frame:GetBottom() or 0) > 260 then
         GameTooltip:SetPoint("TOPLEFT", frame, "BOTTOMLEFT", 0, -2)
@@ -530,7 +1235,7 @@ ShowTooltip = function(owner, category)
 end
 
 local function ButtonTooltip(button, heading, text, command)
-    tooltip.owner, tooltip.category = nil, nil
+    tooltip.owner, tooltip.category, tooltip.metric = nil, nil, nil
     GameTooltip:SetOwner(button, "ANCHOR_TOP")
     GameTooltip:SetText(heading, 1, 1, 1)
     GameTooltip:AddLine(text, 1, 0.82, 0, true)
@@ -547,55 +1252,168 @@ local function ToggleTooltip(button)
 end
 
 ---------------------------------------------------------------------------
--- Display (dynamic category bars)
+-- Display (dual-tracking Global/Session + XP/Honor/Rep + Gold category bars)
 ---------------------------------------------------------------------------
-local function HasSession(total, visible)
-    return running or db.elapsed > 0 or (total or TotalGold()) > 0 or #(visible or VisibleCategories()) > 0
+local function ActiveMetricBars(snap)
+    local out = {}
+    if not snap then return out end
+    local isLeveling = (snap.level or 0) > 0 and (snap.level or 0) < (snap.maxLevel or 60) and (snap.xpMax or 0) > 0
+    if Setting("showHudXp") and ((snap.xp or 0) > 0 or isLeveling) then
+        out[#out + 1] = "xp"
+    end
+    if Setting("showHudHonor") and ((snap.honor or 0) > 0 or (snap.hk or 0) > 0) then
+        out[#out + 1] = "honor"
+    end
+    if Setting("showHudRep") and (snap.rep or 0) > 0 then
+        out[#out + 1] = "rep"
+    end
+    return out
 end
 
-local function Refresh()
+Refresh = function()
     if not db then return end
-    local known = AllKnownCategories()
-    local total = TotalGold(known)
-    local visible = VisibleCategories(known)
-    local hasSession = HasSession(total, visible)
-    local elapsed = Elapsed()
+    local sessionKnown = AllKnownCategories()
+    local sessionTotal = TotalGold(sessionKnown)
+    local sessionVisible = VisibleCategories(sessionKnown)
+    local hasSession = HasSession(sessionTotal, sessionVisible)
     local state = running and "running" or (hasSession and "paused" or "idle")
+    local scope = ActiveViewScope(hasSession)
+    local snap = ns.Metrics and ns.Metrics.Snapshot(scope)
     ns.ui.state = state
+    ns.ui.viewScope = scope
 
-    if elapsed >= WARMUP then
-        perHourText:SetText(Money(PerHour(total)))
-        perHourLabel:SetText(L.perHour)
-    else
-        perHourText:SetText(GREY:format("--"))
-        perHourLabel:SetText(state == "idle" and L.perHour or L.warmup)
-    end
-
-    if state == "idle" then
-        sessionText:SetText(GREY:format(Setting("autoStart") and L.idleAuto or L.idle))
-        clockText:SetText("")
-    else
-        sessionText:SetText(GREY:format(L.session) .. " " .. Money(total))
-        if state == "running" then
-            clockText:SetText(GREEN:format(Clock(elapsed)))
-        else
-            clockText:SetText(YELLOW:format(L.statusPaused) .. "  " .. GREY:format(Clock(elapsed)))
+    local viewElapsed = snap and snap.elapsed or Elapsed()
+    local viewGold = snap and snap.goldTotal or sessionTotal
+    local viewGoldByCat = snap and snap.goldByCat or db.gold
+    local viewCoinByCat = snap and snap.coinByCat or db.coin
+    local viewItemsByCat = snap and snap.itemsByCat or db.items
+    local allActiveCats = VisibleCategories(AllKnownCategories(viewGoldByCat, viewCoinByCat, viewItemsByCat),
+        viewGoldByCat, viewCoinByCat, viewItemsByCat)
+    local hiddenMap = db.settings.hiddenHudCats or {}
+    local showGoldBars = Setting("showHudGold")
+    local visible = {}
+    if showGoldBars then
+        for _, cat in ipairs(allActiveCats) do
+            if not hiddenMap[cat] then
+                visible[#visible + 1] = cat
+            end
         end
     end
 
-    local barKey = table.concat(visible, "\0")
+    local metric = Setting("hudMetric")
+    local fmt = ns.Metrics and ns.Metrics.FormatCompact or tostring
+    local eta = ns.Metrics and ns.Metrics.FormatETA or function() return "--" end
+
+    local metricVal, metricFmt, metricSuffix
+    if metric == "xp" and snap then
+        metricVal = snap.xp or 0
+        metricFmt = function(v) return PURPLE:format(fmt(v)) end
+        metricSuffix = L.metricXpShort .. "/h"
+    elseif metric == "honor" and snap then
+        metricVal = snap.honor or 0
+        metricFmt = function(v) return RED:format(fmt(v)) end
+        metricSuffix = L.metricHonorShort .. "/h"
+    elseif metric == "rep" and snap then
+        metricVal = snap.rep or 0
+        metricFmt = function(v) return TEAL:format(fmt(v)) end
+        metricSuffix = L.metricRepShort .. "/h"
+    else
+        metric = "gold"
+        metricVal = viewGold
+        metricFmt = Money
+        metricSuffix = "/h"
+    end
+
+    local isIdleOffline = (state == "idle" and scope ~= "global")
+    if not isIdleOffline and viewElapsed >= WARMUP then
+        perHourText:SetText(metricFmt(metricVal / viewElapsed * 3600))
+        perHourLabel:SetText(metricSuffix)
+    else
+        perHourText:SetText(GREY:format("--"))
+        perHourLabel:SetText(metricSuffix)
+    end
+
+    if isIdleOffline then
+        sessionText:SetText(GREY:format(Setting("autoStart") and L.idleAuto or L.idle))
+        clockText:SetText("")
+    elseif scope == "global" then
+        local totalDisplay = metric == "gold" and Money(viewGold) or fmt(metricVal)
+        sessionText:SetText(BLUE:format(L.global) .. " " .. totalDisplay)
+        clockText:SetText(BLUE:format(Clock(viewElapsed)))
+    else
+        local totalDisplay = metric == "gold" and Money(viewGold) or fmt(metricVal)
+        sessionText:SetText(GREY:format(L.session) .. " " .. totalDisplay)
+        if state == "running" then
+            clockText:SetText(GREEN:format(Clock(viewElapsed)))
+        else
+            clockText:SetText(YELLOW:format(L.statusPaused) .. "  " .. GREY:format(Clock(viewElapsed)))
+        end
+    end
+
+    local activeMetrics = isIdleOffline and {} or ActiveMetricBars(snap)
+    local barKey = table.concat(activeMetrics, ",") .. "|" .. table.concat(visible, "\0")
     local layoutChanged = (barKey ~= lastBarKey)
-    local visibleSet = {}
-    for i, category in ipairs(visible) do
-        visibleSet[category] = true
-        local bar, gold = GetBar(category), db.gold[category] or 0
+    local rowIndex = 0
+
+    local activeMetricSet = {}
+    for _, mk in ipairs(activeMetrics) do
+        activeMetricSet[mk] = true
+        rowIndex = rowIndex + 1
+        local bar = GetMetricBar(mk)
         if layoutChanged then
-            local y = -(TITLE_HEIGHT + 47) - (i - 1) * (BAR_HEIGHT + BAR_GAP)
+            local y = -(TITLE_HEIGHT + HEADER_ROW_H) - (rowIndex - 1) * (BAR_HEIGHT + BAR_GAP)
             bar:ClearAllPoints()
             bar:SetPoint("TOPLEFT", PAD, y)
             bar:SetPoint("TOPRIGHT", -PAD, y)
         end
-        local share = total > 0 and gold / total or 0
+        if mk == "xp" then
+            local pct = (snap.xpMax and snap.xpMax > 0) and math.min(1, (snap.xpCurrent or 0) / snap.xpMax) or 0
+            local r = RateFor(snap.xp, viewElapsed)
+            bar:SetValue(pct)
+            local lbl = L.metricXpShort
+            if r and r > 0 and snap.xpMax and snap.xpMax > 0 and (snap.level or 0) < (snap.maxLevel or 60) then
+                local ttl = eta(math.max(0, snap.xpMax - (snap.xpCurrent or 0)) / r * 3600)
+                lbl = L.metricXpShort .. " " .. GREY:format(ttl)
+            end
+            bar.nameText:SetText(lbl)
+            bar.amount:SetText(r and (fmt(r) .. "/h") or ((snap.xp or 0) > 0 and ("+" .. fmt(snap.xp)) or GREY:format("--")))
+        elseif mk == "honor" then
+            local pct = (snap.pvpRankThreshold and snap.pvpRankThreshold > 0)
+                and math.min(1, (snap.pvpRankPoints or 0) / snap.pvpRankThreshold) or 1
+            local r = RateFor(snap.honor, viewElapsed)
+            bar:SetValue(pct)
+            local lbl = L.metricHonorShort .. ((snap.hk or 0) > 0 and (" " .. GREY:format(tostring(snap.hk) .. " HK")) or "")
+            bar.nameText:SetText(lbl)
+            bar.amount:SetText(r and (fmt(r) .. "/h") or ((snap.honor or 0) > 0 and ("+" .. fmt(snap.honor)) or GREY:format("--")))
+        elseif mk == "rep" then
+            local topF = ns.Metrics and ns.Metrics.TopFaction(snap.repFactions)
+            local pct = topF and (select(1, ns.Metrics.FactionProgress(topF))) or 1
+            local r = RateFor(snap.rep, viewElapsed)
+            bar:SetValue(pct)
+            bar.nameText:SetText(topF and topF.name or L.metricRepShort)
+            bar.amount:SetText(r and (fmt(r) .. "/h") or ("+" .. fmt(snap.rep or 0)))
+        end
+        bar:Show()
+    end
+    for mk, bar in pairs(metricBars) do
+        if not activeMetricSet[mk] then
+            bar:SetValue(0)
+            bar:Hide()
+        end
+    end
+
+    local visibleSet = {}
+    for _, category in ipairs(visible) do
+        visibleSet[category] = true
+        rowIndex = rowIndex + 1
+        local bar, gold = GetBar(category), (viewGoldByCat and viewGoldByCat[category]) or 0
+        if layoutChanged then
+            local y = -(TITLE_HEIGHT + HEADER_ROW_H) - (rowIndex - 1) * (BAR_HEIGHT + BAR_GAP)
+            bar:ClearAllPoints()
+            bar:SetPoint("TOPLEFT", PAD, y)
+            bar:SetPoint("TOPRIGHT", -PAD, y)
+        end
+        local share = viewGold > 0 and gold / viewGold or 0
         bar:SetValue(share)
         if gold > 0 then
             bar.amount:SetText(Money(gold) .. " " .. GREY:format(("%d%%"):format(math.floor(share * 100 + 0.5))))
@@ -612,20 +1430,26 @@ local function Refresh()
     end
     if layoutChanged then
         lastBarKey = barKey
-        frame:SetHeight(BASE_HEIGHT + #visible * (BAR_HEIGHT + BAR_GAP))
+        frame:SetHeight(BASE_HEIGHT + rowIndex * (BAR_HEIGHT + BAR_GAP))
     end
     ns.ui.visibleBars = visible
+    ns.ui.visibleMetricBars = activeMetrics
 
     local todayLoot = ns.Ledger.TodayTotals()
     local accTotal = ns.Wealth.Total()
     footerLeft:SetText(GREY:format(L.today .. ":") .. " " .. Money(todayLoot))
     footerRight:SetText(GREY:format(L.wealthAccount .. ":") .. " " .. Money(accTotal))
 
+    if filterMenu and filterMenu:IsShown() then
+        filterMenu:Sync()
+    end
+
+    local activeIcon = running or (scope == "global" and ns.Metrics and ns.Metrics.IsGlobalRunning())
     if lastToggleRunning ~= running then
         lastToggleRunning = running
         toggleButton:SetNormalTexture(running and TEXTURE.pause or TEXTURE.play)
-        titleIcon:SetDesaturated(not running)
     end
+    titleIcon:SetDesaturated(not activeIcon)
     resetButton:SetEnabled(hasSession)
 
     if tooltip.owner and GameTooltip:IsOwned(tooltip.owner) then FillTooltip() end
@@ -655,22 +1479,41 @@ function ns.ApplyLanguage()
     if StaticPopupDialogs and StaticPopupDialogs["GOLDPERHOUR_RESET"] then
         StaticPopupDialogs["GOLDPERHOUR_RESET"].text = L.resetConfirm
     end
+    if StaticPopupDialogs and StaticPopupDialogs["GOLDPERHOUR_RESET_GLOBAL"] then
+        StaticPopupDialogs["GOLDPERHOUR_RESET_GLOBAL"].text = L.resetGlobalConfirm
+    end
+    if StaticPopupDialogs and StaticPopupDialogs["GOLDPERHOUR_RENAME_SESSION"] then
+        StaticPopupDialogs["GOLDPERHOUR_RENAME_SESSION"].text = L.renameSessionPrompt
+    end
+    if StaticPopupDialogs and StaticPopupDialogs["GOLDPERHOUR_DELETE_SESSION"] then
+        StaticPopupDialogs["GOLDPERHOUR_DELETE_SESSION"].text = L.deleteSessionConfirm
+    end
+    if filterMenu then
+        filterMenu:ApplyLanguage()
+    end
     if ns.Stats and ns.Stats.ApplyLanguage then
         ns.Stats.ApplyLanguage()
     end
     Refresh()
 end
 
+local SyncHudUpdater -- forward declaration
+
 function ns.ApplyLiveSettings()
     if not db then return end
     ApplyHudScale(Setting("scale"))
     frame:SetShown(not db.hidden)
+    if db.hidden and filterMenu then filterMenu:Close() end
+    if ns.Metrics then ns.Metrics.SyncGlobalTracking() end
+    SyncHudUpdater()
     Refresh()
 end
 
 local function SetVisible(shown)
     db.hidden = not shown or nil
     frame:SetShown(shown)
+    if not shown and filterMenu then filterMenu:Close() end
+    SyncHudUpdater()
     if not shown then Print(L.hidden) end
 end
 
@@ -688,9 +1531,11 @@ local function OnHudUpdate(_, dt)
     end
 end
 
-local function SyncHudUpdater()
+SyncHudUpdater = function()
     sinceRefresh = 0
-    frame:SetScript("OnUpdate", running and OnHudUpdate or nil)
+    local showGlobalClock = (not HasSession()) and Setting("trackAlways") and ns.Metrics and ns.Metrics.IsGlobalRunning()
+    local needTick = (running or showGlobalClock) and (frame.IsShown and frame:IsShown() ~= false)
+    frame:SetScript("OnUpdate", needTick and OnHudUpdate or nil)
 end
 
 local function Start()
@@ -714,13 +1559,45 @@ local function Stop()
     Refresh()
 end
 
--- A finished session goes into db.history for the app; the item links are reduced to name and quality.
+local function ShallowCopyMap(src)
+    if type(src) ~= "table" then return nil end
+    local out = {}
+    local any = false
+    for k, v in pairs(src) do
+        if type(v) == "table" then
+            local sub = {}
+            for sk, sv in pairs(v) do sub[sk] = sv end
+            out[k] = sub
+            any = true
+        elseif v ~= nil and v ~= 0 then
+            out[k] = v
+            any = true
+        end
+    end
+    return any and out or nil
+end
+
+-- A finished session goes into db.history for inspection & the desktop app; item links are reduced to name/quality.
 local function Archive()
-    if db.elapsed < 1 and TotalGold() == 0 and #VisibleCategories() == 0 then return end
+    local s = db.session or {}
+    local hasMetric = (s.xp or 0) > 0 or (s.honor or 0) > 0 or (s.hk or 0) > 0 or (s.rep or 0) > 0
+    if db.elapsed < 1 and TotalGold() == 0 and #VisibleCategories() == 0 and not hasMetric then return end
+    Sample()
     local entry = {
-        started = db.session.started, ended = db.session.lastActive or time(), archived = time(),
+        id = NextSessionId(),
+        name = SanitizeText(s.name, 80),
+        category = SanitizeText(s.category, 32),
+        started = s.started, ended = s.lastActive or time(), archived = time(),
         elapsed = math.floor(db.elapsed), gold = {}, coin = {}, items = {},
-        zones = db.session.zones, chars = db.session.chars, samples = db.session.samples,
+        zones = s.zones, chars = s.chars, samples = s.samples,
+        xp = (s.xp or 0) > 0 and math.floor(s.xp + 0.5) or nil,
+        xpSources = ShallowCopyMap(s.xpSources),
+        levels = (s.levels or 0) > 0 and s.levels or nil,
+        honor = (s.honor or 0) > 0 and math.floor(s.honor + 0.5) or nil,
+        honorSources = ShallowCopyMap(s.honorSources),
+        hk = (s.hk or 0) > 0 and s.hk or nil,
+        rep = (s.rep or 0) > 0 and math.floor(s.rep + 0.5) or nil,
+        repFactions = ShallowCopyMap(s.repFactions),
     }
     for _, category in ipairs(AllKnownCategories()) do
         if HasActivity(category) then
@@ -749,7 +1626,6 @@ local function Reset()
         running = false
     end
     sessionGen = sessionGen + 1
-    SyncHudUpdater()
     Archive()
     db.elapsed = 0
     db.session = NewSession()
@@ -757,6 +1633,7 @@ local function Reset()
         db.gold[category], db.coin[category] = 0, 0
         if db.items[category] then wipe(db.items[category]) else db.items[category] = {} end
     end
+    SyncHudUpdater()
     Refresh()
 end
 
@@ -765,6 +1642,73 @@ StaticPopupDialogs["GOLDPERHOUR_RESET"] = {
     button1 = YES,
     button2 = NO,
     OnAccept = Reset,
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+    preferredIndex = 3,
+}
+
+StaticPopupDialogs["GOLDPERHOUR_RESET_GLOBAL"] = {
+    text = L.resetGlobalConfirm,
+    button1 = YES,
+    button2 = NO,
+    OnAccept = function()
+        if ns.Metrics then ns.Metrics.ResetGlobal() end
+    end,
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+    preferredIndex = 3,
+}
+
+StaticPopupDialogs["GOLDPERHOUR_RENAME_SESSION"] = {
+    text = L.renameSessionPrompt,
+    button1 = ACCEPT or OKAY or "Save",
+    button2 = CANCEL or NO,
+    hasEditBox = true,
+    maxLetters = 80,
+    OnShow = function(self, data)
+        local eb = self.editBox or self.EditBox
+        if eb then
+            eb:SetText((data and data.name) or "")
+            eb:SetFocus()
+            if eb.HighlightText then eb:HighlightText() end
+        end
+    end,
+    OnAccept = function(self, data)
+        local eb = self.editBox or self.EditBox
+        local text = eb and eb:GetText() or ""
+        if data then
+            ns.EditSession(data, text, nil, true, false)
+        end
+    end,
+    EditBoxOnEnterPressed = function(self)
+        local parent = self:GetParent()
+        if parent and parent.button1 and parent.button1.Click then
+            parent.button1:Click()
+        elseif parent and parent.Hide then
+            parent:Hide()
+        end
+    end,
+    EditBoxOnEscapePressed = function(self)
+        local parent = self:GetParent()
+        if parent and parent.Hide then parent:Hide() end
+    end,
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+    preferredIndex = 3,
+}
+
+StaticPopupDialogs["GOLDPERHOUR_DELETE_SESSION"] = {
+    text = L.deleteSessionConfirm,
+    button1 = YES,
+    button2 = NO,
+    OnAccept = function(_, data)
+        if data and data.id then
+            ns.DeleteHistorySession(data.id, data.started or data.archived)
+        end
+    end,
     timeout = 0,
     whileDead = true,
     hideOnEscape = true,
@@ -874,14 +1818,24 @@ function handlers.ADDON_LOADED(name)
     end
     db.settings = db.settings or {}
     db.history = db.history or {}
+    EnsureHistoryIds()
     db.session = db.session or NewSession()
     db.session.zones = db.session.zones or {}
     db.session.chars = db.session.chars or {}
     db.session.samples = db.session.samples or {}
+    db.session.xp = db.session.xp or 0
+    db.session.xpSources = db.session.xpSources or {}
+    db.session.levels = db.session.levels or 0
+    db.session.honor = db.session.honor or 0
+    db.session.honorSources = db.session.honorSources or {}
+    db.session.hk = db.session.hk or 0
+    db.session.rep = db.session.rep or 0
+    db.session.repFactions = db.session.repFactions or {}
     db.version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version") or nil
 
     ns.Wealth.Init(db)
     ns.Ledger.Init(db)
+    if ns.Metrics then ns.Metrics.Init(db) end
     ns.Stats.Init(db)
 
     -- Apply saved language override (updates title, bars, reset popup, and dashboard).
@@ -912,6 +1866,9 @@ local function ApplySettings(s)
     db.settings.tooltipItems = math.min(30, math.max(1, math.floor(Setting("tooltipItems"))))
     if db.settings.priceSource ~= "vendor" then db.settings.priceSource = "auctionator" end
     if db.settings.language ~= "en" and db.settings.language ~= "de" then db.settings.language = "auto" end
+    if db.settings.hudMetric ~= "xp" and db.settings.hudMetric ~= "honor" and db.settings.hudMetric ~= "rep" then
+        db.settings.hudMetric = "gold"
+    end
     if db.settings.ahMinValue ~= nil then
         db.settings.ahMinValue = math.max(0, math.floor(db.settings.ahMinValue))
     end
@@ -943,10 +1900,33 @@ local function ApplySettings(s)
     if s.shown ~= nil then
         db.hidden = not s.shown or nil
         frame:SetShown(s.shown and true or false)
+        if not s.shown and filterMenu then filterMenu:Close() end
     end
+    if ns.Metrics then ns.Metrics.SyncGlobalTracking() end
+    SyncHudUpdater()
 end
 
-local ACTIONS = { start = function() Start() end, stop = function() Stop() end, reset = function() Reset() end }
+local ACTIONS = {
+    start = function() Start() end,
+    stop = function() Stop() end,
+    reset = function() Reset() end,
+    resetglobal = function() if ns.Metrics then ns.Metrics.ResetGlobal() end end,
+    editsession = function(r)
+        local target
+        if r.sessionId == 0 or r.sessionId == "current" then
+            target = "current"
+        else
+            target = ns.FindHistorySession(r.sessionId, r.sessionStarted)
+        end
+        if not target then error("session not found") end
+        ns.EditSession(target, r.name, r.category, r.name ~= nil, r.category ~= nil)
+    end,
+    deletesession = function(r)
+        if not ns.DeleteHistorySession(r.sessionId, r.sessionStarted) then
+            error("session not found")
+        end
+    end,
+}
 
 local function RunAppRequest()
     local r = GoldPerHour_AppRequest
@@ -963,7 +1943,7 @@ local function RunAppRequest()
         if r.action ~= nil then
             local fn = ACTIONS[r.action]
             if not fn then error("unknown action " .. tostring(r.action)) end
-            fn()
+            fn(r)
             handledAction = true
         end
     end)
@@ -976,10 +1956,14 @@ end
 local entered = false
 function handlers.PLAYER_ENTERING_WORLD(_, isReloadingUi)
     ns.Ledger.CheckInstance()
-    if entered then return end -- fires again on every loading screen
+    if entered then
+        if ns.Metrics then ns.Metrics.OnEnteringWorld() end
+        return
+    end -- fires again on every loading screen
     entered = true
     lastMoney = GetMoney()
     ns.Wealth.Record("login")
+    if ns.Metrics then ns.Metrics.OnEnteringWorld() end
     local shouldResume = isReloadingUi and db.resume
     db.resume = nil
     local requestActed = RunAppRequest()
@@ -987,6 +1971,7 @@ function handlers.PLAYER_ENTERING_WORLD(_, isReloadingUi)
         Start()
         Print(L.resumed)
     end
+    SyncHudUpdater()
     Refresh()
 end
 
@@ -999,6 +1984,7 @@ function handlers.PLAYER_LOGOUT()
     -- Do NOT call GetMoney() here: WoW Forever tears down character money before PLAYER_LOGOUT.
     if ns.Capture then ns.Capture.Stop() end
     ns.Wealth.FlushPending()
+    if ns.Metrics then ns.Metrics.StopGlobal() end
     db.resume = running or nil
     Stop()
     db.updated = time()
@@ -1078,7 +2064,22 @@ end
 
 function handlers.QUEST_TURNED_IN(questID, xpReward, moneyReward)
     ns.Ledger.OnQuestTurnedIn(questID, xpReward, moneyReward)
+    if ns.Metrics then ns.Metrics.OnQuestTurnedIn(questID, xpReward) end
 end
+
+function handlers.PLAYER_XP_UPDATE() if ns.Metrics then ns.Metrics.OnXPUpdate() end end
+function handlers.PLAYER_LEVEL_UP() if ns.Metrics then ns.Metrics.OnXPUpdate() end end
+function handlers.UPDATE_EXHAUSTION() if ns.Metrics then ns.Metrics.OnExhaustionUpdate() end end
+function handlers.CHAT_MSG_COMBAT_XP_GAIN(text) if ns.Metrics then ns.Metrics.OnChatMsgXP(text) end end
+function handlers.CURRENCY_DISPLAY_UPDATE(currencyType, quantity, quantityChange)
+    if ns.Metrics then ns.Metrics.OnCurrencyUpdate(currencyType, quantity, quantityChange) end
+end
+function handlers.CHAT_MSG_COMBAT_HONOR_GAIN(text) if ns.Metrics then ns.Metrics.OnChatMsgHonor(text) end end
+function handlers.HONOR_XP_UPDATE() if ns.Metrics then ns.Metrics.OnHonorXPUpdate() end end
+function handlers.UPDATE_FACTION() if ns.Metrics then ns.Metrics.OnFactionUpdate() end end
+function handlers.FACTION_STANDING_CHANGED(factionID) if ns.Metrics then ns.Metrics.OnFactionUpdate(factionID) end end
+function handlers.MAJOR_FACTION_RENOWN_LEVEL_CHANGED() if ns.Metrics then ns.Metrics.OnFactionUpdate() end end
+function handlers.CHAT_MSG_COMBAT_FACTION_CHANGE(text) if ns.Metrics then ns.Metrics.OnChatMsgFaction(text) end end
 
 function handlers.MERCHANT_SHOW() ns.Ledger.SetContext("merchant", true) end
 function handlers.MERCHANT_CLOSED() ns.Ledger.SetContext("merchant", false) end
@@ -1099,13 +2100,22 @@ function handlers.PLAYER_INTERACTION_MANAGER_FRAME_SHOW(itype) ns.Ledger.OnPlaye
 function handlers.PLAYER_INTERACTION_MANAGER_FRAME_HIDE(itype) ns.Ledger.OnPlayerInteraction(itype, false) end
 function handlers.SCREENSHOT_SUCCEEDED() if ns.Capture then ns.Capture.OnScreenshot(true) end end
 function handlers.SCREENSHOT_FAILED() if ns.Capture then ns.Capture.OnScreenshot(false) end end
+function handlers.GLOBAL_MOUSE_DOWN()
+    if filterMenu and filterMenu:IsShown() and filterMenu.IsMouseOver and eyeButton.IsMouseOver then
+        if not filterMenu:IsMouseOver() and not eyeButton:IsMouseOver() then
+            filterMenu:Close()
+        end
+    end
+end
 
 frame:SetScript("OnEvent", function(_, event, ...)
     local fn = handlers[event]
     if fn then fn(...) end
 end)
 for event in pairs(handlers) do
-    pcall(frame.RegisterEvent, frame, event)
+    if event ~= "GLOBAL_MOUSE_DOWN" then
+        pcall(frame.RegisterEvent, frame, event)
+    end
 end
 
 ---------------------------------------------------------------------------
@@ -1121,12 +2131,34 @@ StopMoving = function()
     if point then
         db.pos = { point, relativePoint, x, y }
     end
+    if filterMenu and filterMenu:IsShown() then filterMenu:Position() end
 end
 
 HideTooltip = function()
-    tooltip.owner, tooltip.category = nil, nil
+    tooltip.owner, tooltip.category, tooltip.metric = nil, nil, nil
     GameTooltip:Hide()
 end
+
+headlineButton:SetScript("OnDragStart", StartMoving)
+headlineButton:SetScript("OnDragStop", StopMoving)
+headlineButton:SetScript("OnClick", function(_, button)
+    if button == "RightButton" then
+        ns.Stats.Show("rates", Setting("hudMetric"))
+        return
+    end
+    local cur = Setting("hudMetric")
+    local idx = 1
+    for i, m in ipairs(HUD_METRICS) do
+        if m == cur then idx = i break end
+    end
+    db.settings.hudMetric = HUD_METRICS[(idx % #HUD_METRICS) + 1]
+    Refresh()
+end)
+headlineButton:SetScript("OnEnter", function(self)
+    local m = Setting("hudMetric")
+    ShowTooltip(self, nil, m ~= "gold" and m or nil)
+end)
+headlineButton:SetScript("OnLeave", HideTooltip)
 
 frame:SetScript("OnDragStart", StartMoving)
 frame:SetScript("OnDragStop", StopMoving)
@@ -1138,7 +2170,7 @@ frame:SetScript("OnEnter", function(self)
 end)
 frame:SetScript("OnLeave", HideTooltip)
 
--- Periodic ticker (runs even while the window is hidden): session curve, wealth interval & zone time.
+-- Periodic ticker (runs even while the window is hidden): session curve, global tracking, wealth & zone time.
 local zoneTickAccum = 0
 C_Timer.NewTicker(5, function()
     if running then
@@ -1148,6 +2180,7 @@ C_Timer.NewTicker(5, function()
             nextSample = (math.floor(elapsed / SAMPLE_EVERY) + 1) * SAMPLE_EVERY
         end
     end
+    if ns.Metrics then ns.Metrics.OnTicker(5) end
     ns.Wealth.OnTicker()
     zoneTickAccum = zoneTickAccum + 5
     if zoneTickAccum >= 60 then
@@ -1189,6 +2222,15 @@ statsButton:SetScript("OnEnter", function(self)
     ButtonTooltip(self, L.stats, L.statsTip, "/gph stats")
 end)
 statsButton:SetScript("OnLeave", HideTooltip)
+
+eyeButton:SetScript("OnClick", function()
+    GameTooltip:Hide()
+    filterMenu:Toggle()
+end)
+eyeButton:SetScript("OnEnter", function(self)
+    ButtonTooltip(self, L.hudDisplay, L.hudDisplayTip)
+end)
+eyeButton:SetScript("OnLeave", HideTooltip)
 
 function GoldPerHour_OnAddonCompartmentClick(_, button)
     if button == "RightButton" then
@@ -1237,20 +2279,58 @@ SlashCmdList.GOLDPERHOUR = function(msg)
         Start()
     elseif cmd == "stop" then
         Stop()
-    elseif cmd == "reset" then
+    elseif cmd == "reset" or cmd == "finish" then
         Reset()
+    elseif cmd == "name" then
+        local target = HasSession() and "current" or (db.history and db.history[#db.history])
+        if not target then
+            Print(L.noSessionToEdit)
+        else
+            local newName = (arg == "" or arg:lower() == "clear") and "" or arg
+            ns.EditSession(target, newName, nil, true, false)
+            Print(newName == "" and L.sessionNameCleared or L.sessionNamed:format(newName))
+        end
+    elseif cmd == "cat" or cmd == "category" then
+        local target = HasSession() and "current" or (db.history and db.history[#db.history])
+        if not target then
+            Print(L.noSessionToEdit)
+        else
+            local newCat = (arg == "" or arg:lower() == "clear" or arg:lower() == "none") and "" or arg:lower()
+            ns.EditSession(target, nil, newCat, false, true)
+            local lbl = (newCat ~= "" and (L["scat_" .. newCat] or newCat)) or L.scatNone
+            Print(L.sessionCategorized:format(lbl))
+        end
+    elseif cmd == "resetglobal" then
+        if ns.Metrics then
+            ns.Metrics.ResetGlobal()
+            Print(L.globalResetDone)
+        end
     elseif cmd == "show" then
         SetVisible(true)
     elseif cmd == "hide" then
         SetVisible(false)
     elseif cmd == "stats" then
         ns.Stats.Toggle()
+    elseif cmd == "rates" or cmd == "perhour" then
+        ns.Stats.Show("rates")
+    elseif cmd == "xp" or cmd == "honor" or cmd == "rep" then
+        ns.Stats.Show("rates", cmd)
+    elseif cmd == "metric" then
+        local m = (arg or ""):lower()
+        if m == "gold" or m == "xp" or m == "honor" or m == "rep" then
+            db.settings.hudMetric = m
+            Refresh()
+        else
+            Print(L.usage)
+        end
     elseif cmd == "wealth" then
         ns.Stats.Show("wealth")
     elseif cmd == "ah" then
         ns.Stats.Show("ah")
-    elseif cmd == "loot" or cmd == "history" then
+    elseif cmd == "loot" then
         ns.Stats.Show("loot")
+    elseif cmd == "history" or cmd == "sessions" then
+        ns.Stats.Show("loot", "sessions")
     elseif cmd == "cashflow" then
         ns.Stats.Show("cashflow")
     elseif cmd == "settings" then

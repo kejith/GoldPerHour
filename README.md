@@ -2,11 +2,13 @@
 
 [![CI](https://github.com/kejith/GoldPerHour/actions/workflows/ci.yml/badge.svg)](https://github.com/kejith/GoldPerHour/actions/workflows/ci.yml)
 
-Addon for World of Warcraft: Forever (interface `16001`). Tracks gold per hour in a compact Details!-style HUD, continuously records loot, dungeon/raid runs, auction house activity, cashflow, and multi-character/Warband account wealth, and includes a full 6-tab in-game dashboard.
+Addon for World of Warcraft: Forever (interface `16001`). Tracks **Gold, XP, Honor, and Reputation per hour** in a compact Details!-style HUD, continuously records loot, XP, honor, reputation, dungeon/raid runs, auction house activity, cashflow, and multi-character/Warband account wealth, and includes a full 7-tab in-game dashboard with interactive per-metric graphs.
 
+- **Gold, XP, Honor & Reputation per hour:** Tracks gold/h, XP/h (with mob vs. quest breakdown, rested XP & Time to Level), Honor/h (with Honorable Kills, BG/bonus breakdown & Forever PvP Rank progress), and Reputation/h (all factions automatically, with standing progress & ETA).
+- **Always-on Global + Session dual-tracking:** Global background tracking runs automatically even when no session is started, so rates and graphs are always available. Starting a new session switches the HUD to the session while Global continues tracking uninterrupted in the background.
 - **11 dynamic loot & gathering categories:** Herbalism, Mining, Skinning, Fishing, Enchanting (Disenchant), Engineering, Pickpocket, Treasure, Dungeon, Raid, and Overworld — categories appear automatically once loot is recorded in them.
 - **Smart valuation:** Uses Auctionator market prices (with optional -5% AH cut, vendor floor, and minimum BoE gear threshold) or vendor prices as fallback. Poor-quality, quest, soulbound, and account-bound/Warbound items always count at vendor price. Values are locked at pickup time.
-- **Always-on history:** Records daily loot, farm zones, dungeon/raid runs, notable drops, auction house sales/purchases/pending payouts, cashflow, and account-wide wealth snapshots even when the live GPH timer is paused.
+- **Always-on history:** Records daily loot, XP, honor, reputation, farm zones, dungeon/raid runs, notable drops, auction house sales/purchases/pending payouts, cashflow, and account-wide wealth snapshots even when the live session timer is stopped.
 - **Bilingual (EN / DE):** Follows the game client locale automatically, or can be switched live between English and German in Settings without `/reload`.
 
 ## Installation
@@ -19,23 +21,23 @@ The desktop app from [wow-tools-forever](https://github.com/kejith/wow-tools-for
 
 A compact movable meter in the style of Details!:
 
-- **Title bar:** Addon icon (grey while paused), "Gold per hour", plus buttons for Dashboard, Play/Pause, Reset (with confirmation), and Close. Every button has a tooltip with its slash command.
-- **Headline rate:** Combined gold per hour across all active categories. Shows `--` during the first minute of a session so early drops do not spike the rate.
-- **Session bar:** Session total on the left and running/paused clock on the right.
-- **Dynamic category bars:** Only active categories are shown, sorted by gold value with icon, localized name, amount, and percentage share.
+- **Title bar:** Addon icon (grey while paused), "Gold per hour", plus buttons for Display & Filter (eye icon opening a multi-select menu for headline metric, metrics, and loot categories), Dashboard, Play/Pause, Reset (with confirmation), and Close.
+- **Single-line header:** Primary per-hour rate (Gold/XP/Honor/Rep) on the left, Session/Global total and running/paused clock on the right. Shows `--` during the first minute so early drops do not spike the rate.
+- **Dynamic metric & category bars:** Optional XP/h, Honor/h, and Reputation/h bars plus active loot categories sorted by gold value with icon, localized name, amount, and percentage share.
 - **Footer strip:** Today's loot total on the left and Account wealth on the right.
 - **Tooltips & shortcuts:** Hover the window for top items across all categories, zones, today's loot/cashflow, 7-day AH sales, and wealth delta; hover a bar to filter to that category. Drag anywhere to move, right-click to open the Dashboard, or use the Addon Compartment icon (left-click HUD, right-click Dashboard).
 
 ## In-Game Dashboard (`/gph stats`)
 
-Movable, resizable (`740×500` to `1280×920`, Escape to close, right-click resize grip to reset size) with 6 tabs and consistent period filters (`Today`, `7 days`, `30 days`, `All time` / `24h` for Wealth):
+Movable, resizable (`740×500` to `1280×920`, Escape to close, right-click resize grip to reset size) with 7 tabs and consistent period filters (`Today`, `7 days`, `30 days`, `All time` / `24h` for Wealth / `Global`, `Session`, `7d`, `30d` for Per Hour):
 
 1. **Overview:** Account wealth, loot & vendor value, net cashflow, AH sales, and combined source breakdown.
-2. **Wealth:** Interactive line chart with hover tooltips, Warband/Account Bank & in-transit alt mail tracking, 24h/7d/30d deltas, and clickable per-character curves.
-3. **Loot & Spots:** Sub-views for Top Items, Farm Zones (with time & gold/h), Dungeon Runs (including active runs & drop tooltips), Top Drops, and archived Sessions.
-4. **Auction House:** Sales log and Top Sold items (with average unit price, 5% AH cut, net revenue, and pending mail / active listings).
-5. **Cashflow:** Breakdown by category, full transaction ledger, and daily balance table.
-6. **Settings:** Live toggles and cyclers for HUD visibility, `/reload` resume, auto-start, always-on tracking, -5% AH cut, vendor floor, price source, language (live switch), HUD scale, tooltip count, wealth interval, top-drop thresholds, and BoE AH floor.
+2. **Per Hour:** Dedicated interactive graphs and breakdowns for **Gold**, **XP**, **Honor**, and **Reputation** across Global (always-on), Session, 7 days, and 30 days.
+3. **Wealth:** Interactive line chart with hover tooltips, Warband/Account Bank & in-transit alt mail tracking, 24h/7d/30d deltas, and clickable per-character curves.
+4. **Loot & Spots:** Sub-views for Top Items, Farm Zones (with time & gold/h), Dungeon Runs (including active runs & drop tooltips), Top Drops, and archived Sessions (with retroactive naming, categories, deletion, and per-session 4-metric graphs).
+5. **Auction House:** Sales log and Top Sold items (with average unit price, 5% AH cut, net revenue, and pending mail / active listings).
+6. **Cashflow:** Breakdown by category, full transaction ledger, and daily balance table.
+7. **Settings:** Live toggles and cyclers for HUD visibility, XP/Honor/Rep HUD bars, HUD headline metric, `/reload` resume, auto-start, always-on tracking, Reset Global, -5% AH cut, vendor floor, price source, language (live switch), HUD scale, tooltip count, wealth interval, top-drop thresholds, and BoE AH floor.
 
 Shift-clicking any item row in the dashboard inserts its item link into chat.
 
@@ -46,8 +48,12 @@ Shift-clicking any item row in the dashboard inserts its item link into chat.
 | `/gph` (or `/goldperhour`) | Show or hide the compact HUD |
 | `/gph start`, `/gph stop` | Start or pause the live session |
 | `/gph reset` | Archive the session to history and start over |
+| `/gph name <text>`, `/gph cat <category>` | Name or categorize the active (or latest archived) session |
+| `/gph resetglobal` | Reset the always-on Global tracker for the current character |
 | `/gph show`, `/gph hide` | Show or hide the compact HUD |
 | `/gph stats` | Open or close the in-game dashboard |
+| `/gph rates`, `/gph xp`, `/gph honor`, `/gph rep` | Open the Per Hour tab (or a specific metric graph directly) |
+| `/gph metric <gold\|xp\|honor\|rep>` | Switch the primary headline metric in the HUD |
 | `/gph wealth`, `/gph loot`, `/gph history`, `/gph ah`, `/gph cashflow`, `/gph settings` | Open the dashboard directly on that tab |
 | `/gph herbid <spellID>`, `/gph miningid <spellID>` | Count an additional spell as herbalism or mining |
 | `/gph debug` | Toggle diagnostic chat output |

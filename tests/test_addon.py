@@ -152,6 +152,50 @@ SILVER_AMOUNT = "%d Silver"
 COPPER_AMOUNT = "%d Copper"
 LOOT_MONEY_SPLIT = "Your share of the loot is %s."
 LOOT_MONEY_SPLIT_GUILD = "Your share of the loot is %s (%s deposited to guild bank)."
+COMBATLOG_HONORGAIN = "%s dies, honorable kill Rank: %s (Estimated Honor Points: %d)"
+COMBATLOG_HONORAWARD = "You have been awarded %d honor points."
+FACTION_STANDING_INCREASED = "Reputation with %s increased by %d."
+FACTION_STANDING_DECREASED = "Reputation with %s decreased by %d."
+FACTION_STANDING_LABEL4 = "Neutral"
+FACTION_STANDING_LABEL5 = "Friendly"
+FACTION_STANDING_LABEL6 = "Honored"
+FACTION_STANDING_LABEL7 = "Revered"
+FACTION_STANDING_LABEL8 = "Exalted"
+playerLevel, playerXP, playerXPMax, playerRested, maxPlayerLevel = 60, 0, 100000, 0, 60
+currencies = { [1792] = 0 }
+pvpHK = 0
+pvpRankInfo = { renownLevel = 3, renownReputationEarned = 1200, renownLevelThreshold = 5000 }
+factions = {
+  { factionID = 529, name = "Argent Dawn", reaction = 5, currentReactionThreshold = 3000, nextReactionThreshold = 9000, currentStanding = 4200, isHeader = false },
+  { factionID = 889, name = "Warsong Outriders", reaction = 6, currentReactionThreshold = 9000, nextReactionThreshold = 21000, currentStanding = 11000, isHeader = false },
+  { factionID = 2800, name = "PvP Rank Points", reaction = 4, currentReactionThreshold = 0, nextReactionThreshold = 5000, currentStanding = 1200, isHeader = false },
+}
+function UnitLevel() return playerLevel end
+function UnitXP() return playerXP end
+function UnitXPMax() return playerXPMax end
+function GetXPExhaustion() return playerRested > 0 and playerRested or nil end
+function GetMaxPlayerLevel() return maxPlayerLevel end
+function GetPVPSessionStats() return pvpHK, 0 end
+C_CurrencyInfo = {
+  GetCurrencyInfo = function(id)
+    if currencies[id] ~= nil then return { quantity = currencies[id] } end
+    return nil
+  end,
+}
+C_MajorFactions = {
+  GetMajorFactionProgressionInfo = function(id)
+    if id == 2800 then return pvpRankInfo end
+    return nil
+  end,
+}
+C_Reputation = {
+  GetNumFactions = function() return #factions end,
+  GetFactionDataByIndex = function(i) return factions[i] end,
+  GetFactionDataByID = function(id)
+    for _, f in ipairs(factions) do if f.factionID == id then return f end end
+    return nil
+  end,
+}
 printed = {}
 function print(...) printed[#printed + 1] = table.concat({...}, " ") end
 
@@ -897,28 +941,35 @@ def test_window_and_stats_frame():
     def refresh(seconds=0):
         lua.execute(f"now = now + {seconds}; if UI.frame.scripts.OnUpdate then UI.frame.scripts.OnUpdate(UI.frame, 1) else NS.RefreshHUD() end")
 
-    # Idle: OnUpdate should be detached to avoid wasted per-frame work.
-    assert lua.eval("UI.frame.scripts.OnUpdate == nil")
+    # Idle with trackAlways=true: HUD shows Global always-on tracker with live clock!
     refresh()
-    assert ui.state == "idle", ui.state
-    assert "Press start to count your gold" in ui.session.text and ui.clock.text == ""
-    assert "--" in ui.perHour.text and ui.perHourLabel.text == "per hour"
+    assert ui.state == "idle" and ui.viewScope == "global", (ui.state, ui.viewScope)
+    assert "Global" in ui.session.text and "0:00:00" in ui.clock.text, (ui.session.text, ui.clock.text)
+    assert "--" in ui.perHour.text and ui.perHourLabel.text == "/h"
     assert ui.reset.enabled is False and ui.toggle.normal.endswith("NextPage-Up")
+    assert lua.eval("UI.frame.scripts.OnUpdate ~= nil")
+
+    # With trackAlways=false and idle: OnUpdate detaches and classic prompt appears
+    lua.execute("GoldPerHourDB.settings.trackAlways = false; NS.ApplyLiveSettings()")
+    assert lua.eval("UI.frame.scripts.OnUpdate == nil")
+    assert "Press start to count your gold" in ui.session.text and ui.clock.text == ""
+    assert "--" in ui.perHour.text and ui.perHourLabel.text == "/h"
+    lua.execute("GoldPerHourDB.settings.trackAlways = true; NS.ApplyLiveSettings()")
 
     lua.execute("UI.toggle.scripts.OnClick(UI.toggle)")
     assert lua.eval("UI.frame.scripts.OnUpdate ~= nil")
     mob_loot(lua)
     refresh(30)
-    assert ui.state == "running" and db(lua)["elapsed"] == 0
+    assert ui.state == "running" and ui.viewScope == "session" and db(lua)["elapsed"] == 0
     assert ui.toggle.normal.endswith("PauseButton") and ui.reset.enabled is True
-    assert "--" in ui.perHour.text and ui.perHourLabel.text == "per hour after 1 minute"
+    assert "--" in ui.perHour.text and ui.perHourLabel.text == "/h"
     assert "0:00:30" in ui.clock.text and "3350" in ui.session.text
 
     # After 90 s: 3350 / 90 * 3600 = 134000
     refresh(60)
-    assert ui.perHour.text == "134000" and ui.perHourLabel.text == "per hour", ui.perHour.text
+    assert ui.perHour.text == "134000" and ui.perHourLabel.text == "/h", ui.perHour.text
 
-    # Tooltips, compact footer, compartment click & 6-tab stats dashboard
+    # Tooltips, compact footer, compartment click & 7-tab stats dashboard (including Per Hour rates!)
     assert "Today:" in ui.footerLeft.text and "Account:" in ui.footerRight.text
     lua.execute("""UI.frame.scripts.OnEnter(UI.frame, true); UI.bars.loot.scripts.OnEnter(UI.bars.loot, true)
       UI.toggle.scripts.OnEnter(UI.toggle, true); UI.reset.scripts.OnEnter(UI.reset, true)
@@ -927,7 +978,7 @@ def test_window_and_stats_frame():
       GoldPerHour_OnAddonCompartmentLeave()""")
     lua.execute('UI.frame.scripts.OnMouseUp(UI.frame, "RightButton")')
     assert ns.statsUi.frame.shown is True
-    for tab in ("overview", "wealth", "loot", "ah", "cashflow", "settings"):
+    for tab in ("overview", "rates", "wealth", "loot", "ah", "cashflow", "settings"):
         ns.Stats.Show(tab)
     assert ns.statsUi.kpis[1].value.text is not None
     # Live language switch updates Dashboard & Reset popup immediately without /reload
@@ -1157,6 +1208,215 @@ def test_capture():
     print("ok test_capture")
 
 
+def test_global_and_session_per_hour_metrics():
+    """Always-on Global + Session dual-tracking for Gold, XP, Honor & Reputation, dedup, and per-metric graphs."""
+    lua = new_runtime()
+    lua.execute("playerLevel = 58; playerXP = 90000; playerXPMax = 100000; playerRested = 15000")
+    ns = load_addon(lua)
+    ui = ns.ui
+    lua.globals().UI = ui
+    lua.globals().NS = ns
+    lua.execute('fire("PLAYER_ENTERING_WORLD", true, false)')
+
+    # 1. BEFORE any session starts: Global tracks Gold, XP, Honor & Rep automatically!
+    assert ui.state == "idle" and ui.viewScope == "global"
+    lua.execute("now = now + 120; tick()")
+    mob_loot(lua, qty=2, coins=400)  # 2*950 + 400 = 2300c into Global (session stays 0!)
+
+    # Mob XP (+2000), then Quest XP (+10000) crossing level 58 -> 59 (leaving 2000 into lvl 59!)
+    lua.execute("""
+      fire("CHAT_MSG_COMBAT_XP_GAIN", "Wolf dies, you gain 2000 experience.")
+      playerXP = 92000; fire("PLAYER_XP_UPDATE", "player")
+      fire("QUEST_TURNED_IN", 4242, 10000, 0)
+      playerLevel = 59; playerXP = 2000; playerXPMax = 120000
+      fire("PLAYER_LEVEL_UP", 59); fire("PLAYER_XP_UPDATE", "player")
+    """)
+
+    # Honor via currency 1792 (+250) + duplicate CHAT_MSG_COMBAT_HONOR_GAIN (must NOT double-count!)
+    lua.execute("""
+      pvpHK = 1; currencies[1792] = 250
+      fire("CURRENCY_DISPLAY_UPDATE", 1792, 250, 250)
+      fire("CHAT_MSG_COMBAT_HONOR_GAIN", "Enemy dies, honorable kill Rank: Scout (Estimated Honor Points: 250)")
+    """)
+
+    # Reputation via UPDATE_FACTION (+500 Argent Dawn) + duplicate chat + PvP rank faction 2800 (must be ignored!)
+    lua.execute("""
+      factions[1].currentStanding = 4700
+      factions[3].currentStanding = 1500 -- PvP Rank Points (2800), must NOT count as Rep!
+      fire("UPDATE_FACTION")
+      fire("CHAT_MSG_COMBAT_FACTION_CHANGE", "Reputation with Argent Dawn increased by 500.")
+      now = now + 60; tick()
+    """)
+
+    d = db(lua)
+    g = d["global"]["chars"]["Tester-Everlook"]
+    assert d["gold"]["loot"] == 0 and d["session"]["xp"] == 0 and d["session"]["honor"] == 0 and d["session"]["rep"] == 0
+    assert g["gold"]["loot"] == 2300, g["gold"]
+    assert g["xp"] == 12000 and g["xpSources"]["mob"] == 2000 and g["xpSources"]["quest"] == 10000 and g["levels"] == 1, g
+    assert g["honor"] == 250 and g["hk"] == 1, g
+    assert g["rep"] == 500 and g["repFactions"][529]["gained"] == 500 and 2800 not in g["repFactions"], g["repFactions"]
+    assert ui.viewScope == "global"
+    assert set(values(lua_to_py(ui.visibleMetricBars))) == {"xp", "honor", "rep"}, lua_to_py(ui.visibleMetricBars)
+    assert len(values(g["samples"])) >= 2, values(g["samples"])
+
+    # 2. START a new Session: HUD switches to Session, while Global CONTINUES tracking in parallel!
+    lua.execute('SlashCmdList.GOLDPERHOUR("start")')
+    assert ui.state == "running" and ui.viewScope == "session"
+    lua.execute("now = now + 120; tick()")
+    mob_loot(lua, qty=1, coins=100)  # 1050c into BOTH Session and Global
+    lua.execute("""
+      fire("CHAT_MSG_COMBAT_XP_GAIN", "Bear dies, you gain 3000 experience.")
+      playerXP = 5000; fire("PLAYER_XP_UPDATE", "player")
+      currencies[1792] = 650
+      fire("CURRENCY_DISPLAY_UPDATE", 1792, 650, 400)
+      factions[2].currentStanding = 11300
+      fire("FACTION_STANDING_CHANGED", 889, 11300)
+      now = now + 60; tick()
+    """)
+    d = db(lua)
+    g = d["global"]["chars"]["Tester-Everlook"]
+    s = d["session"]
+    # Session has ONLY what happened after /gph start:
+    assert d["gold"]["loot"] == 1050 and s["xp"] == 3000 and s["honor"] == 400 and s["rep"] == 300, s
+    # Global kept tracking everything in parallel!
+    assert g["gold"]["loot"] == 3350 and g["xp"] == 15000 and g["honor"] == 650 and g["rep"] == 800, g
+
+    # Hover metric bars & cycle headline metric
+    lua.execute("""
+      UI.metricBars.xp.scripts.OnEnter(UI.metricBars.xp)
+      UI.metricBars.honor.scripts.OnEnter(UI.metricBars.honor)
+      UI.metricBars.rep.scripts.OnEnter(UI.metricBars.rep)
+      UI.headline.scripts.OnClick(UI.headline, "LeftButton")
+    """)
+    assert db(lua)["settings"]["hudMetric"] == "xp"
+    # Eye button opens multi-select display popover menu; stays open while toggling multiple options!
+    assert ui.filterMenu.shown is False
+    lua.execute("""
+      UI.eye.scripts.OnEnter(UI.eye)
+      UI.eye.scripts.OnClick(UI.eye)
+    """)
+    assert ui.filterMenu.shown is True and ui.eye.activeBg.shown is True
+    # Multi-select: toggle XP off, toggle loot category off, switch headline to Honor — menu stays open throughout
+    lua.execute("""
+      UI.filterMenu.metricRows.xp.scripts.OnClick(UI.filterMenu.metricRows.xp)
+      UI.filterMenu.catRows.loot.scripts.OnClick(UI.filterMenu.catRows.loot)
+      UI.filterMenu.headlineBtns.honor.scripts.OnClick(UI.filterMenu.headlineBtns.honor)
+    """)
+    assert ui.filterMenu.shown is True
+    assert db(lua)["settings"]["showHudXp"] is False
+    assert "xp" not in values(lua_to_py(ui.visibleMetricBars))
+    assert "loot" not in values(lua_to_py(ui.visibleBars))
+    assert db(lua)["settings"]["hudMetric"] == "honor"
+    assert ui.filterMenu.metricRows.xp.checked is False
+    assert ui.filterMenu.catRows.loot.checked is False
+    # None / All quick actions + re-enable XP
+    lua.execute("""
+      UI.filterMenu.noneBtn.scripts.OnClick(UI.filterMenu.noneBtn)
+      UI.filterMenu.allBtn.scripts.OnClick(UI.filterMenu.allBtn)
+      UI.filterMenu.metricRows.xp.scripts.OnClick(UI.filterMenu.metricRows.xp)
+    """)
+    assert ui.filterMenu.shown is True
+    assert "xp" in values(lua_to_py(ui.visibleMetricBars))
+    assert "loot" in values(lua_to_py(ui.visibleBars))
+    assert ui.filterMenu.catRows.loot.checked is True
+    # Clicking Eye button again closes menu cleanly
+    lua.execute('UI.eye.scripts.OnClick(UI.eye)')
+    assert ui.filterMenu.shown is False and ui.eye.activeBg.shown is False
+    lua.execute('SlashCmdList.GOLDPERHOUR("metric gold")')
+    assert db(lua)["settings"]["hudMetric"] == "gold"
+
+    # 3. Dashboard "rates" tab renders graphs for all 4 metrics across all 4 scopes without errors!
+    for metric in ("gold", "xp", "honor", "rep"):
+        ns.Stats.Show("rates", metric)
+        assert ns.Stats.ActiveTab() == "rates"
+        assert ns.statsUi.chart.shown is True
+    for cmd in ("xp", "honor", "rep", "rates"):
+        lua.globals().SlashCmdList.GOLDPERHOUR(cmd)
+        assert ns.Stats.ActiveTab() == "rates"
+
+    # 4. RESET Session: archives Gold+XP+Honor+Rep+samples into history, HUD returns to Global!
+    lua.execute('SlashCmdList.GOLDPERHOUR("reset")')
+    d = db(lua)
+    hist = values(d["history"])
+    assert len(hist) == 1
+    assert hist[0]["xp"] == 3000 and hist[0]["honor"] == 400 and hist[0]["rep"] == 300, hist[0]
+    assert ui.state == "idle" and ui.viewScope == "global"
+    # Global totals are untouched by session reset!
+    g = d["global"]["chars"]["Tester-Everlook"]
+    assert g["xp"] == 15000 and g["honor"] == 650 and g["rep"] == 800
+
+    # Daily bucket also recorded activeTime, xp, honor, rep
+    day = next(iter(d["daily"].values()))
+    assert day["xp"] == 15000 and day["honor"] == 650 and day["hk"] == 1 and day["rep"] == 800, day
+    assert day["activeTime"] >= 300, day
+
+    # 5. /gph resetglobal clears Global cleanly without touching history
+    lua.execute('SlashCmdList.GOLDPERHOUR("resetglobal")')
+    g2 = db(lua)["global"]["chars"]["Tester-Everlook"]
+    assert g2["xp"] == 0 and g2["honor"] == 0 and g2["rep"] == 0 and g2["elapsed"] == 0
+    assert len(values(db(lua)["history"])) == 1
+    print("ok test_global_and_session_per_hour_metrics")
+
+
+def test_session_history_naming_and_categories():
+    """Sessions archive with stable IDs and can be named, categorized, inspected with graphs, or deleted retroactively."""
+    lua = new_runtime()
+    lua.execute("playerLevel = 58; playerXP = 50000; playerXPMax = 100000")
+    ns = load_addon(lua)
+    lua.globals().NS = ns
+    lua.execute('fire("PLAYER_ENTERING_WORLD", true, false)')
+
+    # 1. Start & finish a session WITHOUT giving it any name or category upfront!
+    lua.execute('SlashCmdList.GOLDPERHOUR("start")')
+    lua.execute("now = now + 180; tick()")
+    mob_loot(lua, qty=2, coins=300)
+    lua.execute("""
+      fire("CHAT_MSG_COMBAT_XP_GAIN", "Mob dies, you gain 4500 experience.")
+      playerXP = 54500; fire("PLAYER_XP_UPDATE", "player")
+      currencies[1792] = 500; fire("CURRENCY_DISPLAY_UPDATE", 1792, 500, 500)
+      factions[1].currentStanding = 4550; fire("UPDATE_FACTION")
+      SlashCmdList.GOLDPERHOUR("reset")
+    """)
+    d = db(lua)
+    hist = values(d["history"])
+    assert len(hist) == 1
+    s1 = hist[0]
+    assert s1["id"] == 1 and s1.get("name") is None and s1.get("category") is None
+    assert len(values(s1["samples"])) >= 2, s1["samples"]
+
+    # 2. Retroactively name & categorize via /gph name & /gph cat while idle (targets latest archived session)
+    lua.execute('SlashCmdList.GOLDPERHOUR("name Felwood Evening Farm")')
+    lua.execute('SlashCmdList.GOLDPERHOUR("cat farming")')
+    s1 = values(db(lua)["history"])[0]
+    assert s1["name"] == "Felwood Evening Farm" and s1["category"] == "farming", s1
+
+    # 3. Inspect in Dashboard History -> select row -> cycle category -> open View Graphs!
+    lua.execute('SlashCmdList.GOLDPERHOUR("history")')
+    assert ns.Stats.ActiveTab() == "loot"
+    lua.execute("NS.statsUi.rows[1].scripts.OnClick(NS.statsUi.rows[1])")
+    assert ns.statsUi.sessionBar.shown is True
+    lua.execute("NS.statsUi.sessionBtns.cat.scripts.OnClick(NS.statsUi.sessionBtns.cat)")
+    assert values(db(lua)["history"])[0]["category"] == "gathering"
+    lua.execute("NS.statsUi.sessionBtns.graphs.scripts.OnClick(NS.statsUi.sessionBtns.graphs)")
+    assert ns.Stats.ActiveTab() == "rates" and ns.statsUi.chart.shown is True
+    for metric in ("gold", "xp", "honor", "rep"):
+        ns.Stats.Show("rates", metric)
+        assert ns.statsUi.chart.shown is True
+
+    # 4. Retroactive edit & delete via AppRequest.lua (from Desktop App)
+    lua.execute('fire("PLAYER_LOGOUT")')
+    load_addon(lua, request='{ id = 10, action = "editsession", sessionId = 1, name = "Herb Route #1", category = "reputation" }')
+    lua.execute('fire("PLAYER_ENTERING_WORLD", false, true)')
+    s1 = values(db(lua)["history"])[0]
+    assert s1["name"] == "Herb Route #1" and s1["category"] == "reputation", s1
+
+    lua.execute('fire("PLAYER_LOGOUT")')
+    load_addon(lua, request='{ id = 11, action = "deletesession", sessionId = 1 }')
+    lua.execute('fire("PLAYER_ENTERING_WORLD", false, true)')
+    assert len(values(db(lua)["history"])) == 0
+    print("ok test_session_history_naming_and_categories")
+
+
 def test_toc():
     fields, files = toc()
     assert fields["Interface"] == "16001" and re.fullmatch(r"\d+\.\d+\.\d+", fields["Version"]), fields
@@ -1166,6 +1426,12 @@ def test_toc():
     for name in os.listdir(ROOT):
         if name.endswith((".lua", ".xml")):
             assert name in files, f"{name} is not listed in the .toc"
+    # Verify every Lua file compiles cleanly under WoW's Lua 5.1 VM (catches >60 upvalues & >200 locals!).
+    from lupa.lua51 import LuaRuntime as Lua51Runtime
+    lua51 = Lua51Runtime()
+    for name in files:
+        if name.endswith(".lua"):
+            lua51.eval("function(...) " + read(name) + " end")
     print("ok test_toc")
 
 
@@ -1181,6 +1447,8 @@ if __name__ == "__main__":
     test_login_does_not_resume()
     test_locales()
     test_window_and_stats_frame()
+    test_global_and_session_per_hour_metrics()
+    test_session_history_naming_and_categories()
     test_edge_cases_and_fixes()
     test_capture()
     test_toc()

@@ -1,0 +1,1127 @@
+-- Always-on Global & Session tracking for Gold, XP, Honor, and Reputation per hour,
+-- including time-series samples for per-metric graphs and daily historical buckets.
+local _, ns = ...
+
+local Metrics = {}
+ns.Metrics = Metrics
+
+local SAMPLE_EVERY = 300        -- periodic sample interval (seconds of active time)
+local MIN_EVENT_SAMPLE_GAP = 60 -- minimum seconds between event-triggered global samples
+local MAX_SAMPLES = 288         -- cap per curve (thinned cleanly by dropping every second point)
+local CLAIM_WINDOW = 1.5        -- deduplication window between currency/API and chat events
+local QUEST_XP_WINDOW = 2.0
+local CHAT_XP_WINDOW = 1.5
+local PVP_RANK_FACTION_ID = (Constants and Constants.MajorFactionsConsts and Constants.MajorFactionsConsts.PVP_RANK_POINTS_FACTION_ID)
+    or 2800
+
+local HONOR_CURRENCIES = {
+    [1792] = true, -- Honor Points (Forever / Mainline)
+    [1901] = true, -- Classic Honor Points (fallback)
+}
+if Constants and Constants.CurrencyConsts then
+    if Constants.CurrencyConsts.HONOR_CURRENCY_ID then
+        HONOR_CURRENCIES[Constants.CurrencyConsts.HONOR_CURRENCY_ID] = true
+    end
+    if Constants.CurrencyConsts.CLASSIC_HONOR_CURRENCY_ID then
+        HONOR_CURRENCIES[Constants.CurrencyConsts.CLASSIC_HONOR_CURRENCY_ID] = true
+    end
+end
+
+local db
+local globalRunning = false
+local globalStartedAt = 0
+local nextGlobalSample = SAMPLE_EVERY
+local lastGlobalSampleAt = -999
+local lastDailyTickAt = 0
+local dailyActiveAccum = 0
+local initialized = false
+
+-- Baseline snapshots for delta detection
+local xpSnap = { level = nil, cur = nil, max = nil, rested = 0, maxLevel = 60 }
+local honorCurrencySnap = {}
+local unitHonorSnap = { cur = nil, max = nil, level = nil }
+local lastHK = nil
+local repSnap = {} -- [factionID] = currentStanding
+local pvpRankSnap = { rank = 0, points = 0, threshold = 0 }
+
+-- Transient classification & dedup windows
+local pendingQuestXP = nil    -- { amount, until }
+local recentChatXP = nil      -- { kind, until }
+local recentHonorClaims = {}  -- { source = "currency"|"chat"|"unit", amount = n, until = t }
+local recentRepClaims = {}    -- { name = s, amount = n, until = t }
+
+local function IsSecret(v)
+    return ns.IsSecret and ns.IsSecret(v) or false
+end
+
+local function SafeNum(v)
+    if type(v) == "number" and not IsSecret(v) then return v end
+    return nil
+end
+
+local function SafeStr(v)
+    if type(v) == "string" and not IsSecret(v) and v ~= "" then return v end
+    return nil
+end
+
+local function Now()
+    return (GetTime and GetTime()) or 0
+end
+
+local function Epoch()
+    return (time and time()) or 0
+end
+
+local function StandingLabel(reaction)
+    if type(reaction) ~= "number" then return "" end
+    local label = _G["FACTION_STANDING_LABEL" .. tostring(reaction)]
+    if type(label) == "string" and label ~= "" then return label end
+    return tostring(reaction)
+end
+
+local function FormatToPattern(fmt)
+    if type(fmt) ~= "string" or fmt == "" then return nil end
+    local esc = fmt:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
+    esc = esc:gsub("%%%%%d+%$s", "(.+)")
+    esc = esc:gsub("%%%%%d+%$d", "(%%d+)")
+    esc = esc:gsub("%%%%s", "(.+)")
+    esc = esc:gsub("%%%%d", "(%%d+)")
+    return "^" .. esc .. "$"
+end
+
+local function StripNumberFormatting(text)
+    if type(text) ~= "string" then return "" end
+    local clean = text:gsub("|T.-|t", ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+    local changed = 1
+    while changed > 0 do
+        clean, changed = clean:gsub("(%d)[,%.](%d%d%d)", "%1%2")
+    end
+    return clean
+end
+
+local function PruneClaims(list, now)
+    for i = #list, 1, -1 do
+        if list[i].untilT < now then
+            table.remove(list, i)
+        end
+    end
+end
+
+local function HasClaim(list, otherSource, amount, now)
+    PruneClaims(list, now)
+    for i = #list, 1, -1 do
+        local c = list[i]
+        if c.source ~= otherSource and (amount == nil or c.amount == amount) then
+            table.remove(list, i)
+            return true
+        end
+    end
+    return false
+end
+
+local function PushClaim(list, source, amount, now)
+    PruneClaims(list, now)
+    list[#list + 1] = { source = source, amount = amount, untilT = now + CLAIM_WINDOW }
+end
+
+---------------------------------------------------------------------------
+-- Formatting Helpers
+---------------------------------------------------------------------------
+function Metrics.FormatCompact(n)
+    n = tonumber(n) or 0
+    local sign = n < 0 and "-" or ""
+    local a = math.abs(n)
+    if a >= 1000000 then
+        return ("%s%.2fM"):format(sign, a / 1000000)
+    elseif a >= 100000 then
+        return ("%s%.0fk"):format(sign, a / 1000)
+    elseif a >= 1000 then
+        return ("%s%.1fk"):format(sign, a / 1000)
+    end
+    return ("%s%d"):format(sign, math.floor(a + 0.5))
+end
+
+function Metrics.FormatETA(seconds)
+    if type(seconds) ~= "number" or seconds <= 0 or seconds ~= seconds or seconds == math.huge then
+        return "--"
+    end
+    if seconds < 60 then return "<1m" end
+    local mins = math.floor(seconds / 60 + 0.5)
+    local h = math.floor(mins / 60)
+    local m = mins % 60
+    if h >= 100 then return ("%dh"):format(h) end
+    if h > 0 then return ("%dh %02dm"):format(h, m) end
+    return ("%dm"):format(m)
+end
+
+---------------------------------------------------------------------------
+-- Global Tracker Storage (per character, always-on)
+---------------------------------------------------------------------------
+local function EnsureGlobalTable(g)
+    g.started = g.started or Epoch()
+    g.lastActive = g.lastActive or Epoch()
+    g.elapsed = g.elapsed or 0
+    g.gold = g.gold or {}
+    g.coin = g.coin or {}
+    g.items = g.items or {}
+    g.zones = g.zones or {}
+    g.xp = g.xp or 0
+    g.xpSources = g.xpSources or {}
+    g.levels = g.levels or 0
+    g.level = g.level or 0
+    g.xpCurrent = g.xpCurrent or 0
+    g.xpMax = g.xpMax or 0
+    g.xpRested = g.xpRested or 0
+    g.maxLevel = g.maxLevel or 60
+    g.honor = g.honor or 0
+    g.honorSources = g.honorSources or {}
+    g.hk = g.hk or 0
+    g.pvpRank = g.pvpRank or 0
+    g.pvpRankPoints = g.pvpRankPoints or 0
+    g.pvpRankThreshold = g.pvpRankThreshold or 0
+    g.rep = g.rep or 0
+    g.repFactions = g.repFactions or {}
+    g.samples = g.samples or {}
+    return g
+end
+
+function Metrics.GetGlobal(charKey)
+    if not db then return nil end
+    db.global = db.global or {}
+    db.global.chars = db.global.chars or {}
+    local key = charKey or (ns.CharKey and ns.CharKey()) or "Unknown"
+    local g = db.global.chars[key]
+    if not g then
+        g = {}
+        db.global.chars[key] = g
+    end
+    return EnsureGlobalTable(g), key
+end
+
+function Metrics.GlobalGoldTotal(g)
+    if not g or type(g.gold) ~= "table" then return 0 end
+    local sum = 0
+    for _, v in pairs(g.gold) do
+        if type(v) == "number" then sum = sum + v end
+    end
+    return sum
+end
+
+function Metrics.GlobalElapsed(charKey)
+    if not db then return 0 end
+    local g, key = Metrics.GetGlobal(charKey)
+    local activeKey = ns.CharKey and ns.CharKey()
+    if globalRunning and key == activeKey then
+        return (g.elapsed or 0) + math.max(0, Now() - globalStartedAt)
+    end
+    return g.elapsed or 0
+end
+
+local function ThinSamples(s)
+    if #s > MAX_SAMPLES then
+        local thinned = {}
+        for i = 1, #s, 2 do
+            thinned[#thinned + 1] = s[i]
+        end
+        if thinned[#thinned] ~= s[#s] then
+            thinned[#thinned + 1] = s[#s]
+        end
+        return thinned
+    end
+    return s
+end
+
+function Metrics.SampleGlobal(force)
+    if not db then return end
+    local g = Metrics.GetGlobal()
+    local t = math.floor(Metrics.GlobalElapsed())
+    if not force and #g.samples > 0 and (t - lastGlobalSampleAt) < MIN_EVENT_SAMPLE_GAP then
+        return
+    end
+    local totalGold = math.floor(Metrics.GlobalGoldTotal(g) + 0.5)
+    local cats = {}
+    for cat, v in pairs(g.gold or {}) do
+        local rv = math.floor((v or 0) + 0.5)
+        if rv > 0 then cats[cat] = rv end
+    end
+    local point = {
+        t = t,
+        ts = Epoch(),
+        g = totalGold,
+        c = cats,
+        xp = (g.xp or 0) > 0 and math.floor(g.xp + 0.5) or nil,
+        h = (g.honor or 0) > 0 and math.floor(g.honor + 0.5) or nil,
+        r = (g.rep or 0) > 0 and math.floor(g.rep + 0.5) or nil,
+    }
+    local s = g.samples
+    local last = s[#s]
+    if last and last.t == t then
+        s[#s] = point
+    else
+        s[#s + 1] = point
+    end
+    g.samples = ThinSamples(s)
+    lastGlobalSampleAt = t
+end
+
+local function FlushDailyActive()
+    if not db or dailyActiveAccum < 1 then return end
+    if ns.Setting and not ns.Setting("trackAlways") then
+        dailyActiveAccum = 0
+        return
+    end
+    if ns.Ledger and ns.Ledger.EnsureDay then
+        local d = ns.Ledger.EnsureDay()
+        d.activeTime = (d.activeTime or 0) + math.floor(dailyActiveAccum)
+    end
+    dailyActiveAccum = dailyActiveAccum - math.floor(dailyActiveAccum)
+end
+
+function Metrics.StartGlobal()
+    if not db then return end
+    if ns.Setting and not ns.Setting("trackAlways") then return end
+    local g, key = Metrics.GetGlobal()
+    db.global.activeChar = key
+    if globalRunning then return end
+    globalRunning = true
+    globalStartedAt = Now()
+    lastDailyTickAt = globalStartedAt
+    g.started = g.started or Epoch()
+    g.lastActive = Epoch()
+    local curElapsed = Metrics.GlobalElapsed()
+    nextGlobalSample = (math.floor(curElapsed / SAMPLE_EVERY) + 1) * SAMPLE_EVERY
+    if #g.samples == 0 then
+        Metrics.SampleGlobal(true)
+    end
+end
+
+function Metrics.StopGlobal()
+    if not db then return end
+    if globalRunning then
+        local now = Now()
+        if lastDailyTickAt > 0 and now > lastDailyTickAt then
+            dailyActiveAccum = dailyActiveAccum + (now - lastDailyTickAt)
+            lastDailyTickAt = now
+        end
+    end
+    FlushDailyActive()
+    if not globalRunning then return end
+    local g = Metrics.GetGlobal()
+    g.elapsed = Metrics.GlobalElapsed()
+    g.lastActive = Epoch()
+    globalRunning = false
+    Metrics.SampleGlobal(true)
+end
+
+function Metrics.SyncGlobalTracking()
+    if not db then return end
+    if ns.Setting and ns.Setting("trackAlways") then
+        Metrics.StartGlobal()
+    else
+        Metrics.StopGlobal()
+    end
+end
+
+function Metrics.ResetGlobal(charKey)
+    if not db then return end
+    local _, key = Metrics.GetGlobal(charKey)
+    local isCurrent = (key == (ns.CharKey and ns.CharKey()))
+    db.global.chars[key] = EnsureGlobalTable({})
+    local g = db.global.chars[key]
+    if isCurrent then
+        g.level = xpSnap.level or 0
+        g.xpCurrent = xpSnap.cur or 0
+        g.xpMax = xpSnap.max or 0
+        g.xpRested = xpSnap.rested or 0
+        g.maxLevel = xpSnap.maxLevel or 60
+        g.pvpRank = pvpRankSnap.rank or 0
+        g.pvpRankPoints = pvpRankSnap.points or 0
+        g.pvpRankThreshold = pvpRankSnap.threshold or 0
+        lastGlobalSampleAt = -999
+        if globalRunning then
+            globalStartedAt = Now()
+            nextGlobalSample = SAMPLE_EVERY
+            Metrics.SampleGlobal(true)
+        elseif ns.Setting and ns.Setting("trackAlways") then
+            Metrics.StartGlobal()
+        end
+    end
+    if ns.RefreshHUD then ns.RefreshHUD() end
+    if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown() end
+end
+
+function Metrics.IsGlobalRunning()
+    return globalRunning
+end
+
+function Metrics.OnTicker(dt)
+    if not db or not globalRunning then return end
+    local g = Metrics.GetGlobal()
+    g.lastActive = Epoch()
+    local now = Now()
+    local delta = (lastDailyTickAt > 0 and now > lastDailyTickAt) and (now - lastDailyTickAt) or (dt or 5)
+    lastDailyTickAt = now
+    dailyActiveAccum = dailyActiveAccum + delta
+    if dailyActiveAccum >= 30 then
+        FlushDailyActive()
+    end
+    local elapsed = Metrics.GlobalElapsed()
+    if elapsed >= nextGlobalSample then
+        Metrics.SampleGlobal(true)
+        nextGlobalSample = (math.floor(elapsed / SAMPLE_EVERY) + 1) * SAMPLE_EVERY
+    end
+end
+
+---------------------------------------------------------------------------
+-- Global Gold Attribution (runs in parallel with sessions)
+---------------------------------------------------------------------------
+function Metrics.RecordGlobalMoney(category, copper, zone)
+    if not db or not copper or copper <= 0 then return end
+    if ns.Setting and not ns.Setting("trackAlways") then return end
+    local g = Metrics.GetGlobal()
+    g.coin[category] = (g.coin[category] or 0) + copper
+    g.gold[category] = (g.gold[category] or 0) + copper
+    if zone and zone ~= "" then
+        g.zones[zone] = (g.zones[zone] or 0) + copper
+    end
+    g.lastActive = Epoch()
+    Metrics.SampleGlobal(false)
+end
+
+function Metrics.RecordGlobalItem(category, id, link, name, quality, qty, value, vendorValue, source, zone)
+    if not db then return end
+    if ns.Setting and not ns.Setting("trackAlways") then return end
+    local g = Metrics.GetGlobal()
+    g.items[category] = g.items[category] or {}
+    local itemKey = id or name or "?"
+    local entry = g.items[category][itemKey]
+    if not entry then
+        entry = {
+            id = id,
+            link = link,
+            name = name or (type(link) == "string" and link:match("%[(.-)%]")) or "?",
+            quality = quality,
+            count = 0,
+            value = 0,
+            vendorValue = 0,
+            source = source,
+        }
+        g.items[category][itemKey] = entry
+    end
+    entry.quality = quality or entry.quality
+    entry.count = (entry.count or 0) + (qty or 1)
+    entry.value = (entry.value or 0) + (value or 0)
+    entry.vendorValue = (entry.vendorValue or 0) + (vendorValue or 0)
+    entry.source = source or entry.source
+    g.gold[category] = (g.gold[category] or 0) + (value or 0)
+    if zone and zone ~= "" then
+        g.zones[zone] = (g.zones[zone] or 0) + (value or 0)
+    end
+    g.lastActive = Epoch()
+    Metrics.SampleGlobal(false)
+end
+
+---------------------------------------------------------------------------
+-- Live Character Snapshots (XP, Honor, PvP Rank, Reputation)
+---------------------------------------------------------------------------
+local function RefreshXpSnapshot()
+    local lvl = SafeNum(UnitLevel and UnitLevel("player"))
+    local cur = SafeNum(UnitXP and UnitXP("player"))
+    local mx = SafeNum(UnitXPMax and UnitXPMax("player"))
+    local rested = SafeNum(GetXPExhaustion and GetXPExhaustion()) or 0
+    local maxLvl = SafeNum(GetMaxPlayerLevel and GetMaxPlayerLevel()) or xpSnap.maxLevel or 60
+    if lvl then xpSnap.level = lvl end
+    if cur then xpSnap.cur = cur end
+    if mx then xpSnap.max = mx end
+    xpSnap.rested = rested
+    xpSnap.maxLevel = maxLvl
+    if db then
+        local g = Metrics.GetGlobal()
+        g.level = xpSnap.level or g.level
+        g.xpCurrent = xpSnap.cur or g.xpCurrent
+        g.xpMax = xpSnap.max or g.xpMax
+        g.xpRested = xpSnap.rested or 0
+        g.maxLevel = xpSnap.maxLevel or 60
+    end
+end
+
+local function RefreshPvpRankSnapshot()
+    if not (C_MajorFactions and C_MajorFactions.GetMajorFactionProgressionInfo) then return end
+    local ok, info = pcall(C_MajorFactions.GetMajorFactionProgressionInfo, PVP_RANK_FACTION_ID)
+    if not ok or type(info) ~= "table" then return end
+    pvpRankSnap.rank = SafeNum(info.renownLevel) or 0
+    pvpRankSnap.points = SafeNum(info.renownReputationEarned) or 0
+    pvpRankSnap.threshold = SafeNum(info.renownLevelThreshold) or 0
+    if db then
+        local g = Metrics.GetGlobal()
+        g.pvpRank = pvpRankSnap.rank
+        g.pvpRankPoints = pvpRankSnap.points
+        g.pvpRankThreshold = pvpRankSnap.threshold
+    end
+end
+
+local function SnapshotHonor()
+    if C_CurrencyInfo and C_CurrencyInfo.GetCurrencyInfo then
+        for cid in pairs(HONOR_CURRENCIES) do
+            local ok, info = pcall(C_CurrencyInfo.GetCurrencyInfo, cid)
+            if ok and type(info) == "table" then
+                local qty = SafeNum(info.quantity)
+                if qty ~= nil then honorCurrencySnap[cid] = qty end
+            end
+        end
+    end
+    if UnitHonor and UnitHonorMax then
+        unitHonorSnap.cur = SafeNum(UnitHonor("player"))
+        unitHonorSnap.max = SafeNum(UnitHonorMax("player"))
+        unitHonorSnap.level = SafeNum(UnitHonorLevel and UnitHonorLevel("player"))
+    end
+    if GetPVPSessionStats then
+        local ok, hk = pcall(GetPVPSessionStats)
+        if ok then lastHK = SafeNum(hk) or 0 end
+    end
+    RefreshPvpRankSnapshot()
+end
+
+local function SnapshotReputation()
+    if not (C_Reputation and C_Reputation.GetNumFactions and C_Reputation.GetFactionDataByIndex) then return end
+    local okN, n = pcall(C_Reputation.GetNumFactions)
+    if not okN or type(n) ~= "number" then return end
+    for i = 1, n do
+        local ok, data = pcall(C_Reputation.GetFactionDataByIndex, i)
+        if ok and type(data) == "table" and data.factionID and data.factionID ~= PVP_RANK_FACTION_ID then
+            if not data.isHeader or data.isHeaderWithRep then
+                local standing = SafeNum(data.currentStanding)
+                if standing ~= nil then
+                    repSnap[data.factionID] = standing
+                end
+            end
+        end
+    end
+end
+
+function Metrics.OnEnteringWorld()
+    if not db then return end
+    if not initialized then
+        initialized = true
+        RefreshXpSnapshot()
+        SnapshotHonor()
+        SnapshotReputation()
+    else
+        RefreshXpSnapshot()
+        RefreshPvpRankSnapshot()
+    end
+    Metrics.SyncGlobalTracking()
+end
+
+---------------------------------------------------------------------------
+-- Recording XP, Honor, and Reputation into Global, Daily, and Session
+---------------------------------------------------------------------------
+local function EnsureSessionMetrics()
+    if not db or not db.session then return nil end
+    local s = db.session
+    s.xp = s.xp or 0
+    s.xpSources = s.xpSources or {}
+    s.levels = s.levels or 0
+    s.honor = s.honor or 0
+    s.honorSources = s.honorSources or {}
+    s.hk = s.hk or 0
+    s.rep = s.rep or 0
+    s.repFactions = s.repFactions or {}
+    return s
+end
+
+local function NotifyChange()
+    if ns.RefreshHUD then ns.RefreshHUD() end
+    if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown() end
+end
+
+local function CreditXP(delta, source, levelsGained)
+    if not db or not delta or delta <= 0 then return end
+    delta = math.floor(delta + 0.5)
+    source = source or "other"
+    levelsGained = levelsGained or 0
+    local trackAlways = not ns.Setting or ns.Setting("trackAlways")
+
+    if trackAlways then
+        local g = Metrics.GetGlobal()
+        g.xp = (g.xp or 0) + delta
+        g.xpSources[source] = (g.xpSources[source] or 0) + delta
+        g.levels = (g.levels or 0) + levelsGained
+        g.lastActive = Epoch()
+        Metrics.SampleGlobal(false)
+
+        if ns.Ledger and ns.Ledger.EnsureDay then
+            local d = ns.Ledger.EnsureDay()
+            d.xp = (d.xp or 0) + delta
+            d.xpSources = d.xpSources or {}
+            d.xpSources[source] = (d.xpSources[source] or 0) + delta
+        end
+    end
+
+    if ns.IsSessionRunning and ns.IsSessionRunning() then
+        local s = EnsureSessionMetrics()
+        s.xp = s.xp + delta
+        s.xpSources[source] = (s.xpSources[source] or 0) + delta
+        s.levels = s.levels + levelsGained
+        s.lastActive = Epoch()
+        local _, char = ns.Where and ns.Where()
+        if char then
+            s.chars = s.chars or {}
+            s.chars[char] = true
+        end
+    end
+
+    NotifyChange()
+end
+
+local function CreditHonor(delta, source, hkDelta)
+    if not db then return end
+    delta = math.floor((delta or 0) + 0.5)
+    hkDelta = math.floor((hkDelta or 0) + 0.5)
+    if delta <= 0 and hkDelta <= 0 then return end
+    source = source or "other"
+    local trackAlways = not ns.Setting or ns.Setting("trackAlways")
+
+    if trackAlways then
+        local g = Metrics.GetGlobal()
+        if delta > 0 then
+            g.honor = (g.honor or 0) + delta
+            g.honorSources[source] = (g.honorSources[source] or 0) + delta
+        end
+        if hkDelta > 0 then
+            g.hk = (g.hk or 0) + hkDelta
+        end
+        g.lastActive = Epoch()
+        Metrics.SampleGlobal(false)
+
+        if ns.Ledger and ns.Ledger.EnsureDay then
+            local d = ns.Ledger.EnsureDay()
+            if delta > 0 then
+                d.honor = (d.honor or 0) + delta
+                d.honorSources = d.honorSources or {}
+                d.honorSources[source] = (d.honorSources[source] or 0) + delta
+            end
+            if hkDelta > 0 then
+                d.hk = (d.hk or 0) + hkDelta
+            end
+        end
+    end
+
+    if ns.IsSessionRunning and ns.IsSessionRunning() then
+        local s = EnsureSessionMetrics()
+        if delta > 0 then
+            s.honor = s.honor + delta
+            s.honorSources[source] = (s.honorSources[source] or 0) + delta
+        end
+        if hkDelta > 0 then
+            s.hk = s.hk + hkDelta
+        end
+        s.lastActive = Epoch()
+        local _, char = ns.Where and ns.Where()
+        if char then
+            s.chars = s.chars or {}
+            s.chars[char] = true
+        end
+    end
+
+    NotifyChange()
+end
+
+local function MergeFactionBucket(tbl, key, info, delta)
+    local f = tbl[key]
+    if not f then
+        f = {
+            id = info.id,
+            name = info.name or tostring(key),
+            gained = 0,
+            net = 0,
+            reaction = info.reaction,
+            standing = info.standing,
+            current = info.current,
+            threshold = info.threshold,
+            nextThreshold = info.nextThreshold,
+        }
+        tbl[key] = f
+    end
+    if info.name and info.name ~= "" then f.name = info.name end
+    if info.id then f.id = info.id end
+    if delta > 0 then f.gained = (f.gained or 0) + delta end
+    f.net = (f.net or 0) + delta
+    if info.reaction ~= nil then f.reaction = info.reaction end
+    if info.standing and info.standing ~= "" then f.standing = info.standing end
+    if info.current ~= nil then f.current = info.current end
+    if info.threshold ~= nil then f.threshold = info.threshold end
+    if info.nextThreshold ~= nil then f.nextThreshold = info.nextThreshold end
+end
+
+local function CreditRep(factionID, name, delta, reaction, standing, current, threshold, nextThreshold)
+    if not db or not delta or delta == 0 then return end
+    delta = math.floor(delta + 0.5)
+    local key = factionID or name or "?"
+    local info = {
+        id = factionID,
+        name = name or tostring(key),
+        reaction = reaction,
+        standing = standing or StandingLabel(reaction),
+        current = current,
+        threshold = threshold,
+        nextThreshold = nextThreshold,
+    }
+    local gain = delta > 0 and delta or 0
+    local trackAlways = not ns.Setting or ns.Setting("trackAlways")
+
+    if trackAlways then
+        local g = Metrics.GetGlobal()
+        if gain > 0 then g.rep = (g.rep or 0) + gain end
+        MergeFactionBucket(g.repFactions, key, info, delta)
+        g.lastActive = Epoch()
+        Metrics.SampleGlobal(false)
+
+        if ns.Ledger and ns.Ledger.EnsureDay then
+            local d = ns.Ledger.EnsureDay()
+            if gain > 0 then d.rep = (d.rep or 0) + gain end
+            d.repFactions = d.repFactions or {}
+            MergeFactionBucket(d.repFactions, key, info, delta)
+        end
+    end
+
+    if ns.IsSessionRunning and ns.IsSessionRunning() then
+        local s = EnsureSessionMetrics()
+        if gain > 0 then s.rep = s.rep + gain end
+        MergeFactionBucket(s.repFactions, key, info, delta)
+        s.lastActive = Epoch()
+        local _, char = ns.Where and ns.Where()
+        if char then
+            s.chars = s.chars or {}
+            s.chars[char] = true
+        end
+    end
+
+    NotifyChange()
+end
+
+---------------------------------------------------------------------------
+-- Event Handlers
+---------------------------------------------------------------------------
+function Metrics.OnQuestTurnedIn(_, xpReward)
+    local amt = SafeNum(xpReward)
+    if amt and amt > 0 then
+        pendingQuestXP = { amount = amt, untilT = Now() + QUEST_XP_WINDOW }
+    end
+end
+
+function Metrics.OnChatMsgXP(text)
+    if not SafeStr(text) then return end
+    recentChatXP = { kind = "mob", untilT = Now() + CHAT_XP_WINDOW }
+end
+
+function Metrics.OnXPUpdate()
+    if not db then return end
+    local lvl = SafeNum(UnitLevel and UnitLevel("player"))
+    local cur = SafeNum(UnitXP and UnitXP("player"))
+    local mx = SafeNum(UnitXPMax and UnitXPMax("player"))
+    if not (lvl and cur and mx) then return end
+
+    local delta = 0
+    local levelsGained = 0
+    if xpSnap.level ~= nil and xpSnap.cur ~= nil and xpSnap.max ~= nil then
+        if lvl > xpSnap.level then
+            levelsGained = lvl - xpSnap.level
+            delta = math.max(0, xpSnap.max - xpSnap.cur) + cur
+        elseif lvl == xpSnap.level and cur > xpSnap.cur then
+            delta = cur - xpSnap.cur
+        end
+    end
+
+    xpSnap.level, xpSnap.cur, xpSnap.max = lvl, cur, mx
+    xpSnap.rested = SafeNum(GetXPExhaustion and GetXPExhaustion()) or 0
+    xpSnap.maxLevel = SafeNum(GetMaxPlayerLevel and GetMaxPlayerLevel()) or xpSnap.maxLevel or 60
+
+    local g = Metrics.GetGlobal()
+    g.level = xpSnap.level
+    g.xpCurrent = xpSnap.cur
+    g.xpMax = xpSnap.max
+    g.xpRested = xpSnap.rested
+    g.maxLevel = xpSnap.maxLevel
+
+    if delta > 0 then
+        local now = Now()
+        local source = "other"
+        if pendingQuestXP and now <= pendingQuestXP.untilT then
+            source = "quest"
+            pendingQuestXP = nil
+        elseif recentChatXP and now <= recentChatXP.untilT then
+            source = recentChatXP.kind
+            recentChatXP = nil
+        end
+        CreditXP(delta, source, levelsGained)
+    end
+end
+
+function Metrics.OnExhaustionUpdate()
+    if not db then return end
+    RefreshXpSnapshot()
+    if ns.RefreshHUD then ns.RefreshHUD() end
+end
+
+local function ConsumeHKDelta()
+    if not GetPVPSessionStats then return 0 end
+    local ok, hk = pcall(GetPVPSessionStats)
+    if not ok then return 0 end
+    hk = SafeNum(hk)
+    if hk == nil then return 0 end
+    local delta = 0
+    if lastHK ~= nil and hk > lastHK then
+        delta = hk - lastHK
+    end
+    lastHK = hk
+    return delta
+end
+
+function Metrics.ParseHonorText(text)
+    if not SafeStr(text) then return 0, false end
+    local clean = StripNumberFormatting(text)
+    local isHK = false
+    for _, key in ipairs({ "COMBATLOG_HONORGAIN", "COMBATLOG_HONORGAIN_NO_RANK" }) do
+        local pat = FormatToPattern(_G[key])
+        if pat then
+            local a, b, c = clean:match(pat)
+            local amt = tonumber(c) or tonumber(b) or tonumber(a)
+            if amt and amt > 0 then
+                return amt, true
+            end
+        end
+    end
+    local awardPat = FormatToPattern(_G.COMBATLOG_HONORAWARD)
+    if awardPat then
+        local amt = tonumber(clean:match(awardPat))
+        if amt and amt > 0 then return amt, false end
+    end
+    -- Generic fallback: look for last positive integer in the honor gain message.
+    local lower = clean:lower()
+    if lower:find("kill") or lower:find("siege") or lower:find("ehrenhaft") or lower:find("rank") or lower:find("rang") then
+        isHK = true
+    end
+    local lastNum = 0
+    for n in clean:gmatch("(%d+)") do
+        local v = tonumber(n)
+        if v and v > 0 then lastNum = v end
+    end
+    return lastNum, isHK
+end
+
+function Metrics.OnCurrencyUpdate(currencyType, quantity, quantityChange)
+    if not db then return end
+    local cid = SafeNum(currencyType)
+    if not cid or not HONOR_CURRENCIES[cid] then return end
+
+    local qty = SafeNum(quantity)
+    if qty == nil and C_CurrencyInfo and C_CurrencyInfo.GetCurrencyInfo then
+        local ok, info = pcall(C_CurrencyInfo.GetCurrencyInfo, cid)
+        if ok and type(info) == "table" then qty = SafeNum(info.quantity) end
+    end
+
+    local delta = SafeNum(quantityChange)
+    if delta == nil and qty ~= nil and honorCurrencySnap[cid] ~= nil then
+        delta = qty - honorCurrencySnap[cid]
+    end
+    if qty ~= nil then honorCurrencySnap[cid] = qty end
+    if not delta or delta <= 0 then return end
+
+    local now = Now()
+    local hkDelta = ConsumeHKDelta()
+    if HasClaim(recentHonorClaims, "currency", delta, now) then
+        if hkDelta > 0 then CreditHonor(0, "hk", hkDelta) end
+        return
+    end
+    PushClaim(recentHonorClaims, "currency", delta, now)
+    CreditHonor(delta, hkDelta > 0 and "hk" or "bonus", hkDelta)
+end
+
+function Metrics.OnChatMsgHonor(text)
+    if not db then return end
+    local amt, isHK = Metrics.ParseHonorText(text)
+    local hkDelta = ConsumeHKDelta()
+    local now = Now()
+    if amt > 0 and HasClaim(recentHonorClaims, "chat", amt, now) then
+        if hkDelta > 0 then CreditHonor(0, "hk", hkDelta) end
+        return
+    end
+    if hkDelta == 0 and isHK then hkDelta = 1 end
+    if amt <= 0 and hkDelta <= 0 then return end
+    if amt > 0 then
+        PushClaim(recentHonorClaims, "chat", amt, now)
+    end
+    CreditHonor(amt, (isHK or hkDelta > 0) and "hk" or "bonus", hkDelta)
+end
+
+function Metrics.OnHonorXPUpdate()
+    if not db then return end
+    RefreshPvpRankSnapshot()
+    if not (UnitHonor and UnitHonorMax) then return end
+    local cur = SafeNum(UnitHonor("player"))
+    local mx = SafeNum(UnitHonorMax("player"))
+    local lvl = SafeNum(UnitHonorLevel and UnitHonorLevel("player"))
+    if not (cur and mx) then return end
+
+    local delta = 0
+    if unitHonorSnap.cur ~= nil and unitHonorSnap.max ~= nil then
+        if lvl and unitHonorSnap.level and lvl > unitHonorSnap.level then
+            delta = math.max(0, unitHonorSnap.max - unitHonorSnap.cur) + cur
+        elseif cur > unitHonorSnap.cur then
+            delta = cur - unitHonorSnap.cur
+        end
+    end
+    unitHonorSnap.cur, unitHonorSnap.max, unitHonorSnap.level = cur, mx, lvl
+    if delta <= 0 then return end
+
+    local now = Now()
+    local hkDelta = ConsumeHKDelta()
+    if HasClaim(recentHonorClaims, "unit", delta, now) then
+        if hkDelta > 0 then CreditHonor(0, "hk", hkDelta) end
+        return
+    end
+    PushClaim(recentHonorClaims, "unit", delta, now)
+    CreditHonor(delta, hkDelta > 0 and "hk" or "bonus", hkDelta)
+end
+
+local function ProcessFactionData(data)
+    if type(data) ~= "table" then return end
+    local fid = SafeNum(data.factionID)
+    if not fid or fid == PVP_RANK_FACTION_ID then return end
+    if data.isHeader and not data.isHeaderWithRep then return end
+    local cur = SafeNum(data.currentStanding)
+    if cur == nil then return end
+
+    local prev = repSnap[fid]
+    repSnap[fid] = cur
+    if prev ~= nil and cur ~= prev then
+        local delta = cur - prev
+        local name = SafeStr(data.name) or tostring(fid)
+        local now = Now()
+        if HasClaim(recentRepClaims, "api", math.abs(delta), now) then
+            return
+        end
+        PushClaim(recentRepClaims, "api", math.abs(delta), now)
+        CreditRep(fid, name, delta, SafeNum(data.reaction), StandingLabel(data.reaction),
+            cur, SafeNum(data.currentReactionThreshold), SafeNum(data.nextReactionThreshold))
+    end
+end
+
+function Metrics.OnFactionUpdate(changedFactionID)
+    if not db then return end
+    RefreshPvpRankSnapshot()
+    if not C_Reputation then return end
+
+    local checked = {}
+    if C_Reputation.GetNumFactions and C_Reputation.GetFactionDataByIndex then
+        local okN, n = pcall(C_Reputation.GetNumFactions)
+        if okN and type(n) == "number" then
+            for i = 1, n do
+                local ok, data = pcall(C_Reputation.GetFactionDataByIndex, i)
+                if ok and type(data) == "table" and data.factionID then
+                    checked[data.factionID] = true
+                    ProcessFactionData(data)
+                end
+            end
+        end
+    end
+
+    local fid = SafeNum(changedFactionID)
+    if fid and not checked[fid] and C_Reputation.GetFactionDataByID then
+        local ok, data = pcall(C_Reputation.GetFactionDataByID, fid)
+        if ok and type(data) == "table" then
+            ProcessFactionData(data)
+        end
+    end
+end
+
+function Metrics.ParseRepText(text)
+    if not SafeStr(text) then return nil, 0 end
+    local clean = StripNumberFormatting(text)
+    for _, spec in ipairs({
+        { key = "FACTION_STANDING_INCREASED", sign = 1 },
+        { key = "FACTION_STANDING_INCREASED_ACCOUNT_WIDE", sign = 1 },
+        { key = "FACTION_STANDING_INCREASED_GENERIC", sign = 1 },
+        { key = "FACTION_STANDING_DECREASED", sign = -1 },
+        { key = "FACTION_STANDING_DECREASED_ACCOUNT_WIDE", sign = -1 },
+    }) do
+        local pat = FormatToPattern(_G[spec.key])
+        if pat then
+            local a, b = clean:match(pat)
+            if a and b then
+                local amt = tonumber(b)
+                if amt and amt > 0 then
+                    return a, amt * spec.sign
+                end
+                amt = tonumber(a)
+                if amt and amt > 0 then
+                    return b, amt * spec.sign
+                end
+            end
+        end
+    end
+    return nil, 0
+end
+
+function Metrics.OnChatMsgFaction(text)
+    if not db then return end
+    local factionName, delta = Metrics.ParseRepText(text)
+    if not factionName or delta == 0 then return end
+
+    local now = Now()
+    if HasClaim(recentRepClaims, "chat", math.abs(delta), now) then
+        return
+    end
+    PushClaim(recentRepClaims, "chat", math.abs(delta), now)
+    -- Only use chat fallback if the faction wasn't already credited by UPDATE_FACTION.
+    local fid, reaction, cur, thr, nextThr
+    if C_Reputation and C_Reputation.GetNumFactions and C_Reputation.GetFactionDataByIndex then
+        local okN, n = pcall(C_Reputation.GetNumFactions)
+        if okN and type(n) == "number" then
+            for i = 1, n do
+                local ok, data = pcall(C_Reputation.GetFactionDataByIndex, i)
+                if ok and type(data) == "table" and data.name == factionName then
+                    fid = SafeNum(data.factionID)
+                    reaction = SafeNum(data.reaction)
+                    cur = SafeNum(data.currentStanding)
+                    thr = SafeNum(data.currentReactionThreshold)
+                    nextThr = SafeNum(data.nextReactionThreshold)
+                    if fid and cur ~= nil then repSnap[fid] = cur end
+                    break
+                end
+            end
+        end
+    end
+    if fid == PVP_RANK_FACTION_ID then return end
+    CreditRep(fid, factionName, delta, reaction, StandingLabel(reaction), cur, thr, nextThr)
+end
+
+---------------------------------------------------------------------------
+-- Unified View Snapshots for HUD & Dashboard
+---------------------------------------------------------------------------
+function Metrics.TopFaction(repFactions)
+    if type(repFactions) ~= "table" then return nil end
+    local best = nil
+    for _, f in pairs(repFactions) do
+        if type(f) == "table" and (f.gained or 0) > 0 then
+            if not best or (f.gained or 0) > (best.gained or 0) then
+                best = f
+            end
+        end
+    end
+    return best
+end
+
+function Metrics.SortedFactions(repFactions)
+    local list = {}
+    for _, f in pairs(repFactions or {}) do
+        if type(f) == "table" and ((f.gained or 0) > 0 or (f.net or 0) ~= 0) then
+            list[#list + 1] = f
+        end
+    end
+    table.sort(list, function(a, b)
+        if (a.gained or 0) ~= (b.gained or 0) then return (a.gained or 0) > (b.gained or 0) end
+        return (a.name or "") < (b.name or "")
+    end)
+    return list
+end
+
+function Metrics.FactionProgress(f)
+    if type(f) ~= "table" then return 0, 0, 0 end
+    local cur = f.current or 0
+    local lo = f.threshold or 0
+    local hi = f.nextThreshold or 0
+    if hi <= lo then return 1, 0, 0 end
+    local earned = math.max(0, cur - lo)
+    local span = hi - lo
+    return math.min(1, earned / span), math.max(0, hi - cur), span
+end
+
+function Metrics.Snapshot(scope, charKey)
+    if not db then return nil end
+    local g = Metrics.GetGlobal(charKey)
+    if scope == "global" then
+        local elapsed = Metrics.GlobalElapsed(charKey)
+        return {
+            scope = "global",
+            elapsed = elapsed,
+            running = globalRunning,
+            goldTotal = Metrics.GlobalGoldTotal(g),
+            goldByCat = g.gold or {},
+            coinByCat = g.coin or {},
+            itemsByCat = g.items or {},
+            zones = g.zones or {},
+            xp = g.xp or 0,
+            xpSources = g.xpSources or {},
+            levels = g.levels or 0,
+            level = g.level or xpSnap.level or 0,
+            xpCurrent = g.xpCurrent or xpSnap.cur or 0,
+            xpMax = g.xpMax or xpSnap.max or 0,
+            xpRested = g.xpRested or xpSnap.rested or 0,
+            maxLevel = g.maxLevel or xpSnap.maxLevel or 60,
+            honor = g.honor or 0,
+            honorSources = g.honorSources or {},
+            hk = g.hk or 0,
+            pvpRank = g.pvpRank or pvpRankSnap.rank or 0,
+            pvpRankPoints = g.pvpRankPoints or pvpRankSnap.points or 0,
+            pvpRankThreshold = g.pvpRankThreshold or pvpRankSnap.threshold or 0,
+            rep = g.rep or 0,
+            repFactions = g.repFactions or {},
+            samples = g.samples or {},
+        }
+    end
+    local s = EnsureSessionMetrics()
+    local elapsed = ns.SessionElapsed and ns.SessionElapsed() or (db.elapsed or 0)
+    local goldTotal = ns.SessionGoldTotal and ns.SessionGoldTotal() or 0
+    return {
+        scope = "session",
+        elapsed = elapsed,
+        running = ns.IsSessionRunning and ns.IsSessionRunning() or false,
+        goldTotal = goldTotal,
+        goldByCat = db.gold or {},
+        coinByCat = db.coin or {},
+        itemsByCat = db.items or {},
+        zones = s.zones or {},
+        xp = s.xp or 0,
+        xpSources = s.xpSources or {},
+        levels = s.levels or 0,
+        level = xpSnap.level or g.level or 0,
+        xpCurrent = xpSnap.cur or g.xpCurrent or 0,
+        xpMax = xpSnap.max or g.xpMax or 0,
+        xpRested = xpSnap.rested or g.xpRested or 0,
+        maxLevel = xpSnap.maxLevel or g.maxLevel or 60,
+        honor = s.honor or 0,
+        honorSources = s.honorSources or {},
+        hk = s.hk or 0,
+        pvpRank = pvpRankSnap.rank or g.pvpRank or 0,
+        pvpRankPoints = pvpRankSnap.points or g.pvpRankPoints or 0,
+        pvpRankThreshold = pvpRankSnap.threshold or g.pvpRankThreshold or 0,
+        rep = s.rep or 0,
+        repFactions = s.repFactions or {},
+        samples = s.samples or {},
+    }
+end
+
+function Metrics.Init(database)
+    db = database
+    db.global = db.global or {}
+    db.global.chars = db.global.chars or {}
+    globalRunning = false
+    globalStartedAt = 0
+    nextGlobalSample = SAMPLE_EVERY
+    lastGlobalSampleAt = -999
+    lastDailyTickAt = 0
+    dailyActiveAccum = 0
+    initialized = false
+    xpSnap = { level = nil, cur = nil, max = nil, rested = 0, maxLevel = 60 }
+    honorCurrencySnap = {}
+    unitHonorSnap = { cur = nil, max = nil, level = nil }
+    lastHK = nil
+    repSnap = {}
+    pvpRankSnap = { rank = 0, points = 0, threshold = 0 }
+    pendingQuestXP = nil
+    recentChatXP = nil
+    recentHonorClaims = {}
+    recentRepClaims = {}
+end

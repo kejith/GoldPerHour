@@ -27,12 +27,12 @@ local colorTex, solid, frameBox, divider, flatButton = UI.colorTex, UI.solid, UI
 local ColorText, SignedMoney, ShortMoney, Duration, ItemText = UI.ColorText, UI.SignedMoney, UI.ShortMoney, UI.Duration, UI.ItemText
 local BuildChart = UI.BuildChart
 
-local TABS = { "overview", "wealth", "loot", "ah", "cashflow", "settings" }
+local TABS = { "overview", "rates", "wealth", "loot", "ah", "cashflow", "settings" }
 local TAB_LABEL_KEYS = {
-    overview = "tabOverview", wealth = "tabWealth", loot = "tabLoot",
+    overview = "tabOverview", rates = "tabRates", wealth = "tabWealth", loot = "tabLoot",
     ah = "tabAh", cashflow = "tabCashflow", settings = "tabSettings",
 }
-local TAB_ALIAS = { today = "overview", history = "loot" }
+local TAB_ALIAS = { today = "overview", history = "loot", perhour = "rates" }
 local PERIODS = {
     { key = "today", labelKey = "periodToday" },
     { key = "7d", labelKey = "period7d" },
@@ -45,6 +45,12 @@ local WEALTH_PERIODS = {
     { key = "30d", secs = 30 * 86400, labelKey = "period30d" },
     { key = "all", secs = 0, labelKey = "periodAll" },
 }
+local RATES_PERIODS = {
+    { key = "global", labelKey = "periodGlobal" },
+    { key = "session", labelKey = "periodSession" },
+    { key = "7d", labelKey = "period7d" },
+    { key = "30d", labelKey = "period30d" },
+}
 
 local db
 local frame
@@ -52,8 +58,11 @@ local curW, curH = DEFAULT_W, DEFAULT_H
 local activeTab = "overview"
 local activePeriod = "7d"
 local wealthPeriod = "30d"
+local ratesPeriod = "global"
 local wealthChar = nil
-local subView = { loot = "items", ah = "sales", cashflow = "cats" }
+local selectedHistoryId = nil
+local ratesHistoryId = nil
+local subView = { rates = "gold", loot = "items", ah = "sales", cashflow = "cats" }
 local scrollOffset = 0
 local currentRows = {}
 local currentTableTop = nil
@@ -63,9 +72,11 @@ local currentKpiCount = 4
 local currentSubCount = 0
 local currentPeriodMode = nil
 local lastChartData = nil
+local lastSeriesChart = nil
 
 local tabButtons, periodButtons, subButtons, kpiCards, tablePanel, headerBar, headerCols, rowFrames
 local scrollTrack, scrollThumb, footLeft, footRight, titleFS, titleSub, chartBox, settingsBox
+local sessionBar, sessionBarBtns
 
 
 local function ClampSize(w, h)
@@ -322,7 +333,7 @@ local function RenderTableView()
     end
 
     UpdateScrollbar(visibleCount, #currentRows)
-    if hasScroll then
+    if hasScroll and not (sessionBar and sessionBar:IsShown()) then
         footLeft:SetText(ns.L.scrollHint:format(scrollOffset + 1, math.min(#currentRows, scrollOffset + visibleCount), #currentRows))
     else
         footLeft:SetText("")
@@ -380,8 +391,13 @@ end
 
 local function SetPeriodBar(mode)
     currentPeriodMode = mode
-    local list = (mode == "wealth") and WEALTH_PERIODS or (mode == "daily" and PERIODS or nil)
-    local cur = (mode == "wealth") and wealthPeriod or activePeriod
+    local list = (mode == "wealth") and WEALTH_PERIODS
+        or (mode == "rates" and RATES_PERIODS)
+        or (mode == "daily" and PERIODS)
+        or nil
+    local cur = (mode == "wealth") and wealthPeriod
+        or (mode == "rates" and ratesPeriod)
+        or activePeriod
     for i = 1, 4 do
         local btn = periodButtons[i]
         local def = list and list[i]
@@ -427,22 +443,467 @@ local function WealthChartBoxHeight(chartTop)
 end
 
 local function LayoutWealthChart()
-    if not lastChartData or not chartBox:IsShown() then return end
+    if not chartBox:IsShown() then return end
     local chartTop = CONTENT_TOP - KPI_H - 10
     local boxH = WealthChartBoxHeight(chartTop)
     chartBox:ClearAllPoints()
     chartBox:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD, chartTop)
     chartBox:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -PAD, chartTop)
     chartBox:SetHeight(boxH)
-    UI.DrawWealthChart(chartBox, curW, wealthPeriod, WEALTH_PERIODS, lastChartData.hist, lastChartData.label, boxH)
+    if lastSeriesChart then
+        UI.DrawSeriesChart(chartBox, curW, lastSeriesChart.pts, lastSeriesChart.opts, boxH)
+    elseif lastChartData then
+        UI.DrawWealthChart(chartBox, curW, wealthPeriod, WEALTH_PERIODS, lastChartData.hist, lastChartData.label, boxH)
+    end
     currentTableTop = chartTop - boxH - 10
+end
+
+local METRIC_STYLE = {
+    gold = { color = { 1, 0.82, 0 }, hex = "ffd100", labelKey = "metricGold" },
+    xp = { color = { 0.70, 0.42, 0.98 }, hex = "b87aff", labelKey = "metricXp" },
+    honor = { color = { 0.90, 0.36, 0.36 }, hex = "f05454", labelKey = "metricHonor" },
+    rep = { color = { 0.24, 0.80, 0.70 }, hex = "42d4ba", labelKey = "metricRep" },
+}
+
+local function SampleGoldValue(s)
+    if type(s) ~= "table" then return 0 end
+    if type(s.g) == "number" then return s.g end
+    local sum = 0
+    if type(s.c) == "table" then
+        for _, v in pairs(s.c) do sum = sum + (tonumber(v) or 0) end
+        return sum
+    end
+    for i = 2, #s do sum = sum + (tonumber(s[i]) or 0) end
+    return sum
+end
+
+local function SessionCatLabel(cat)
+    local L = ns.L
+    if not cat or cat == "" then return L.scatNone end
+    return L["scat_" .. cat] or cat
+end
+
+local function NextSessionCategory(cur)
+    local list = ns.SESSION_CATEGORIES or {}
+    if not cur or cur == "" then return list[1] or "farming" end
+    for i, c in ipairs(list) do
+        if c == cur then
+            return list[i + 1] or ""
+        end
+    end
+    return ""
+end
+
+local function HistorySessionSnapshot(h)
+    local goldTotal = 0
+    for _, v in pairs(h.gold or {}) do goldTotal = goldTotal + (tonumber(v) or 0) end
+    return {
+        scope = "history",
+        id = h.id,
+        name = h.name,
+        category = h.category,
+        started = h.started or h.archived,
+        elapsed = h.elapsed or 0,
+        goldTotal = goldTotal,
+        goldByCat = h.gold or {},
+        xp = h.xp or 0,
+        xpSources = h.xpSources or {},
+        levels = h.levels or 0,
+        level = 0,
+        xpCurrent = 0,
+        xpMax = 0,
+        xpRested = 0,
+        maxLevel = 60,
+        honor = h.honor or 0,
+        honorSources = h.honorSources or {},
+        hk = h.hk or 0,
+        pvpRank = 0,
+        pvpRankPoints = 0,
+        pvpRankThreshold = 0,
+        rep = h.rep or 0,
+        repFactions = h.repFactions or {},
+        samples = h.samples or {},
+    }
+end
+
+local function UpdateSessionBar(target, showGraphsBtn, showDeleteBtn)
+    if not sessionBar then return end
+    if not target then
+        sessionBar:Hide()
+        return
+    end
+    local L = ns.L
+    local b = sessionBarBtns
+    sessionBar.target = target
+    b.graphs.label:SetText(L.viewSessionGraphs)
+    b.rename.label:SetText(L.renameSession)
+    b.cat.label:SetText(L.sessionCategoryBtn:format(SessionCatLabel(target.category)))
+    b.del.label:SetText(L.deleteSession)
+    b.graphs:SetShown(showGraphsBtn and true or false)
+    b.del:SetShown(showDeleteBtn and true or false)
+
+    local x = 0
+    for _, spec in ipairs({
+        { btn = b.graphs, w = 112, shown = showGraphsBtn },
+        { btn = b.rename, w = 88, shown = true },
+        { btn = b.cat, w = 152, shown = true },
+        { btn = b.del, w = 74, shown = showDeleteBtn },
+    }) do
+        if spec.shown then
+            spec.btn:ClearAllPoints()
+            spec.btn:SetSize(spec.w, 20)
+            spec.btn:SetPoint("LEFT", sessionBar, "LEFT", x, 0)
+            spec.btn:Show()
+            x = x + spec.w + 6
+        else
+            spec.btn:Hide()
+        end
+    end
+    sessionBar:Show()
+end
+
+local function RenderRates()
+    local L = ns.L
+    local M = ns.Metrics
+    local fmt = M and M.FormatCompact or function(v) return tostring(math.floor((v or 0) + 0.5)) end
+    local eta = M and M.FormatETA or function() return "--" end
+
+    settingsBox:Hide()
+    lastChartData = nil
+    SetPeriodBar("rates")
+
+    local histEntry = ratesHistoryId and ns.FindHistorySession and ns.FindHistorySession(ratesHistoryId) or nil
+    if ratesHistoryId and not histEntry then ratesHistoryId = nil end
+
+    local metric = subView.rates or "gold"
+    SetSubButtons({
+        { key = "gold", label = L.metricGold },
+        { key = "xp", label = L.metricXpShort },
+        { key = "honor", label = L.metricHonor },
+        { key = "rep", label = L.metricRep },
+    }, metric, function(k) subView.rates = k end)
+    LayoutKpis(4)
+
+    local style = METRIC_STYLE[metric] or METRIC_STYLE.gold
+    local isGold = (metric == "gold")
+    local fmtVal = isGold and ns.Money or fmt
+    local fmtAxis = isGold and ShortMoney or fmt
+    local fmtRate = function(r)
+        if not r then return ColorText("75695c", "--") end
+        return ColorText(style.hex, (isGold and ns.Money(r) or fmt(r)) .. "/h")
+    end
+
+    local chartPts = {}
+    local rows = {}
+    local cols
+    local scopeLabel
+    if histEntry then
+        local nm = (histEntry.name and histEntry.name ~= "") and histEntry.name
+            or date("%m-%d %H:%M", histEntry.started or histEntry.archived or 0)
+        scopeLabel = nm .. (histEntry.category and histEntry.category ~= "" and (" [" .. SessionCatLabel(histEntry.category) .. "]") or "")
+        UpdateSessionBar(histEntry, false, true)
+    else
+        scopeLabel = L["period" .. ratesPeriod:gsub("^%l", string.upper)] or ratesPeriod
+        if ratesPeriod == "7d" then scopeLabel = L.period7d
+        elseif ratesPeriod == "30d" then scopeLabel = L.period30d
+        elseif ratesPeriod == "global" then scopeLabel = L.periodGlobal
+        elseif ratesPeriod == "session" then scopeLabel = L.periodSession end
+        UpdateSessionBar(ratesPeriod == "session" and ns.HasActiveSession and ns.HasActiveSession() and db.session or nil, false, false)
+    end
+
+    if histEntry or ratesPeriod == "global" or ratesPeriod == "session" then
+        local snap = histEntry and HistorySessionSnapshot(histEntry)
+            or (M and M.Snapshot(ratesPeriod)) or {
+                scope = ratesPeriod, elapsed = 0, goldTotal = 0, goldByCat = {},
+                xp = 0, xpSources = {}, levels = 0, level = 0, xpCurrent = 0, xpMax = 0, xpRested = 0, maxLevel = 60,
+                honor = 0, honorSources = {}, hk = 0, pvpRank = 0, pvpRankPoints = 0, pvpRankThreshold = 0,
+                rep = 0, repFactions = {}, samples = {},
+            }
+        local elapsed = snap.elapsed or 0
+        local rateOf = function(val)
+            return elapsed >= 60 and ((val or 0) / elapsed * 3600) or nil
+        end
+
+        -- Build cumulative curve from samples + live endpoint
+        for _, s in ipairs(snap.samples or {}) do
+            local t = (type(s) == "table" and (s.t or s[1])) or 0
+            local v
+            if metric == "gold" then v = SampleGoldValue(s)
+            elseif metric == "xp" then v = s.xp or 0
+            elseif metric == "honor" then v = s.h or 0
+            else v = s.r or 0 end
+            chartPts[#chartPts + 1] = { x = t, v = v, rate = t >= 60 and (v / t * 3600) or nil }
+        end
+        local curTotal = metric == "gold" and (snap.goldTotal or 0)
+            or metric == "xp" and (snap.xp or 0)
+            or metric == "honor" and (snap.honor or 0)
+            or (snap.rep or 0)
+        local liveT = math.floor(elapsed)
+        if liveT > 0 then
+            local last = chartPts[#chartPts]
+            if not last or last.x < liveT then
+                chartPts[#chartPts + 1] = { x = liveT, v = curTotal, rate = rateOf(curTotal) }
+            elseif last.x == liveT then
+                last.v = curTotal
+                last.rate = rateOf(curTotal)
+            end
+        end
+
+        local curRate = rateOf(curTotal)
+        SetKpi(1, (L[style.labelKey] or metric) .. " / h", fmtRate(curRate), scopeLabel .. " · " .. Duration(elapsed))
+        SetKpi(2, L.statsTotal, fmtVal(curTotal), Duration(elapsed))
+
+        if metric == "gold" then
+            local catList = {}
+            for cat, v in pairs(snap.goldByCat or {}) do
+                if v > 0 then catList[#catList + 1] = { cat = cat, v = v } end
+            end
+            table.sort(catList, function(a, b) return a.v > b.v end)
+            local topCat = catList[1]
+            SetKpi(3, L.statsCategory, topCat and (L[topCat.cat] or topCat.cat) or "--",
+                topCat and ns.Money(topCat.v) or "")
+            local otherSnap = M and M.Snapshot(ratesPeriod == "global" and "session" or "global")
+            local otherLbl = ratesPeriod == "global" and L.periodSession or L.periodGlobal
+            SetKpi(4, otherLbl, otherSnap and ns.Money(otherSnap.goldTotal or 0) or ns.Money(0),
+                otherSnap and Duration(otherSnap.elapsed or 0) or "")
+
+            for _, entry in ipairs(catList) do
+                local share = curTotal > 0 and (entry.v / curTotal) or 0
+                local meta = ns.CategoryMeta and ns.CategoryMeta(entry.cat)
+                rows[#rows + 1] = {
+                    barShare = share,
+                    barColor = meta and meta.color or style.color,
+                    cells = {
+                        L[entry.cat] or entry.cat,
+                        ns.Money(entry.v),
+                        fmtRate(rateOf(entry.v)),
+                        ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))),
+                    },
+                }
+            end
+            cols = {
+                { label = L.statsCategory, w = 0.36, align = "LEFT" },
+                { label = L.statsTotal, w = 0.24, align = "RIGHT" },
+                { label = L.statsRate, w = 0.24, align = "RIGHT" },
+                { label = L.statsShare, w = 0.16, align = "RIGHT" },
+            }
+        elseif metric == "xp" then
+            local isMax = (snap.level or 0) >= (snap.maxLevel or 60) and (snap.xpMax or 0) <= 0
+            local ttlStr = isMax and L.maxLevelReached or "--"
+            if not isMax and curRate and curRate > 0 and (snap.xpMax or 0) > 0 then
+                ttlStr = eta(math.max(0, snap.xpMax - (snap.xpCurrent or 0)) / curRate * 3600)
+            end
+            local pct = (snap.xpMax and snap.xpMax > 0) and math.floor((snap.xpCurrent or 0) / snap.xpMax * 100 + 0.5) or 0
+            SetKpi(3, L.timeToLevel, ColorText(style.hex, ttlStr),
+                (snap.level or 0) > 0 and (L.levelLabel:format(snap.level) .. (pct > 0 and (" · " .. pct .. "%") or "")) or "")
+            SetKpi(4, L.restedXp, fmt(snap.xpRested or 0),
+                (snap.levels or 0) > 0 and L.levelsGained:format(snap.levels) or "")
+
+            local src = snap.xpSources or {}
+            for _, pair in ipairs({ { "mob", L.srcMobs }, { "quest", L.srcQuests }, { "other", L.srcOther } }) do
+                local v = src[pair[1]] or 0
+                if v > 0 then
+                    local share = curTotal > 0 and (v / curTotal) or 0
+                    rows[#rows + 1] = {
+                        barShare = share, barColor = style.color,
+                        cells = { pair[2], fmt(v), fmtRate(rateOf(v)), ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))) },
+                    }
+                end
+            end
+            cols = {
+                { label = L.statsSource, w = 0.38, align = "LEFT" },
+                { label = L.statsTotal, w = 0.22, align = "RIGHT" },
+                { label = L.statsRate, w = 0.24, align = "RIGHT" },
+                { label = L.statsShare, w = 0.16, align = "RIGHT" },
+            }
+        elseif metric == "honor" then
+            local hkRate = rateOf(snap.hk or 0)
+            SetKpi(3, L.honorableKills, tostring(snap.hk or 0), hkRate and (fmt(hkRate) .. "/h") or "")
+            local rankSub = (snap.pvpRankThreshold or 0) > 0
+                and ("%s / %s"):format(fmt(snap.pvpRankPoints or 0), fmt(snap.pvpRankThreshold))
+                or ""
+            SetKpi(4, L.pvpRankLabel:format(snap.pvpRank or 0),
+                (snap.pvpRank or 0) > 0 and tostring(snap.pvpRank) or "--", rankSub)
+
+            local src = snap.honorSources or {}
+            for _, pair in ipairs({ { "hk", L.honorableKills }, { "bonus", L.srcHonorBonus }, { "other", L.srcOther } }) do
+                local v = src[pair[1]] or 0
+                if v > 0 then
+                    local share = curTotal > 0 and (v / curTotal) or 0
+                    rows[#rows + 1] = {
+                        barShare = share, barColor = style.color,
+                        cells = { pair[2], fmt(v), fmtRate(rateOf(v)), ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))) },
+                    }
+                end
+            end
+            cols = {
+                { label = L.statsSource, w = 0.38, align = "LEFT" },
+                { label = L.statsTotal, w = 0.22, align = "RIGHT" },
+                { label = L.statsRate, w = 0.24, align = "RIGHT" },
+                { label = L.statsShare, w = 0.16, align = "RIGHT" },
+            }
+        else -- rep
+            local facs = M and M.SortedFactions(snap.repFactions) or {}
+            local topF = facs[1]
+            SetKpi(3, L.statsFaction, topF and (topF.name or "--") or "--",
+                topF and ((topF.standing or "") .. (topF.gained and (" · +" .. fmt(topF.gained)) or "")) or "")
+            local topEta = "--"
+            if topF and M then
+                local _, rem = M.FactionProgress(topF)
+                local fr = rateOf(topF.gained or 0)
+                if rem > 0 and fr and fr > 0 then topEta = eta(rem / fr * 3600) end
+            end
+            SetKpi(4, L.statsEta, ColorText(style.hex, topEta), L.statsFactionsCount:format(#facs))
+
+            for _, f in ipairs(facs) do
+                local share = curTotal > 0 and ((f.gained or 0) / curTotal) or 0
+                local fr = rateOf(f.gained or 0)
+                local _, rem = M.FactionProgress(f)
+                local fEta = (rem > 0 and fr and fr > 0) and eta(rem / fr * 3600) or "--"
+                rows[#rows + 1] = {
+                    barShare = share, barColor = style.color,
+                    cells = {
+                        f.name or "?",
+                        ColorText("a8998a", f.standing or ""),
+                        "+" .. fmt(f.gained or 0),
+                        fmtRate(fr),
+                        ColorText("a8998a", fEta),
+                    },
+                }
+            end
+            cols = {
+                { label = L.statsFaction, w = 0.34, align = "LEFT" },
+                { label = L.statsStanding, w = 0.18, align = "LEFT" },
+                { label = L.statsTotal, w = 0.16, align = "RIGHT" },
+                { label = L.statsRate, w = 0.18, align = "RIGHT" },
+                { label = L.statsEta, w = 0.14, align = "RIGHT" },
+            }
+        end
+
+        local chartOpts = {
+            title = (L[style.labelKey] or metric) .. " — " .. scopeLabel,
+            seriesLabel = L[style.labelKey] or metric,
+            hint = L.metricChartHint,
+            color = style.color,
+            zeroBase = true,
+            minPad = isGold and 10000 or 50,
+            formatAxis = fmtAxis,
+            formatX = function(pt) return Duration(pt.x) end,
+            hoverFormatX = function(pt) return Duration(pt.t) end,
+            hoverFormatVal = function(pt) return fmtVal(pt.v) end,
+            hoverFormatSub = function(pt)
+                if pt.rate and pt.rate > 0 then
+                    return L.statsRate, (isGold and ns.Money(pt.rate) or fmt(pt.rate)) .. "/h"
+                end
+                return nil, nil
+            end,
+        }
+        lastSeriesChart = { pts = chartPts, opts = chartOpts }
+    else
+        -- 7d / 30d daily progression graph from db.daily
+        local cutoffKey = PeriodCutoffs(ratesPeriod)
+        local dayKeys = {}
+        for dayKey, d in pairs(db.daily or {}) do
+            if type(d) == "table" and (not cutoffKey or dayKey >= cutoffKey) then
+                dayKeys[#dayKeys + 1] = dayKey
+            end
+        end
+        table.sort(dayKeys)
+
+        local sumVal, sumTime, sumHK = 0, 0, 0
+        for idx, dayKey in ipairs(dayKeys) do
+            local d = db.daily[dayKey]
+            local dt = d.activeTime or 0
+            local dv = 0
+            if metric == "gold" then
+                for _, lb in pairs(d.loot or {}) do dv = dv + (lb.v or 0) end
+            elseif metric == "xp" then
+                dv = d.xp or 0
+            elseif metric == "honor" then
+                dv = d.honor or 0
+                sumHK = sumHK + (d.hk or 0)
+            else
+                dv = d.rep or 0
+            end
+            sumVal = sumVal + dv
+            sumTime = sumTime + dt
+            local dr = dt >= 60 and (dv / dt * 3600) or nil
+            chartPts[#chartPts + 1] = { x = idx, v = dv, label = dayKey, rate = dr }
+        end
+
+        local avgRate = sumTime >= 60 and (sumVal / sumTime * 3600) or nil
+        SetKpi(1, (L[style.labelKey] or metric) .. " / h", fmtRate(avgRate), scopeLabel)
+        SetKpi(2, L.statsTotal, fmtVal(sumVal), L.statsDays .. ": " .. tostring(#dayKeys))
+        SetKpi(3, L.statsTime, Duration(sumTime), "")
+        if metric == "honor" then
+            SetKpi(4, L.honorableKills, tostring(sumHK), "")
+        else
+            local avgDay = #dayKeys > 0 and (sumVal / #dayKeys) or 0
+            SetKpi(4, L.statsDay .. " Ø", fmtVal(avgDay), "")
+        end
+
+        -- Newest day first in the table
+        for i = #chartPts, 1, -1 do
+            local pt = chartPts[i]
+            local d = db.daily[pt.label] or {}
+            local dt = d.activeTime or 0
+            rows[#rows + 1] = {
+                barShare = sumVal > 0 and (pt.v / sumVal) or 0,
+                barColor = style.color,
+                cells = {
+                    pt.label,
+                    fmtVal(pt.v),
+                    dt > 0 and Duration(dt) or ColorText("75695c", "--"),
+                    fmtRate(pt.rate),
+                },
+            }
+        end
+        cols = {
+            { label = L.statsDay, w = 0.26, align = "LEFT" },
+            { label = L.statsTotal, w = 0.26, align = "RIGHT" },
+            { label = L.statsTime, w = 0.22, align = "RIGHT" },
+            { label = L.statsRate, w = 0.26, align = "RIGHT" },
+        }
+
+        local chartOpts = {
+            title = (L[style.labelKey] or metric) .. " — " .. scopeLabel,
+            seriesLabel = L[style.labelKey] or metric,
+            hint = L.metricChartHint,
+            color = style.color,
+            zeroBase = true,
+            minPad = isGold and 10000 or 50,
+            formatAxis = fmtAxis,
+            formatX = function(pt) return pt.label or "" end,
+            hoverFormatX = function(pt) return pt.label or "" end,
+            hoverFormatVal = function(pt) return fmtVal(pt.v) end,
+            hoverFormatSub = function(pt)
+                if pt.rate and pt.rate > 0 then
+                    return L.statsRate, (isGold and ns.Money(pt.rate) or fmt(pt.rate)) .. "/h"
+                end
+                return nil, nil
+            end,
+        }
+        lastSeriesChart = { pts = chartPts, opts = chartOpts }
+    end
+
+    local chartTop = CONTENT_TOP - KPI_H - 10
+    local boxH = WealthChartBoxHeight(chartTop)
+    chartBox:ClearAllPoints()
+    chartBox:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD, chartTop)
+    chartBox:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -PAD, chartTop)
+    chartBox:SetHeight(boxH)
+    chartBox:Show()
+    UI.DrawSeriesChart(chartBox, curW, lastSeriesChart.pts, lastSeriesChart.opts, boxH)
+    ConfigureTable(chartTop - boxH - 10, cols, rows)
 end
 
 local function RenderOverview()
     local L = ns.L
     chartBox:Hide()
     lastChartData = nil
+    lastSeriesChart = nil
     settingsBox:Hide()
+    UpdateSessionBar(nil)
     SetPeriodBar("daily")
     SetSubButtons(nil)
     LayoutKpis(4)
@@ -529,7 +990,9 @@ end
 
 local function RenderWealth()
     local L = ns.L
+    lastSeriesChart = nil
     settingsBox:Hide()
+    UpdateSessionBar(nil)
     SetPeriodBar("wealth")
     SetSubButtons(nil)
     LayoutKpis(4)
@@ -656,7 +1119,9 @@ local function RenderLoot()
     local L = ns.L
     chartBox:Hide()
     lastChartData = nil
+    lastSeriesChart = nil
     settingsBox:Hide()
+    UpdateSessionBar(nil)
     SetPeriodBar("daily")
     LayoutKpis(4)
     local view = subView.loot or "items"
@@ -777,6 +1242,8 @@ local function RenderLoot()
             { label = L.statsValue, w = 0.17, align = "RIGHT" },
         }, list)
     else
+        local fmt = ns.Metrics and ns.Metrics.FormatCompact or function(v) return tostring(math.floor((v or 0) + 0.5)) end
+        local selectedEntry = nil
         for i = #(db.history or {}), 1, -1 do
             local h = db.history[i]
             local ts = h and (h.started or h.archived or 0) or 0
@@ -787,19 +1254,59 @@ local function RenderLoot()
                 local zNames = {}
                 for zn in pairs(h.zones or {}) do zNames[#zNames + 1] = zn end
                 table.sort(zNames)
-                local zoneStr = #zNames > 0 and table.concat(zNames, ", ") or ColorText("75695c", "-")
+                local zoneStr = #zNames > 0 and table.concat(zNames, ", ") or ""
+                local namePart
+                if h.name and h.name ~= "" then
+                    namePart = ColorText("ffd100", h.name)
+                    if zoneStr ~= "" then namePart = namePart .. ColorText("a8998a", " · " .. zoneStr) end
+                else
+                    namePart = zoneStr ~= "" and zoneStr or ColorText("75695c", "-")
+                end
+                if h.category and h.category ~= "" then
+                    namePart = ColorText("66b8ff", "[" .. SessionCatLabel(h.category) .. "] ") .. namePart
+                end
+                local mParts = {}
+                if (h.xp or 0) > 0 then mParts[#mParts + 1] = ColorText("b87aff", fmt(h.xp) .. " " .. L.metricXpShort) end
+                if (h.honor or 0) > 0 then mParts[#mParts + 1] = ColorText("f05454", fmt(h.honor) .. " " .. L.metricHonorShort) end
+                if (h.rep or 0) > 0 then mParts[#mParts + 1] = ColorText("42d4ba", fmt(h.rep) .. " " .. L.metricRepShort) end
+                local metricsStr = #mParts > 0 and table.concat(mParts, " ") or ColorText("75695c", "-")
+                local isSel = (selectedHistoryId ~= nil and h.id == selectedHistoryId)
+                if isSel then selectedEntry = h end
                 list[#list + 1] = {
-                    cells = { ColorText("a8998a", date("%m-%d %H:%M", ts)), zoneStr, Duration(h.elapsed), ns.Money(tot), gph },
+                    selected = isSel,
+                    onClick = function()
+                        selectedHistoryId = (selectedHistoryId == h.id) and nil or h.id
+                        Stats.Refresh()
+                    end,
+                    onTooltip = function()
+                        GameTooltip:SetText((h.name and h.name ~= "") and h.name or date("%Y-%m-%d %H:%M", ts), 1, 0.82, 0)
+                        if h.category and h.category ~= "" then
+                            GameTooltip:AddDoubleLine(L.statsCategory, SessionCatLabel(h.category), 0.75, 0.75, 0.75, 0.45, 0.78, 1)
+                        end
+                        GameTooltip:AddDoubleLine(L.statsDuration, Duration(h.elapsed), 0.75, 0.75, 0.75, 1, 1, 1)
+                        GameTooltip:AddDoubleLine(L.statsGold, ns.Money(tot), 0.75, 0.75, 0.75, 1, 1, 1)
+                        if (h.xp or 0) > 0 then GameTooltip:AddDoubleLine(L.metricXp, fmt(h.xp), 0.78, 0.56, 1, 1, 1, 1) end
+                        if (h.honor or 0) > 0 then GameTooltip:AddDoubleLine(L.metricHonor, fmt(h.honor), 0.96, 0.45, 0.45, 1, 1, 1) end
+                        if (h.rep or 0) > 0 then GameTooltip:AddDoubleLine(L.metricRep, fmt(h.rep), 0.28, 0.88, 0.78, 1, 1, 1) end
+                        GameTooltip:AddLine(" ")
+                        GameTooltip:AddLine(L.sessionHint, 0.6, 0.6, 0.6)
+                    end,
+                    cells = { ColorText("a8998a", date("%m-%d %H:%M", ts)), namePart, Duration(h.elapsed), gph, metricsStr },
                 }
             end
         end
+        if not selectedEntry and selectedHistoryId then selectedHistoryId = nil end
+        UpdateSessionBar(selectedEntry, true, true)
         ConfigureTable(tableTop, {
-            { label = L.statsWhen, w = 0.18, align = "LEFT" },
-            { label = L.zones, w = 0.34, align = "LEFT" },
-            { label = L.statsDuration, w = 0.12, align = "RIGHT" },
-            { label = L.statsGold, w = 0.18, align = "RIGHT" },
-            { label = L.statsPerHour, w = 0.18, align = "RIGHT" },
+            { label = L.statsWhen, w = 0.14, align = "LEFT" },
+            { label = L.statsName, w = 0.34, align = "LEFT" },
+            { label = L.statsDuration, w = 0.10, align = "RIGHT" },
+            { label = L.statsPerHour, w = 0.17, align = "RIGHT" },
+            { label = L.statsMetrics, w = 0.25, align = "RIGHT" },
         }, list)
+        if not selectedEntry and #list > 0 and #list <= currentVisibleCount then
+            footLeft:SetText(L.sessionHint)
+        end
     end
 end
 
@@ -807,7 +1314,9 @@ local function RenderAH()
     local L = ns.L
     chartBox:Hide()
     lastChartData = nil
+    lastSeriesChart = nil
     settingsBox:Hide()
+    UpdateSessionBar(nil)
     SetPeriodBar("daily")
     LayoutKpis(4)
     local view = subView.ah or "sales"
@@ -901,7 +1410,9 @@ local function RenderCashflow()
     local L = ns.L
     chartBox:Hide()
     lastChartData = nil
+    lastSeriesChart = nil
     settingsBox:Hide()
+    UpdateSessionBar(nil)
     SetPeriodBar("daily")
     LayoutKpis(3)
     local view = subView.cashflow or "cats"
@@ -1001,7 +1512,9 @@ end
 local function RenderSettings()
     chartBox:Hide()
     lastChartData = nil
+    lastSeriesChart = nil
     tablePanel:Hide()
+    UpdateSessionBar(nil)
     currentTableTop = nil
     SetPeriodBar(nil)
     SetSubButtons(nil)
@@ -1014,6 +1527,7 @@ end
 
 local RENDERERS = {
     overview = RenderOverview,
+    rates = RenderRates,
     wealth = RenderWealth,
     loot = RenderLoot,
     ah = RenderAH,
@@ -1077,8 +1591,23 @@ local function BuildSettingsBox(parent)
     AddCheck("setResume", function() return ns.Setting("resumeAfterReload") end, function(v) db.settings.resumeAfterReload = v end)
     AddCheck("setAutoStart", function() return ns.Setting("autoStart") end, function(v) db.settings.autoStart = v end)
     AddCheck("setTrackAlways", function() return ns.Setting("trackAlways") end, function(v) db.settings.trackAlways = v end)
+    AddCheck("setHudXp", function() return ns.Setting("showHudXp") end, function(v) db.settings.showHudXp = v end)
+    AddCheck("setHudHonor", function() return ns.Setting("showHudHonor") end, function(v) db.settings.showHudHonor = v end)
+    AddCheck("setHudRep", function() return ns.Setting("showHudRep") end, function(v) db.settings.showHudRep = v end)
     AddCheck("setAhCut", function() return ns.Setting("deductAhCut") end, function(v) db.settings.deductAhCut = v end)
     AddCheck("setVendorFloor", function() return ns.Setting("vendorFloor") end, function(v) db.settings.vendorFloor = v end)
+
+    local resetGlobalBtn = flatButton(box, "ghost")
+    resetGlobalBtn:SetPoint("TOPLEFT", 16, y - 6)
+    resetGlobalBtn:SetSize(164, 24)
+    resetGlobalBtn.label:SetText(ns.L.resetGlobal)
+    resetGlobalBtn:SetScript("OnClick", function()
+        if StaticPopup_Show then
+            StaticPopup_Show("GOLDPERHOUR_RESET_GLOBAL")
+        elseif ns.Metrics then
+            ns.Metrics.ResetGlobal()
+        end
+    end)
 
     local ry = -16
     local function AddCycler(labelKey, valuesList, getFn, setFn, fmtFn)
@@ -1158,6 +1687,14 @@ local function BuildSettingsBox(parent)
         function(v) db.settings.ahMinValue = v end,
         function(v) return v == 0 and ns.L.optOff or ShortMoney(v) end)
 
+    AddCycler("setHudMetric", { "gold", "xp", "honor", "rep" },
+        function() return ns.Setting("hudMetric") end,
+        function(v) db.settings.hudMetric = v end,
+        function(v)
+            local map = { gold = ns.L.metricGold, xp = ns.L.metricXpShort, honor = ns.L.metricHonor, rep = ns.L.metricRep }
+            return map[v] or v
+        end)
+
     box.layout = function()
         local innerW = math.max(400, (curW - 2 * PAD) - 32)
         local gap = 20
@@ -1183,6 +1720,7 @@ local function BuildSettingsBox(parent)
         for _, item in ipairs(cyclerItems) do
             item.lbl:SetText(ns.L[item.labelKey] or item.labelKey)
         end
+        resetGlobalBtn.label:SetText(ns.L.resetGlobal)
     end
 
     box.refresh = function()
@@ -1233,7 +1771,7 @@ local function RelayoutOnResize()
         return
     end
     LayoutKpis(currentKpiCount)
-    if activeTab == "wealth" then
+    if activeTab == "wealth" or activeTab == "rates" then
         LayoutWealthChart()
     end
     RenderTableView()
@@ -1298,9 +1836,60 @@ local function BuildGrip()
     return grip
 end
 
+local function BuildSessionBar()
+    sessionBar = CreateFrame("Frame", nil, frame)
+    sessionBar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", PAD, 7)
+    sessionBar:SetSize(460, 20)
+    sessionBar:Hide()
+    local btnGraphs = flatButton(sessionBar, "primary")
+    local btnRename = flatButton(sessionBar, "ghost")
+    local btnCat = flatButton(sessionBar, "ghost")
+    local btnDel = flatButton(sessionBar, "ghost")
+    btnGraphs:SetScript("OnClick", function()
+        local t = sessionBar.target
+        if t and t.id then
+            ratesHistoryId = t.id
+            activeTab = "rates"
+            scrollOffset = 0
+            Stats.Refresh()
+        end
+    end)
+    btnRename:SetScript("OnClick", function()
+        local t = sessionBar.target
+        if t and StaticPopup_Show then
+            StaticPopup_Show("GOLDPERHOUR_RENAME_SESSION", nil, nil, t)
+        end
+    end)
+    btnCat:SetScript("OnClick", function()
+        local t = sessionBar.target
+        if t and ns.EditSession then
+            ns.EditSession(t, nil, NextSessionCategory(t.category), false, true)
+        end
+    end)
+    btnDel:SetScript("OnClick", function()
+        local t = sessionBar.target
+        if t and t.id then
+            if StaticPopup_Show then
+                StaticPopup_Show("GOLDPERHOUR_DELETE_SESSION", nil, nil, t)
+            elseif ns.DeleteHistorySession then
+                ns.DeleteHistorySession(t.id, t.started or t.archived)
+            end
+        end
+    end)
+    sessionBarBtns = { graphs = btnGraphs, rename = btnRename, cat = btnCat, del = btnDel }
+end
+
 local function BuildFrame()
     if frame then return end
+    -- Bind UI helpers & constants locally to stay well below WoW's Lua 5.1 limit of 60 upvalues per function.
     local L = ns.L
+    local UI = ns.StatsUI
+    local PAD, THEME = UI.PAD, UI.THEME
+    local colorTex, solid, frameBox, divider, flatButton, BuildChart =
+        UI.colorTex, UI.solid, UI.frameBox, UI.divider, UI.flatButton, UI.BuildChart
+    local MIN_W, MIN_H, MAX_W, MAX_H = 740, 500, 1280, 920
+    local TITLE_H, TABS_H, BAR_H, FOOT_H, ROW_HEIGHT, MAX_ROWS = 36, 30, 30, 34, 22, 36
+    local LOGO = "Interface\\Icons\\INV_Misc_Coin_01"
     if db and type(db.statsSize) == "table" then
         curW, curH = ClampSize(db.statsSize[1], db.statsSize[2])
     end
@@ -1465,6 +2054,9 @@ local function BuildFrame()
             scrollOffset = 0
             if self.periodMode == "wealth" then
                 wealthPeriod = self.periodKey
+            elseif self.periodMode == "rates" then
+                ratesHistoryId = nil
+                ratesPeriod = self.periodKey
             else
                 activePeriod = self.periodKey
             end
@@ -1663,11 +2255,14 @@ local function BuildFrame()
     footRight:SetJustifyH("RIGHT")
     footRight:SetTextColor(THEME.muted[1], THEME.muted[2], THEME.muted[3])
 
+    -- Contextual session action bar (docked in footer when a session is selected in History or Rates)
+    BuildSessionBar()
+
     BuildGrip()
 
     ns.statsUi = {
         frame = frame, tabs = tabButtons, kpis = kpiCards, rows = rowFrames,
-        chart = chartBox, settings = settingsBox,
+        chart = chartBox, settings = settingsBox, sessionBar = sessionBar, sessionBtns = sessionBarBtns,
     }
 end
 
@@ -1713,12 +2308,21 @@ function Stats.RefreshIfShown()
     end
 end
 
-function Stats.Show(tab)
+function Stats.Show(tab, sub)
     BuildFrame()
     if tab then
         tab = TAB_ALIAS[tab] or tab
         if RENDERERS[tab] then
             activeTab = tab
+            scrollOffset = 0
+        end
+    end
+    if sub then
+        if activeTab == "rates" and METRIC_STYLE[sub] then
+            subView.rates = sub
+            scrollOffset = 0
+        elseif activeTab == "loot" then
+            subView.loot = sub
             scrollOffset = 0
         end
     end

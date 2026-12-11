@@ -11,7 +11,7 @@ local SETTLE_DELAY = 0.25   -- wait for layout & textures to render before firin
 local MIN_SHOT_GAP = 1.25   -- WoWScrnShot_MMDDYY_HHMMSS.png has 1-second filename granularity
 local EVENT_TIMEOUT = 4.0   -- fallback if SCREENSHOT_SUCCEEDED/FAILED never fires
 
-local DEFAULT_VIEWS = { "hud", "overview", "wealth", "loot", "ah", "cashflow", "settings" }
+local DEFAULT_VIEWS = { "hud", "overview", "rates", "wealth", "loot", "ah", "cashflow", "settings" }
 local VALID_VIEWS = {}
 for _, v in ipairs(DEFAULT_VIEWS) do VALID_VIEWS[v] = true end
 

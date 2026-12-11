@@ -298,8 +298,17 @@ local function BuildChart(parent)
         plot.hoverDot:SetPoint("BOTTOMLEFT", plot, "BOTTOMLEFT", best.px - 3.5, best.py - 3.5)
         plot.hoverDot:Show()
         GameTooltip:SetOwner(plot, "ANCHOR_RIGHT")
-        GameTooltip:SetText(date("%Y-%m-%d %H:%M", best.t))
-        GameTooltip:AddDoubleLine(box.seriesLabel or ns.L.accountTotal, ns.Money(best.v), 1, 0.82, 0, 1, 1, 1)
+        local xText = box.hoverFormatX and box.hoverFormatX(best) or date("%Y-%m-%d %H:%M", best.t)
+        local vText = box.hoverFormatVal and box.hoverFormatVal(best) or ns.Money(best.v)
+        GameTooltip:SetText(xText)
+        local lc = box.seriesColor or { 1, 0.82, 0 }
+        GameTooltip:AddDoubleLine(box.seriesLabel or ns.L.accountTotal, vText, lc[1], lc[2], lc[3], 1, 1, 1)
+        if box.hoverFormatSub then
+            local subL, subR = box.hoverFormatSub(best)
+            if subL and subR then
+                GameTooltip:AddDoubleLine(subL, subR, 0.72, 0.72, 0.72, 0.92, 0.92, 0.92)
+            end
+        end
         GameTooltip:Show()
     end
 
@@ -344,6 +353,10 @@ local function DrawWealthChart(chartBox, curW, wealthPeriod, wealthPeriods, rawP
         GameTooltip:Hide()
     end
     chartBox.seriesLabel = labelText
+    chartBox.seriesColor = nil
+    chartBox.hoverFormatX = nil
+    chartBox.hoverFormatVal = nil
+    chartBox.hoverFormatSub = nil
     chartBox.heading:SetText(labelText)
     chartBox.hint:SetText(ns.L.chartHint)
 
@@ -416,6 +429,9 @@ local function DrawWealthChart(chartBox, curW, wealthPeriod, wealthPeriods, rawP
         }
     end
 
+    plot.marker:SetColorTexture(THEME.gold[1], THEME.gold[2], THEME.gold[3], 0.45)
+    plot.hoverDot:SetColorTexture(1, 0.90, 0.30, 1)
+
     local prev
     for _, sp in ipairs(screenPts) do
         local dot = plot.textures:get()
@@ -426,6 +442,7 @@ local function DrawWealthChart(chartBox, curW, wealthPeriod, wealthPeriods, rawP
         if prev then
             local ln = plot.lines:get()
             if ln and ln.SetStartPoint then
+                if ln.SetColorTexture then ln:SetColorTexture(THEME.gold[1], THEME.gold[2], THEME.gold[3], 0.95) end
                 ln:SetStartPoint("BOTTOMLEFT", plot, prev.px, prev.py)
                 ln:SetEndPoint("BOTTOMLEFT", plot, sp.px, sp.py)
             end
@@ -446,11 +463,130 @@ local function DrawWealthChart(chartBox, curW, wealthPeriod, wealthPeriods, rawP
     plot.pts = screenPts
 end
 
+-- Generic interactive line chart for per-hour metric curves (Gold, XP, Honor, Reputation).
+-- rawPts: array of { x = number, v = number, label = optional string, rate = optional number }
+local function DrawSeriesChart(chartBox, curW, rawPts, opts, boxH)
+    opts = opts or {}
+    local plot = chartBox.plot
+    plot.textures:reset()
+    plot.lines:reset()
+    plot.labels:reset()
+    plot.marker:Hide()
+    plot.hoverDot:Hide()
+    plot.hovered = nil
+    plot.pts = nil
+    if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(plot) then
+        GameTooltip:Hide()
+    end
+
+    local col = opts.color or { THEME.gold[1], THEME.gold[2], THEME.gold[3] }
+    chartBox.seriesLabel = opts.seriesLabel or opts.title or ""
+    chartBox.seriesColor = col
+    chartBox.hoverFormatX = opts.hoverFormatX
+    chartBox.hoverFormatVal = opts.hoverFormatVal
+    chartBox.hoverFormatSub = opts.hoverFormatSub
+    chartBox.heading:SetText(opts.title or "")
+    chartBox.hint:SetText(opts.hint or "")
+
+    local pts = rawPts or {}
+    if #pts < 2 then
+        plot.empty:SetText(opts.emptyText or ns.L.metricChartEmpty or ns.L.chartEmpty)
+        plot.empty:Show()
+        return
+    end
+    plot.empty:Hide()
+
+    local effectiveBoxH = boxH or (CHART_H + 34)
+    local pw = math.max(120, (curW - 2 * PAD) - CHART_AXIS_W - 16)
+    local ph = math.max(56, effectiveBoxH - 52)
+    plot.plotW, plot.plotH = pw, ph
+
+    local xMin, xMax = pts[1].x, pts[#pts].x
+    if xMax <= xMin then xMax = xMin + 1 end
+    local lo, hi = pts[1].v, pts[1].v
+    for _, pt in ipairs(pts) do
+        if pt.v < lo then lo = pt.v end
+        if pt.v > hi then hi = pt.v end
+    end
+    if opts.zeroBase then lo = 0 end
+    local pad = (hi - lo) * 0.12
+    if pad == 0 then pad = math.max(opts.minPad or 10, hi * 0.1) end
+    if not opts.zeroBase then lo = math.max(0, lo - pad) end
+    hi = hi + pad
+
+    local fmtAxis = opts.formatAxis or function(v)
+        return ns.Metrics and ns.Metrics.FormatCompact(v) or tostring(math.floor(v + 0.5))
+    end
+
+    for i = 0, 3 do
+        local val = lo + (hi - lo) * i / 3
+        local py = (val - lo) / (hi - lo) * ph
+        local t = plot.textures:get()
+        t:SetColorTexture(0.95, 0.90, 0.80, i == 0 and 0.22 or 0.06)
+        t:ClearAllPoints()
+        t:SetPoint("BOTTOMLEFT", plot, "BOTTOMLEFT", 0, py)
+        t:SetSize(pw, 1)
+        local lbl = plot.labels:get()
+        lbl:ClearAllPoints()
+        lbl:SetPoint("RIGHT", plot, "BOTTOMLEFT", -8, py)
+        lbl:SetJustifyH("RIGHT")
+        lbl:SetText(fmtAxis(val))
+    end
+
+    plot.marker:SetColorTexture(col[1], col[2], col[3], 0.45)
+    plot.hoverDot:SetColorTexture(math.min(1, col[1] + 0.15), math.min(1, col[2] + 0.15), math.min(1, col[3] + 0.15), 1)
+
+    local screenPts = {}
+    local step = math.max(1, math.ceil(#pts / 80))
+    for i = 1, #pts, step do
+        local pt = pts[i]
+        local px = (pt.x - xMin) / (xMax - xMin) * pw
+        local py = (pt.v - lo) / (hi - lo) * ph
+        screenPts[#screenPts + 1] = { t = pt.x, v = pt.v, label = pt.label, rate = pt.rate, px = px, py = py }
+    end
+    local lastRaw = pts[#pts]
+    if screenPts[#screenPts].t ~= lastRaw.x then
+        screenPts[#screenPts + 1] = {
+            t = lastRaw.x, v = lastRaw.v, label = lastRaw.label, rate = lastRaw.rate,
+            px = pw, py = (lastRaw.v - lo) / (hi - lo) * ph,
+        }
+    end
+
+    local prev
+    for _, sp in ipairs(screenPts) do
+        local dot = plot.textures:get()
+        dot:SetColorTexture(col[1], col[2], col[3], 1)
+        dot:ClearAllPoints()
+        dot:SetPoint("BOTTOMLEFT", plot, "BOTTOMLEFT", sp.px - 2.5, sp.py - 2.5)
+        dot:SetSize(5, 5)
+        if prev then
+            local ln = plot.lines:get()
+            if ln and ln.SetStartPoint then
+                if ln.SetColorTexture then ln:SetColorTexture(col[1], col[2], col[3], 0.95) end
+                ln:SetStartPoint("BOTTOMLEFT", plot, prev.px, prev.py)
+                ln:SetEndPoint("BOTTOMLEFT", plot, sp.px, sp.py)
+            end
+        end
+        prev = sp
+    end
+
+    local lx1 = plot.labels:get()
+    lx1:ClearAllPoints()
+    lx1:SetPoint("TOPLEFT", plot, "BOTTOMLEFT", 0, -5)
+    lx1:SetText(opts.xStartLabel or (opts.formatX and opts.formatX(pts[1]) or tostring(xMin)))
+    local lx2 = plot.labels:get()
+    lx2:ClearAllPoints()
+    lx2:SetPoint("TOPRIGHT", plot, "BOTTOMRIGHT", 0, -5)
+    lx2:SetText(opts.xEndLabel or (opts.formatX and opts.formatX(lastRaw) or tostring(xMax)))
+
+    plot.pts = screenPts
+end
+
 
 ns.StatsUI = {
     PAD = PAD, CHART_H = CHART_H, CHART_AXIS_W = CHART_AXIS_W,
     THEME = THEME, CLASS_COLORS = CLASS_COLORS, QUALITY_COLORS = QUALITY_COLORS,
     colorTex = colorTex, solid = solid, frameBox = frameBox, divider = divider, flatButton = flatButton,
     ColorText = ColorText, SignedMoney = SignedMoney, ShortMoney = ShortMoney, Duration = Duration, ItemText = ItemText,
-    NewPool = NewPool, BuildChart = BuildChart, DrawWealthChart = DrawWealthChart,
+    NewPool = NewPool, BuildChart = BuildChart, DrawWealthChart = DrawWealthChart, DrawSeriesChart = DrawSeriesChart,
 }
