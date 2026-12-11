@@ -5,6 +5,11 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      changelog:
+        description: 'Release changelog in Markdown (overrides CHANGELOG.md if set)'
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -34,6 +39,54 @@ jobs:
           fi
       - name: Tests
         run: uv run tests/test_addon.py
+      - name: Prepare release changelog
+        env:
+          INPUT_CHANGELOG: ${{ inputs.changelog }}
+          RELEASE_VERSION: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re
+
+          version = os.environ["RELEASE_VERSION"].removeprefix("v").removeprefix("V").strip()
+          manual = os.environ.get("INPUT_CHANGELOG", "").strip()
+          out = pathlib.Path(".release-changelog.md")
+          out.unlink(missing_ok=True)
+
+          notes = ""
+          source = ""
+          if manual:
+              notes = manual.replace("\\n", "\n") if "\n" not in manual else manual
+              notes = notes.strip()
+              source = "workflow_dispatch input"
+          elif pathlib.Path("CHANGELOG.md").is_file():
+              text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+              heading = re.compile(
+                  r"^##\s+(?:\[v?" + re.escape(version) + r"\]|v?" + re.escape(version) + r")(?:\s|$)",
+                  re.IGNORECASE,
+              )
+              ref_link = re.compile(r"^\[[^\]]+\]:\s+https?://")
+              lines = text.splitlines()
+              start = next((i for i, line in enumerate(lines) if heading.match(line)), None)
+              if start is not None:
+                  body = []
+                  for line in lines[start + 1 :]:
+                      if re.match(r"^##\s+", line) or ref_link.match(line):
+                          break
+                      body.append(line)
+                  notes = "\n".join(body).strip()
+              source = f"CHANGELOG.md ({version})"
+
+          if notes:
+              out.write_text(notes + "\n", encoding="utf-8")
+              print(f"Prepared .release-changelog.md from {source}:")
+              print(notes)
+              summary = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary:
+                  with open(summary, "a", encoding="utf-8") as fh:
+                      fh.write(f"### Release Changelog (`v{version}` — {source})\n\n{notes}\n")
+          else:
+              print(f"::notice::No changelog entry found for v{version}; BigWigsMods/packager will generate one from git commits.")
+          PY
       - name: Build the zip
         uses: BigWigsMods/packager@v2
         with:

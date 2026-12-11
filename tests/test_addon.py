@@ -125,7 +125,7 @@ GameTooltip = setmetatable({ IsOwned = function() return false end }, frameMeta)
 function fire(event, ...) handler(nil, event, ...) end
 function GetLocale() return locale end
 Enum = {
-  LootSlotType = { Item = 1 },
+  LootSlotType = { Item = 1, Money = 2, Currency = 3 },
   BankType = { Character = 0, Guild = 1, Account = 2 },
   PlayerInteractionType = { TradePartner = 1, Merchant = 5, TaxiNode = 6, Trainer = 7, GuildBanker = 10, Vendor = 12, MailInfo = 17, Auctioneer = 21, AccountBanker = 68 },
 }
@@ -135,7 +135,10 @@ function date(fmt, ts) return os.date("!" .. fmt, ts or time()) end
 function GetMoney() return money end
 function GetMoneyString(c) return tostring(c) end
 function GetRealZoneText() return zone end
-function UnitName() return charName end
+function UnitName(u)
+  if u and u ~= "player" and unitNames[u] then return unitNames[u] end
+  return charName
+end
 function GetRealmName() return realmName end
 function UnitClass() return charClass, charClass end
 function IsInGroup() return inGroup end
@@ -143,7 +146,26 @@ function IsFishingLoot() return isFishing end
 function UnitIsAFK() return isAFK end
 function GetInstanceInfo() return table.unpack(instanceInfo) end
 function wipe(t) for k in pairs(t) do t[k] = nil end return t end
-function strsplit(sep, s) return s:match("^([^" .. sep .. "]*)") end
+function strsplit(sep, s)
+  local parts = {}
+  local pos = 1
+  while true do
+    local i = s:find(sep, pos, true)
+    if not i then
+      parts[#parts + 1] = s:sub(pos)
+      break
+    end
+    parts[#parts + 1] = s:sub(pos, i - 1)
+    pos = i + #sep
+  end
+  return table.unpack(parts)
+end
+unitGuids = {}
+unitNames = {}
+guidNameMap = {}
+function UnitGUID(u) return unitGuids[u] end
+function UnitNameFromGUID(g) return guidNameMap[g] end
+function UnitExists(u) return unitGuids[u] ~= nil end
 StaticPopupDialogs = {}
 SlashCmdList = {}
 YES, NO = "Yes", "No"
@@ -326,10 +348,19 @@ end } } }
 
 function GetNumLootItems() return #loot end
 function LootSlotHasItem(i) return loot[i] ~= nil end
-function GetLootSourceInfo(i) return loot[i] and loot[i].guid end
-function GetLootSlotType(i) return 1 end
+function GetLootSourceInfo(i)
+  local s = loot[i]
+  if not s then return nil end
+  if s.sources then return table.unpack(s.sources) end
+  return s.guid
+end
+function GetLootSlotType(i) return (loot[i] and loot[i].slotType) or 1 end
 function GetLootSlotLink(i) return loot[i] and loot[i].link end
-function GetLootSlotInfo(i) return nil, nil, loot[i] and loot[i].qty end
+function GetLootSlotInfo(i)
+  local s = loot[i]
+  if not s then return nil end
+  return nil, s.text, s.qty
+end
 
 function GetInboxNumItems() return #inbox end
 function GetInboxHeaderInfo(i)
@@ -1417,6 +1448,164 @@ def test_session_history_naming_and_categories():
     print("ok test_session_history_naming_and_categories")
 
 
+def test_mob_loot_tracker_window_and_stats():
+    """RuneLite-style Mob Loot Tracker: GUID resolution, AoE split, coin dedup, floating UI & Stats history."""
+    lua = new_runtime()
+    ns = load_addon(lua)
+    lua.globals().NS = ns
+    lua.execute('zone = "Westfall"; fire("PLAYER_ENTERING_WORLD", true, false)')
+
+    # 1. Floating Loot Tracker window is optional & hidden by default
+    assert ns.LootTrackerUI.IsShown() is False
+    assert db(lua)["lootTracker"]["shown"] is False
+
+    # 2. Target a mob (Defias Pillager, npcID 589) -> kill & loot Money slot + Item slot
+    #    Then also fire PLAYER_MONEY for the same coin amount -> must NOT double-credit coins!
+    #    Also re-open the same corpse GUID -> must NOT double-count kill!
+    lua.execute("""
+      local g1 = "Creature-0-4211-0-10-589-00001"
+      unitGuids.target = g1; unitNames.target = "Defias Pillager"
+      fire("PLAYER_TARGET_CHANGED")
+
+      loot = {
+        { slotType = 2, text = "1 Silver\\n20 Copper", sources = { g1, 120 } },
+        { slotType = 1, link = GREY_LINK, qty = 2, sources = { g1, 2 } },
+      }
+      fire("LOOT_READY"); fire("LOOT_OPENED")
+      fire("LOOT_SLOT_CLEARED", 1)
+      fire("LOOT_SLOT_CLEARED", 2)
+      money = money + 120; fire("PLAYER_MONEY")
+      loot = {}; fire("LOOT_CLOSED")
+
+      -- Re-open the exact same corpse GUID (e.g., partial loot reopened) -> kills must stay 1
+      loot = {
+        { slotType = 1, link = FLOOR_LINK, qty = 1, sources = { g1, 1 } },
+      }
+      fire("LOOT_READY"); fire("LOOT_OPENED")
+      fire("LOOT_SLOT_CLEARED", 1)
+      loot = {}; fire("LOOT_CLOSED")
+    """)
+
+    live_mobs = db(lua)["lootTracker"]["live"]["mobs"]
+    pil = live_mobs["mob:589"]
+    assert pil["name"] == "Defias Pillager" and pil["kills"] == 1 and pil["coin"] == 120, pil
+    # Broken Fang: 2 * 50c = 100c; Cheap BoE Sword: vendor floor 960c; Coin: 120c => total 1180c
+    assert pil["val"] == 1180 and pil["items"][9901]["n"] == 2 and pil["items"][9905]["n"] == 1, pil
+
+    # 3. Multi-mob AoE loot: 1 more Defias Pillager (g2) + 1 Defias Trapper (g3, never targeted -> resolved via UnitNameFromGUID!)
+    lua.execute("""
+      now = now + 10
+      local g2 = "Creature-0-4211-0-10-589-00002"
+      local g3 = "Creature-0-4211-0-10-504-00003"
+      guidNameMap[g3] = "Defias Trapper"
+      fire("PARTY_KILL", "Player-1-00001", g3)
+
+      loot = {
+        { slotType = 2, text = "3 Silver\\n50 Copper", sources = { g2, 150, g3, 200 } },
+        { slotType = 1, link = GREY_LINK, qty = 3, sources = { g2, 2, g3, 1 } },
+        { slotType = 1, link = EPIC_LINK, qty = 1, sources = { g3, 1 } },
+      }
+      fire("LOOT_READY"); fire("LOOT_OPENED")
+      fire("LOOT_SLOT_CLEARED", 1)
+      fire("LOOT_SLOT_CLEARED", 2)
+      fire("LOOT_SLOT_CLEARED", 3)
+      fire("CHAT_MSG_MONEY", "You loot 3 Silver, 50 Copper")
+      money = money + 350; fire("PLAYER_MONEY")
+      loot = {}; fire("LOOT_CLOSED")
+    """)
+
+    live_mobs = db(lua)["lootTracker"]["live"]["mobs"]
+    pil = live_mobs["mob:589"]
+    trap = live_mobs["mob:504"]
+    assert pil["kills"] == 2 and pil["coin"] == 270 and pil["items"][9901]["n"] == 4, pil
+    assert pil["val"] == 1180 + 150 + 100, pil
+    # Trapper: 200c coin + 1x Broken Fang (50c) + 1x Epic BoE Ring (95000c) = 95250c
+    assert trap["name"] == "Defias Trapper" and trap["kills"] == 1 and trap["coin"] == 200 and trap["val"] == 95250, trap
+
+    # 4. Placeholder name auto-healing: loot an unknown mob (npcID 999), then hover it later
+    lua.execute("""
+      now = now + 5
+      local g4 = "Creature-0-4211-0-10-999-00004"
+      loot = { { slotType = 1, link = GREY_LINK, qty = 1, sources = { g4, 1 } } }
+      fire("LOOT_READY"); fire("LOOT_OPENED"); fire("LOOT_SLOT_CLEARED", 1)
+      loot = {}; fire("LOOT_CLOSED")
+    """)
+    assert db(lua)["lootTracker"]["live"]["mobs"]["mob:999"]["name"] == "NPC #999"
+    lua.execute("""
+      unitGuids.mouseover = "Creature-0-4211-0-10-999-00004"
+      unitNames.mouseover = "Harvest Watcher"
+      fire("UPDATE_MOUSEOVER_UNIT")
+    """)
+    assert db(lua)["lootTracker"]["live"]["mobs"]["mob:999"]["name"] == "Harvest Watcher"
+    assert db(lua)["mobNames"][999] == "Harvest Watcher"
+
+    # 5. Skinning & Pickpocket stay separated from normal mob kills
+    lua.execute("""
+      now = now + 5
+      local g5 = "Creature-0-4211-0-10-589-00002"
+      fire("UNIT_SPELLCAST_SENT", "player", nil, nil, 8613)
+      loot = { { slotType = 1, link = LEATHER_LINK, qty = 1, sources = { g5, 1 } } }
+      fire("LOOT_READY"); fire("LOOT_OPENED"); fire("LOOT_SLOT_CLEARED", 1)
+      loot = {}; fire("LOOT_CLOSED")
+    """)
+    live_mobs = db(lua)["lootTracker"]["live"]["mobs"]
+    assert live_mobs["mob:589"]["kills"] == 2  # unchanged by skinning!
+    assert live_mobs["skinning:589"]["kills"] == 1 and live_mobs["skinning:589"]["kind"] == "skinning"
+
+    # 6. Toggle optional floating window, inspect UI state, switch views/filters/sorts, collapse & clear Live
+    lua.globals().SlashCmdList.GOLDPERHOUR("tracker")
+    assert ns.LootTrackerUI.IsShown() is True
+    assert db(lua)["lootTracker"]["shown"] is True
+    ui = ns.lootTrackerUi
+    assert "4 kills" in ui.summaryLeft.text and "3 mobs" in ui.summaryLeft.text, ui.summaryLeft.text
+
+    # Switch filter to "all" (includes skinning) -> 5 kills, 4 sources
+    lua.execute("NS.lootTrackerUi.filterBtn.scripts.OnClick(NS.lootTrackerUi.filterBtn)")
+    assert "5 kills" in ui.summaryLeft.text and "4 mobs" in ui.summaryLeft.text, ui.summaryLeft.text
+    # Switch back to "mob"
+    lua.execute("NS.lootTrackerUi.filterBtn.scripts.OnClick(NS.lootTrackerUi.filterBtn)")
+    assert "4 kills" in ui.summaryLeft.text
+
+    # Switch to Feed (recent kills) view & back to Grouped
+    lua.execute("NS.lootTrackerUi.viewBtns[2].scripts.OnClick(NS.lootTrackerUi.viewBtns[2])")
+    assert db(lua)["lootTracker"]["view"] == "recent"
+    lua.execute("NS.lootTrackerUi.viewBtns[1].scripts.OnClick(NS.lootTrackerUi.viewBtns[1])")
+    assert db(lua)["lootTracker"]["view"] == "grouped"
+
+    # Collapse a mob card & right-click remove a single mob from Live
+    lua.execute("NS.lootTrackerUi.headers[1].scripts.OnClick(NS.lootTrackerUi.headers[1], 'LeftButton')")
+    assert len(db(lua)["lootTracker"]["collapsed"]) == 1
+    lua.execute("NS.lootTrackerUi.headers[1].scripts.OnClick(NS.lootTrackerUi.headers[1], 'RightButton')")
+    assert len(db(lua)["lootTracker"]["live"]["mobs"]) == 3  # 1 removed from live
+
+    # Clear Live tracker -> Live is empty, but persistent daily history in Stats is untouched!
+    lua.globals().SlashCmdList.GOLDPERHOUR("tracker clear")
+    assert len(db(lua)["lootTracker"]["live"]["mobs"]) == 0
+    assert "0 kills" in ui.summaryLeft.text
+    today_mobs = next(iter(db(lua)["daily"].values()))["mobs"]
+    assert today_mobs["mob:589"]["kills"] == 2 and today_mobs["mob:504"]["kills"] == 1
+
+    # 7. Stats Dashboard -> Loot -> Loot Tracker ("mobs") history & mob drilldown
+    lua.globals().SlashCmdList.GOLDPERHOUR("mobs")
+    assert ns.Stats.IsShown() is True and ns.Stats.ActiveTab() == "loot"
+    # First row (sorted by value) is Defias Trapper (95250c)
+    assert "Defias Trapper" in ns.statsUi.rows[1].cols[1].text
+    assert ns.statsUi.rows[1].cols[2].text == "1"
+    # Click row 1 to drill down into Defias Trapper's drop table (Coins + Epic BoE Ring + Broken Fang)
+    lua.execute("NS.statsUi.rows[1].scripts.OnClick(NS.statsUi.rows[1])")
+    assert "Coins" in ns.statsUi.rows[1].cols[1].text
+    assert "Epic BoE Ring" in ns.statsUi.rows[2].cols[1].text
+    assert "Broken Fang" in ns.statsUi.rows[3].cols[1].text
+    # Click "< All Mobs" back button
+    lua.execute("NS.statsUi.mobBtns.back.scripts.OnClick(NS.statsUi.mobBtns.back)")
+    assert "Defias Trapper" in ns.statsUi.rows[1].cols[1].text
+
+    # Hide tracker via slash command
+    lua.globals().SlashCmdList.GOLDPERHOUR("tracker hide")
+    assert ns.LootTrackerUI.IsShown() is False
+    print("ok test_mob_loot_tracker_window_and_stats")
+
+
 def test_toc():
     fields, files = toc()
     assert fields["Interface"] == "16001" and re.fullmatch(r"\d+\.\d+\.\d+", fields["Version"]), fields
@@ -1449,6 +1638,7 @@ if __name__ == "__main__":
     test_window_and_stats_frame()
     test_global_and_session_per_hour_metrics()
     test_session_history_naming_and_categories()
+    test_mob_loot_tracker_window_and_stats()
     test_edge_cases_and_fixes()
     test_capture()
     test_toc()

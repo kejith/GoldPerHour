@@ -2,11 +2,17 @@
 package-as: GoldPerHour
 enable-nolib-creation: no
 
+manual-changelog:
+  filename: .release-changelog.md
+  markup-type: markdown
+
 optional-dependencies:
   - auctionator
 
 ignore:
   - README.md
+  - CHANGELOG.md
+  - .release-changelog.md
   - CONTRIBUTING.md
   - GEMINI.md
   - logo.png

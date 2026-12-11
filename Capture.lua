@@ -11,7 +11,7 @@ local SETTLE_DELAY = 0.25   -- wait for layout & textures to render before firin
 local MIN_SHOT_GAP = 1.25   -- WoWScrnShot_MMDDYY_HHMMSS.png has 1-second filename granularity
 local EVENT_TIMEOUT = 4.0   -- fallback if SCREENSHOT_SUCCEEDED/FAILED never fires
 
-local DEFAULT_VIEWS = { "hud", "overview", "rates", "wealth", "loot", "ah", "cashflow", "settings" }
+local DEFAULT_VIEWS = { "hud", "tracker", "overview", "rates", "wealth", "loot", "ah", "cashflow", "settings" }
 local VALID_VIEWS = {}
 for _, v in ipairs(DEFAULT_VIEWS) do VALID_VIEWS[v] = true end
 
@@ -100,6 +100,13 @@ local function restore(s)
     if ns.hudFrame then
         ns.hudFrame:SetShown(s.hudWasShown)
     end
+    if ns.LootTrackerUI then
+        if s.trackerWasShown then
+            ns.LootTrackerUI.Show()
+        else
+            ns.LootTrackerUI.Hide()
+        end
+    end
 end
 
 local function finish(cancelled)
@@ -153,10 +160,21 @@ end
 local function showView(view)
     if view == "hud" then
         if ns.Stats then ns.Stats.Hide() end
+        if ns.LootTrackerUI then ns.LootTrackerUI.Hide() end
         if ns.hudFrame then ns.hudFrame:Show() end
         return ns.hudFrame
     end
+    if view == "tracker" then
+        if ns.Stats then ns.Stats.Hide() end
+        if ns.hudFrame then ns.hudFrame:Hide() end
+        if ns.LootTrackerUI then
+            ns.LootTrackerUI.Show()
+            return ns.LootTrackerUI.GetFrame()
+        end
+        return nil
+    end
     if ns.hudFrame then ns.hudFrame:Hide() end
+    if ns.LootTrackerUI then ns.LootTrackerUI.Hide() end
     if ns.Stats then
         ns.Stats.Show(view)
         return ns.Stats.GetFrame and ns.Stats.GetFrame() or (ns.statsUi and ns.statsUi.frame)
@@ -271,6 +289,7 @@ function Capture.Start(arg)
         token = 0,
         prevFormat = prevFormat,
         hudWasShown = ns.hudFrame and ns.hudFrame:IsShown() or false,
+        trackerWasShown = ns.LootTrackerUI and ns.LootTrackerUI.IsShown and ns.LootTrackerUI.IsShown() or false,
         statsWasShown = ns.Stats and ns.Stats.IsShown and ns.Stats.IsShown() or false,
         prevStatsTab = ns.Stats and ns.Stats.ActiveTab and ns.Stats.ActiveTab() or "overview",
         manifest = {

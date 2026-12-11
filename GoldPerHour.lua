@@ -44,11 +44,12 @@ local running, startedAt = false, 0
 local sessionGen = 0
 local debug = false
 local lastMoney
-local loot = { open = false, anyCleared = false, category = nil, moneyUntil = 0, slots = {} }
+local loot = { open = false, anyCleared = false, isFromItem = false, category = nil, moneyUntil = 0, slots = {}, moneySlots = {}, windowSources = {} }
 local lastToggleRunning = nil
 local lastBarKey = nil
 
 local SLOT_ITEM = Enum.LootSlotType and Enum.LootSlotType.Item or 1
+local SLOT_MONEY = Enum.LootSlotType and Enum.LootSlotType.Money or 2
 
 local function Print(...)
     print("|cffffd100GoldPerHour:|r", ...)
@@ -361,9 +362,25 @@ local statsButton = IconButton(TEXTURE.stats)
 statsButton:SetSize(15, 15)
 statsButton:SetPoint("RIGHT", toggleButton, "LEFT", -2, 0)
 
+local trackerButton = CreateFrame("Button", nil, frame)
+trackerButton:SetSize(16, 16)
+trackerButton:SetPoint("RIGHT", statsButton, "LEFT", -3, 0)
+trackerButton:SetHighlightTexture(TEXTURE.highlight, "ADD")
+local trackerActive = trackerButton:CreateTexture(nil, "BACKGROUND")
+trackerActive:SetAllPoints()
+trackerActive:SetColorTexture(1, 0.82, 0, 0.25)
+trackerActive:Hide()
+trackerButton.activeBg = trackerActive
+local trackerTex = trackerButton:CreateTexture(nil, "ARTWORK")
+trackerTex:SetSize(14, 14)
+trackerTex:SetPoint("CENTER")
+trackerTex:SetTexture("Interface\\Icons\\INV_Misc_Bag_08")
+trackerTex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+trackerButton.icon = trackerTex
+
 local eyeButton = CreateFrame("Button", nil, frame)
 eyeButton:SetSize(16, 16)
-eyeButton:SetPoint("RIGHT", statsButton, "LEFT", -3, 0)
+eyeButton:SetPoint("RIGHT", trackerButton, "LEFT", -2, 0)
 eyeButton:SetHighlightTexture(TEXTURE.highlight, "ADD")
 local eyeActive = eyeButton:CreateTexture(nil, "BACKGROUND")
 eyeActive:SetAllPoints()
@@ -1451,6 +1468,9 @@ Refresh = function()
     end
     titleIcon:SetDesaturated(not activeIcon)
     resetButton:SetEnabled(hasSession)
+    if trackerButton and trackerButton.activeBg then
+        trackerButton.activeBg:SetShown(ns.LootTrackerUI and ns.LootTrackerUI.IsShown() or false)
+    end
 
     if tooltip.owner and GameTooltip:IsOwned(tooltip.owner) then FillTooltip() end
 end
@@ -1488,11 +1508,17 @@ function ns.ApplyLanguage()
     if StaticPopupDialogs and StaticPopupDialogs["GOLDPERHOUR_DELETE_SESSION"] then
         StaticPopupDialogs["GOLDPERHOUR_DELETE_SESSION"].text = L.deleteSessionConfirm
     end
+    if StaticPopupDialogs and StaticPopupDialogs["GOLDPERHOUR_CLEAR_TRACKER"] then
+        StaticPopupDialogs["GOLDPERHOUR_CLEAR_TRACKER"].text = L.trackerClearConfirm
+    end
     if filterMenu then
         filterMenu:ApplyLanguage()
     end
     if ns.Stats and ns.Stats.ApplyLanguage then
         ns.Stats.ApplyLanguage()
+    end
+    if ns.LootTrackerUI and ns.LootTrackerUI.ApplyLanguage then
+        ns.LootTrackerUI.ApplyLanguage()
     end
     Refresh()
 end
@@ -1715,6 +1741,19 @@ StaticPopupDialogs["GOLDPERHOUR_DELETE_SESSION"] = {
     preferredIndex = 3,
 }
 
+StaticPopupDialogs["GOLDPERHOUR_CLEAR_TRACKER"] = {
+    text = L.trackerClearConfirm,
+    button1 = YES,
+    button2 = NO,
+    OnAccept = function()
+        if ns.LootTracker then ns.LootTracker.ClearLive() end
+    end,
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+    preferredIndex = 3,
+}
+
 ---------------------------------------------------------------------------
 -- Crediting (always-on ledger + optional live session)
 ---------------------------------------------------------------------------
@@ -1747,7 +1786,7 @@ local function CreditSessionItem(category, id, link, quality, quantity, value, v
     Refresh()
 end
 
-local function HandleLootItem(category, link, quantity, creditSession)
+local function HandleLootItem(category, link, quantity, creditSession, sources, isFromItem)
     local item = Item:CreateFromItemLink(link)
     if item:IsItemEmpty() then return end
     local zone = Where()
@@ -1760,6 +1799,9 @@ local function HandleLootItem(category, link, quantity, creditSession)
         local value = unit * quantity
         local vendorValue = vendorUnit * quantity
         ns.Ledger.RecordLootItem(category, id, link, name, quality, quantity, value, vendorValue, source, zone, charKey)
+        if ns.LootTracker and sources and #sources > 0 then
+            ns.LootTracker.RecordItemSources(sources, category, isFromItem, id, name, quality, quantity, unit, vendorUnit, zone)
+        end
         if creditSession and capturedGen == sessionGen then
             CreditSessionItem(category, id, link, quality, quantity, value, vendorValue, source, zone, true)
         else
@@ -1768,13 +1810,25 @@ local function HandleLootItem(category, link, quantity, creditSession)
     end)
 end
 
+local function AddWindowSources(target, seen, sources)
+    for _, s in ipairs(sources or {}) do
+        if s.guid and not seen[s.guid] then
+            seen[s.guid] = true
+            target[#target + 1] = { guid = s.guid, qty = 1 }
+        end
+    end
+end
+
 -- LOOT_READY and LOOT_OPENED both land here and may repeat, so this must be idempotent.
 local function SnapshotLoot(isFromItem)
     local slotCount = GetNumLootItems()
     if not loot.open then
         loot.open = true
         loot.anyCleared = false
+        loot.isFromItem = isFromItem and true or false
         wipe(loot.slots)
+        wipe(loot.moneySlots)
+        wipe(loot.windowSources)
         if not running and Setting("autoStart") then Start() end
         loot.category = ns.ClassifyLoot(slotCount, isFromItem)
         if debug then
@@ -1782,15 +1836,29 @@ local function SnapshotLoot(isFromItem)
         end
     elseif isFromItem and not loot.anyCleared then
         -- LOOT_OPENED carries isFromItem=true after LOOT_READY; refine before any slot is cleared.
+        loot.isFromItem = true
         loot.category = ns.ClassifyLoot(slotCount, true)
     end
+    local seenWindow = {}
+    for _, ws in ipairs(loot.windowSources) do
+        if ws.guid then seenWindow[ws.guid] = true end
+    end
     for slot = 1, slotCount do
-        if not loot.slots[slot] and GetLootSlotType(slot) == SLOT_ITEM then
+        local slotType = GetLootSlotType(slot)
+        local sources = ns.LootTracker and ns.LootTracker.ReadSlotSources(slot) or {}
+        AddWindowSources(loot.windowSources, seenWindow, sources)
+        if not loot.slots[slot] and slotType == SLOT_ITEM then
             local link = GetLootSlotLink(slot)
             local _, _, quantity = GetLootSlotInfo(slot)
             if link and not IsSecret(link) then
                 local qty = (not IsSecret(quantity) and type(quantity) == "number" and quantity > 0) and quantity or 1
-                loot.slots[slot] = { link = link, quantity = qty }
+                loot.slots[slot] = { link = link, quantity = qty, sources = sources }
+            end
+        elseif not loot.moneySlots[slot] and slotType == SLOT_MONEY then
+            local _, coinText = GetLootSlotInfo(slot)
+            local copper = ns.Ledger and ns.Ledger.ParseMoneyText and ns.Ledger.ParseMoneyText(coinText) or 0
+            if copper > 0 then
+                loot.moneySlots[slot] = { copper = copper, sources = sources }
             end
         end
     end
@@ -1835,8 +1903,10 @@ function handlers.ADDON_LOADED(name)
 
     ns.Wealth.Init(db)
     ns.Ledger.Init(db)
+    if ns.LootTracker then ns.LootTracker.Init(db) end
     if ns.Metrics then ns.Metrics.Init(db) end
     ns.Stats.Init(db)
+    if ns.LootTrackerUI then ns.LootTrackerUI.Init(db) end
 
     -- Apply saved language override (updates title, bars, reset popup, and dashboard).
     ns.ApplyLanguage()
@@ -2024,10 +2094,44 @@ end
 
 function handlers.LOOT_SLOT_CLEARED(slot)
     local entry = loot.slots[slot]
-    if not entry then return end
-    loot.slots[slot] = nil
-    loot.anyCleared = true
-    HandleLootItem(loot.category or ns.WorldCategory(), entry.link, entry.quantity, running)
+    if entry then
+        loot.slots[slot] = nil
+        loot.anyCleared = true
+        HandleLootItem(loot.category or ns.WorldCategory(), entry.link, entry.quantity, running, entry.sources, loot.isFromItem)
+        return
+    end
+    local moneyEntry = loot.moneySlots[slot]
+    if moneyEntry then
+        loot.moneySlots[slot] = nil
+        loot.anyCleared = true
+        if ns.LootTracker then
+            ns.LootTracker.RecordSlotMoney(moneyEntry.sources, moneyEntry.copper, loot.category or ns.WorldCategory(), loot.isFromItem, Where())
+        end
+    end
+end
+
+function handlers.PLAYER_TARGET_CHANGED()
+    if ns.LootTracker then ns.LootTracker.ObserveUnit("target") end
+end
+
+function handlers.UPDATE_MOUSEOVER_UNIT()
+    if ns.LootTracker then ns.LootTracker.ObserveMouseover() end
+end
+
+function handlers.NAME_PLATE_UNIT_ADDED(unit)
+    if ns.LootTracker then ns.LootTracker.ObserveUnit(unit) end
+end
+
+function handlers.PLAYER_SOFT_INTERACT_CHANGED()
+    if ns.LootTracker then ns.LootTracker.ObserveUnit("softinteract") end
+end
+
+function handlers.PARTY_KILL(_, targetGUID)
+    if ns.LootTracker then ns.LootTracker.OnUnitEventGuid(targetGUID) end
+end
+
+function handlers.UNIT_DIED(unitGUID)
+    if ns.LootTracker then ns.LootTracker.OnUnitEventGuid(unitGUID) end
 end
 
 function handlers.LOOT_CLOSED()
@@ -2223,6 +2327,14 @@ statsButton:SetScript("OnEnter", function(self)
 end)
 statsButton:SetScript("OnLeave", HideTooltip)
 
+trackerButton:SetScript("OnClick", function()
+    if ns.LootTrackerUI then ns.LootTrackerUI.Toggle() end
+end)
+trackerButton:SetScript("OnEnter", function(self)
+    ButtonTooltip(self, L.trackerTitle, L.trackerTip, "/gph tracker")
+end)
+trackerButton:SetScript("OnLeave", HideTooltip)
+
 eyeButton:SetScript("OnClick", function()
     GameTooltip:Hide()
     filterMenu:Toggle()
@@ -2329,6 +2441,22 @@ SlashCmdList.GOLDPERHOUR = function(msg)
         ns.Stats.Show("ah")
     elseif cmd == "loot" then
         ns.Stats.Show("loot")
+    elseif cmd == "mobs" then
+        ns.Stats.Show("loot", "mobs")
+    elseif cmd == "tracker" then
+        local sub = (arg or ""):lower()
+        if sub == "show" or sub == "open" then
+            if ns.LootTrackerUI then ns.LootTrackerUI.Show() end
+        elseif sub == "hide" or sub == "close" then
+            if ns.LootTrackerUI then ns.LootTrackerUI.Hide() end
+        elseif sub == "reset" or sub == "clear" then
+            if ns.LootTracker then
+                ns.LootTracker.ClearLive()
+                Print(L.trackerCleared)
+            end
+        else
+            if ns.LootTrackerUI then ns.LootTrackerUI.Toggle() end
+        end
     elseif cmd == "history" or cmd == "sessions" then
         ns.Stats.Show("loot", "sessions")
     elseif cmd == "cashflow" then

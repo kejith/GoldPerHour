@@ -503,6 +503,9 @@ function Ledger.OnChatMsgMoney(text, lootState, onSessionMoney)
     local zone = ns.Where()
     local charKey = ns.CharKey()
     Ledger.RecordLootMoney(cat, copper, zone, charKey)
+    if inLootWindow and ns.LootTracker and ns.LootTracker.OnFallbackLootMoney then
+        ns.LootTracker.OnFallbackLootMoney(cat, copper, lootState.windowSources, lootState.isFromItem, zone)
+    end
     if onSessionMoney then onSessionMoney(cat, copper) end
 end
 
@@ -665,6 +668,9 @@ function Ledger.OnPlayerMoney(delta, lootState, onSessionMoney)
         local zone = ns.Where()
         local charKey = ns.CharKey()
         Ledger.RecordLootMoney(lootState.category, delta, zone, charKey)
+        if ns.LootTracker and ns.LootTracker.OnFallbackLootMoney then
+            ns.LootTracker.OnFallbackLootMoney(lootState.category, delta, lootState.windowSources, lootState.isFromItem, zone)
+        end
         if onSessionMoney then onSessionMoney(lootState.category, delta) end
         return true
     end

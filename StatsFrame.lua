@@ -32,7 +32,7 @@ local TAB_LABEL_KEYS = {
     overview = "tabOverview", rates = "tabRates", wealth = "tabWealth", loot = "tabLoot",
     ah = "tabAh", cashflow = "tabCashflow", settings = "tabSettings",
 }
-local TAB_ALIAS = { today = "overview", history = "loot", perhour = "rates" }
+local TAB_ALIAS = { today = "overview", history = "loot", perhour = "rates", mobs = "loot", tracker = "loot" }
 local PERIODS = {
     { key = "today", labelKey = "periodToday" },
     { key = "7d", labelKey = "period7d" },
@@ -62,6 +62,8 @@ local ratesPeriod = "global"
 local wealthChar = nil
 local selectedHistoryId = nil
 local ratesHistoryId = nil
+local selectedMobKey = nil
+local mobFilterKind = "mob"
 local subView = { rates = "gold", loot = "items", ah = "sales", cashflow = "cats" }
 local scrollOffset = 0
 local currentRows = {}
@@ -77,6 +79,7 @@ local lastSeriesChart = nil
 local tabButtons, periodButtons, subButtons, kpiCards, tablePanel, headerBar, headerCols, rowFrames
 local scrollTrack, scrollThumb, footLeft, footRight, titleFS, titleSub, chartBox, settingsBox
 local sessionBar, sessionBarBtns
+local mobBar, mobBarBtns
 
 
 local function ClampSize(w, h)
@@ -1115,6 +1118,85 @@ local function BuildRunTooltip(r)
     end
 end
 
+local function UpdateMobBar(shown, isDetail)
+    if not mobBar then return end
+    if not shown then
+        mobBar:Hide()
+        return
+    end
+    local L = ns.L
+    local b = mobBarBtns
+    b.back.label:SetText(L.trackerBackMobs)
+    b.filter.label:SetText(mobFilterKind == "mob" and L.trackerFilterMobs or L.trackerFilterAll)
+    b.filter:setActive(mobFilterKind == "all")
+    b.open.label:SetText(L.trackerOpenWindow)
+
+    local x = 0
+    for _, spec in ipairs({
+        { btn = b.back, w = 104, shown = isDetail },
+        { btn = b.filter, w = 104, shown = not isDetail },
+        { btn = b.open, w = 136, shown = true },
+    }) do
+        if spec.shown then
+            spec.btn:ClearAllPoints()
+            spec.btn:SetSize(spec.w, 20)
+            spec.btn:SetPoint("LEFT", mobBar, "LEFT", x, 0)
+            spec.btn:Show()
+            x = x + spec.w + 6
+        else
+            spec.btn:Hide()
+        end
+    end
+    mobBar:Show()
+end
+
+local function FormatMobRate(val)
+    if not val or val <= 0 then return "0" end
+    if val >= 10 then return ("%.1f"):format(val) end
+    return ("%.2f"):format(val)
+end
+
+local function MobKindTag(kind)
+    local L = ns.L
+    if kind == "skinning" then return L.skinning end
+    if kind == "pickpocket" then return L.pickpocket end
+    if kind == "engineering" then return L.engineering end
+    if kind == "object" then return L.trackerObject end
+    if kind == "container" then return L.trackerContainer end
+    return nil
+end
+
+local function BuildMobTooltip(m)
+    return function()
+        local L = ns.L
+        GameTooltip:SetText(m.name or "?", 1, 0.82, 0)
+        local tag = MobKindTag(m.kind)
+        if tag then GameTooltip:AddLine(tag, 0.55, 0.78, 1) end
+        if m.zone and m.zone ~= "" then
+            GameTooltip:AddDoubleLine(L.statsZone, m.zone, 0.75, 0.75, 0.75, 0.95, 0.92, 0.87)
+        end
+        GameTooltip:AddDoubleLine(L.trackerKills, tostring(m.kills or 0), 0.75, 0.75, 0.75, 1, 1, 1)
+        GameTooltip:AddDoubleLine(L.statsTotal, ns.Money(m.val or 0), 0.75, 0.75, 0.75, 1, 0.82, 0)
+        GameTooltip:AddDoubleLine(L.trackerAvgKill, ns.Money(m.avgPerKill or 0), 0.75, 0.75, 0.75, 1, 1, 1)
+        if (m.coin or 0) > 0 then
+            GameTooltip:AddDoubleLine(L.coins, ns.Money(m.coin), 0.75, 0.75, 0.75, 1, 1, 1)
+        end
+        local items = m.itemList or {}
+        if #items > 0 then
+            local kills = (m.kills and m.kills > 0) and m.kills or 1
+            GameTooltip:AddLine(" ")
+            for idx = 1, math.min(#items, 10) do
+                local it = items[idx]
+                local qty = (" x%d (%s/k)"):format(it.n or 0, FormatMobRate((it.n or 0) / kills))
+                GameTooltip:AddDoubleLine(ItemText(it.id, it.name, it.q) .. ColorText("a8998a", qty),
+                    ns.Money(it.v or 0), 1, 1, 1, 1, 1, 1)
+            end
+        end
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine(L.trackerMobHint, 0.6, 0.6, 0.6)
+    end
+end
+
 local function RenderLoot()
     local L = ns.L
     chartBox:Hide()
@@ -1127,14 +1209,124 @@ local function RenderLoot()
     local view = subView.loot or "items"
     SetSubButtons({
         { key = "items", label = L.subTopItems },
+        { key = "mobs", label = L.subMobs },
         { key = "zones", label = L.subZones },
         { key = "runs", label = L.subRuns },
         { key = "drops", label = L.subDrops },
         { key = "sessions", label = L.subSessions },
-    }, view, function(k) subView.loot = k end)
+    }, view, function(k)
+        subView.loot = k
+        if k ~= "mobs" then selectedMobKey = nil end
+    end)
 
     local p = AggregatePeriod(activePeriod)
-    local _, cutoffTs = PeriodCutoffs(activePeriod)
+    local cutoffDay, cutoffTs = PeriodCutoffs(activePeriod)
+
+    local list = {}
+    local tableTop = CONTENT_TOP - KPI_H - 10
+
+    if view == "mobs" then
+        local scope = (activePeriod == "all") and "all" or "daily"
+        local mobs, summary = {}, { totalKills = 0, uniqueMobs = 0, totalValue = 0, totalCoin = 0, totalVendor = 0 }
+        if ns.LootTracker and ns.LootTracker.Aggregate then
+            mobs, summary = ns.LootTracker.Aggregate(scope, mobFilterKind, cutoffDay)
+            ns.LootTracker.SortMobs(mobs, "value")
+        end
+
+        local detailMob = nil
+        if selectedMobKey then
+            for _, m in ipairs(mobs) do
+                if m.key == selectedMobKey then detailMob = m break end
+            end
+            if not detailMob then selectedMobKey = nil end
+        end
+
+        if detailMob then
+            local kills = (detailMob.kills and detailMob.kills > 0) and detailMob.kills or 1
+            SetKpi(1, detailMob.name or "?", tostring(detailMob.kills or 0) .. " " .. L.trackerKills, detailMob.zone or "")
+            SetKpi(2, L.statsTotal, ns.Money(detailMob.val or 0), L.trackerAvgKill .. ": " .. ns.Money(detailMob.avgPerKill or 0))
+            SetKpi(3, L.coins, ns.Money(detailMob.coin or 0), L.vendorGuaranteed .. ": " .. ns.Money(detailMob.vval or 0))
+            SetKpi(4, L.trackerItemsVal, ns.Money(detailMob.itemVal or 0), tostring(#(detailMob.itemList or {})) .. " " .. L.statsItem)
+
+            if (detailMob.coin or 0) > 0 then
+                list[#list + 1] = {
+                    cells = {
+                        ("|TInterface\\Icons\\INV_Misc_Coin_01:15:15:0:0:64:64:4:60:4:60|t ") .. ColorText("ffd100", L.coins),
+                        "-",
+                        ns.Money((detailMob.coin or 0) / kills),
+                        ns.Money(detailMob.coin or 0),
+                        ColorText("a8998a", ns.Money(detailMob.coin or 0)),
+                    },
+                }
+            end
+            for _, it in ipairs(detailMob.itemList or {}) do
+                list[#list + 1] = {
+                    itemID = it.id,
+                    cells = {
+                        ItemText(it.id, it.name, it.q),
+                        tostring(it.n or 0),
+                        FormatMobRate((it.n or 0) / kills),
+                        ns.Money(it.v or 0),
+                        ColorText("a8998a", ns.Money(it.vv or 0)),
+                    },
+                }
+            end
+            UpdateMobBar(true, true)
+            ConfigureTable(tableTop, {
+                { label = L.statsItem, w = 0.40, align = "LEFT" },
+                { label = L.statsCount, w = 0.10, align = "RIGHT" },
+                { label = L.trackerPerKill, w = 0.14, align = "RIGHT" },
+                { label = L.statsValue, w = 0.18, align = "RIGHT" },
+                { label = L.statsVendor, w = 0.18, align = "RIGHT" },
+            }, list)
+            footLeft:SetText("")
+            return
+        end
+
+        local topMob = mobs[1]
+        SetKpi(1, L.lootTotal, ns.Money(summary.totalValue), L.coins .. ": " .. ns.Money(summary.totalCoin))
+        SetKpi(2, L.trackerKills, tostring(summary.totalKills), L.trackerUniqueMobs .. ": " .. tostring(summary.uniqueMobs))
+        SetKpi(3, L.trackerAvgKill,
+            summary.totalKills > 0 and ns.Money(summary.totalValue / summary.totalKills) or ColorText("75695c", "--"),
+            L.vendorGuaranteed .. ": " .. ns.Money(summary.totalVendor))
+        SetKpi(4, L.trackerTopMob, topMob and topMob.name or ColorText("75695c", "--"),
+            topMob and ns.Money(topMob.val) or "")
+
+        for _, m in ipairs(mobs) do
+            local tag = MobKindTag(m.kind)
+            local nameCell = m.name or "?"
+            if tag then nameCell = nameCell .. " " .. ColorText("66b8ff", "[" .. tag .. "]") end
+            local share = summary.totalValue > 0 and ((m.val or 0) / summary.totalValue) or 0
+            list[#list + 1] = {
+                barShare = share,
+                onClick = function()
+                    selectedMobKey = m.key
+                    scrollOffset = 0
+                    Stats.Refresh()
+                end,
+                onTooltip = BuildMobTooltip(m),
+                cells = {
+                    nameCell,
+                    tostring(m.kills or 0),
+                    (m.coin or 0) > 0 and ns.Money(m.coin) or ColorText("75695c", "-"),
+                    (m.itemVal or 0) > 0 and ns.Money(m.itemVal) or ColorText("75695c", "-"),
+                    ns.Money(m.val or 0),
+                    ns.Money(m.avgPerKill or 0),
+                },
+            }
+        end
+        UpdateMobBar(true, false)
+        ConfigureTable(tableTop, {
+            { label = L.trackerMob, w = 0.34, align = "LEFT" },
+            { label = L.trackerKills, w = 0.08, align = "RIGHT" },
+            { label = L.coins, w = 0.14, align = "RIGHT" },
+            { label = L.trackerItemsVal, w = 0.14, align = "RIGHT" },
+            { label = L.statsTotal, w = 0.15, align = "RIGHT" },
+            { label = L.trackerAvgKill, w = 0.15, align = "RIGHT" },
+        }, list)
+        footLeft:SetText("")
+        return
+    end
 
     local filteredRuns = {}
     if db.activeRun and (db.activeRun.started or 0) >= cutoffTs then
@@ -1166,8 +1358,6 @@ local function RenderLoot()
     SetKpi(3, L.subRuns, tostring(#filteredRuns), "")
     SetKpi(4, L.statsDrops, tostring(#filteredDrops), "")
 
-    local list = {}
-    local tableTop = CONTENT_TOP - KPI_H - 10
     if view == "items" then
         local items = {}
         for _, it in pairs(p.items) do items[#items + 1] = it end
@@ -1588,6 +1778,13 @@ local function BuildSettingsBox(parent)
     end
 
     AddCheck("setShown", function() return not db.hidden end, function(v) db.hidden = not v or nil end)
+    AddCheck("setTrackerShown",
+        function() return ns.LootTrackerUI and ns.LootTrackerUI.IsShown() end,
+        function(v)
+            if ns.LootTrackerUI then
+                if v then ns.LootTrackerUI.Show() else ns.LootTrackerUI.Hide() end
+            end
+        end)
     AddCheck("setResume", function() return ns.Setting("resumeAfterReload") end, function(v) db.settings.resumeAfterReload = v end)
     AddCheck("setAutoStart", function() return ns.Setting("autoStart") end, function(v) db.settings.autoStart = v end)
     AddCheck("setTrackAlways", function() return ns.Setting("trackAlways") end, function(v) db.settings.trackAlways = v end)
@@ -1877,6 +2074,30 @@ local function BuildSessionBar()
         end
     end)
     sessionBarBtns = { graphs = btnGraphs, rename = btnRename, cat = btnCat, del = btnDel }
+end
+
+local function BuildMobBar()
+    mobBar = CreateFrame("Frame", nil, frame)
+    mobBar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", PAD, 7)
+    mobBar:SetSize(460, 20)
+    mobBar:Hide()
+    local btnBack = flatButton(mobBar, "ghost")
+    local btnFilter = flatButton(mobBar, "ghost")
+    local btnOpen = flatButton(mobBar, "primary")
+    btnBack:SetScript("OnClick", function()
+        selectedMobKey = nil
+        scrollOffset = 0
+        Stats.Refresh()
+    end)
+    btnFilter:SetScript("OnClick", function()
+        mobFilterKind = (mobFilterKind == "mob") and "all" or "mob"
+        scrollOffset = 0
+        Stats.Refresh()
+    end)
+    btnOpen:SetScript("OnClick", function()
+        if ns.LootTrackerUI then ns.LootTrackerUI.Show() end
+    end)
+    mobBarBtns = { back = btnBack, filter = btnFilter, open = btnOpen }
 end
 
 local function BuildFrame()
@@ -2255,14 +2476,16 @@ local function BuildFrame()
     footRight:SetJustifyH("RIGHT")
     footRight:SetTextColor(THEME.muted[1], THEME.muted[2], THEME.muted[3])
 
-    -- Contextual session action bar (docked in footer when a session is selected in History or Rates)
+    -- Contextual session & mob tracker action bars (docked in footer)
     BuildSessionBar()
+    BuildMobBar()
 
     BuildGrip()
 
     ns.statsUi = {
         frame = frame, tabs = tabButtons, kpis = kpiCards, rows = rowFrames,
         chart = chartBox, settings = settingsBox, sessionBar = sessionBar, sessionBtns = sessionBarBtns,
+        mobBar = mobBar, mobBtns = mobBarBtns,
     }
 end
 
@@ -2298,6 +2521,7 @@ function Stats.Refresh()
     local charMoney = ns.Wealth.CharMoney()
     titleSub:SetText(ns.L.wealthChar .. ": " .. ns.Money(charMoney) .. "   |   " .. ns.L.wealthAccount .. ": " .. ns.Money(accTotal))
     footRight:SetText("GoldPerHour " .. tostring(db.version or ""))
+    UpdateMobBar(false)
 
     RENDERERS[activeTab]()
 end

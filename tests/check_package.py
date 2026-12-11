@@ -13,7 +13,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 NAME = os.path.splitext(os.path.basename(glob.glob(os.path.join(ROOT, "*.toc"))[0]))[0]
 NOT_SHIPPED = (
     "tests/", "docs/", ".github/", "README.md", "CONTRIBUTING.md",
-    "GEMINI.md", "logo.png", "stylua.toml", ".pkgmeta", ".git",
+    "GEMINI.md", ".release-changelog.md", "logo.png", "stylua.toml", ".pkgmeta", ".git",
 )
 
 

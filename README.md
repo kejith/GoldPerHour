@@ -8,7 +8,8 @@ Addon for World of Warcraft: Forever (interface `16001`). Tracks **Gold, XP, Hon
 - **Always-on Global + Session dual-tracking:** Global background tracking runs automatically even when no session is started, so rates and graphs are always available. Starting a new session switches the HUD to the session while Global continues tracking uninterrupted in the background.
 - **11 dynamic loot & gathering categories:** Herbalism, Mining, Skinning, Fishing, Enchanting (Disenchant), Engineering, Pickpocket, Treasure, Dungeon, Raid, and Overworld — categories appear automatically once loot is recorded in them.
 - **Smart valuation:** Uses Auctionator market prices (with optional -5% AH cut, vendor floor, and minimum BoE gear threshold) or vendor prices as fallback. Poor-quality, quest, soulbound, and account-bound/Warbound items always count at vendor price. Values are locked at pickup time.
-- **Always-on history:** Records daily loot, XP, honor, reputation, farm zones, dungeon/raid runs, notable drops, auction house sales/purchases/pending payouts, cashflow, and account-wide wealth snapshots even when the live session timer is stopped.
+- **Always-on history:** Records daily loot, per-mob drops & kill counts, XP, honor, reputation, farm zones, dungeon/raid runs, notable drops, auction house sales/purchases/pending payouts, cashflow, and account-wide wealth snapshots even when the live session timer is stopped.
+- **RuneLite-style Mob Loot Tracker:** Optional floating window (`/gph tracker`) with collapsible per-mob cards, item icon grid, coin tile, recent kills feed, and multi-corpse AoE loot attribution, backed by persistent history in the dashboard (`/gph mobs`).
 - **Bilingual (EN / DE):** Follows the game client locale automatically, or can be switched live between English and German in Settings without `/reload`.
 
 ## Installation
@@ -21,7 +22,7 @@ The desktop app from [wow-tools-forever](https://github.com/kejith/wow-tools-for
 
 A compact movable meter in the style of Details!:
 
-- **Title bar:** Addon icon (grey while paused), "Gold per hour", plus buttons for Display & Filter (eye icon opening a multi-select menu for headline metric, metrics, and loot categories), Dashboard, Play/Pause, Reset (with confirmation), and Close.
+- **Title bar:** Addon icon (grey while paused), "Gold per hour", plus buttons for Display & Filter (eye icon opening a multi-select menu for headline metric, metrics, and loot categories), Loot Tracker (bag icon), Dashboard, Play/Pause, Reset (with confirmation), and Close.
 - **Single-line header:** Primary per-hour rate (Gold/XP/Honor/Rep) on the left, Session/Global total and running/paused clock on the right. Shows `--` during the first minute so early drops do not spike the rate.
 - **Dynamic metric & category bars:** Optional XP/h, Honor/h, and Reputation/h bars plus active loot categories sorted by gold value with icon, localized name, amount, and percentage share.
 - **Footer strip:** Today's loot total on the left and Account wealth on the right.
@@ -34,7 +35,7 @@ Movable, resizable (`740×500` to `1280×920`, Escape to close, right-click resi
 1. **Overview:** Account wealth, loot & vendor value, net cashflow, AH sales, and combined source breakdown.
 2. **Per Hour:** Dedicated interactive graphs and breakdowns for **Gold**, **XP**, **Honor**, and **Reputation** across Global (always-on), Session, 7 days, and 30 days.
 3. **Wealth:** Interactive line chart with hover tooltips, Warband/Account Bank & in-transit alt mail tracking, 24h/7d/30d deltas, and clickable per-character curves.
-4. **Loot & Spots:** Sub-views for Top Items, Farm Zones (with time & gold/h), Dungeon Runs (including active runs & drop tooltips), Top Drops, and archived Sessions (with retroactive naming, categories, deletion, and per-session 4-metric graphs).
+4. **Loot & Spots:** Sub-views for Top Items, Loot Tracker (per-mob kill & drop history with click drilldown and drop rates per kill), Farm Zones (with time & gold/h), Dungeon Runs (including active runs & drop tooltips), Top Drops, and archived Sessions (with retroactive naming, categories, deletion, and per-session 4-metric graphs).
 5. **Auction House:** Sales log and Top Sold items (with average unit price, 5% AH cut, net revenue, and pending mail / active listings).
 6. **Cashflow:** Breakdown by category, full transaction ledger, and daily balance table.
 7. **Settings:** Live toggles and cyclers for HUD visibility, XP/Honor/Rep HUD bars, HUD headline metric, `/reload` resume, auto-start, always-on tracking, Reset Global, -5% AH cut, vendor floor, price source, language (live switch), HUD scale, tooltip count, wealth interval, top-drop thresholds, and BoE AH floor.
@@ -52,6 +53,8 @@ Shift-clicking any item row in the dashboard inserts its item link into chat.
 | `/gph resetglobal` | Reset the always-on Global tracker for the current character |
 | `/gph show`, `/gph hide` | Show or hide the compact HUD |
 | `/gph stats` | Open or close the in-game dashboard |
+| `/gph tracker [show\|hide\|clear]` | Toggle, open, hide, or clear the optional RuneLite-style Mob Loot Tracker window |
+| `/gph mobs` | Open the dashboard directly on the Loot Tracker mob history sub-tab |
 | `/gph rates`, `/gph xp`, `/gph honor`, `/gph rep` | Open the Per Hour tab (or a specific metric graph directly) |
 | `/gph metric <gold\|xp\|honor\|rep>` | Switch the primary headline metric in the HUD |
 | `/gph wealth`, `/gph loot`, `/gph history`, `/gph ah`, `/gph cashflow`, `/gph settings` | Open the dashboard directly on that tab |
@@ -93,11 +96,11 @@ Texts live in `Locales.lua`. English is the default; additional locales only lis
 
 ## Releases
 
-Releases are automated via GitHub Actions. Raise `## Version:` in `GoldPerHour.toc` and push to `main`:
+Releases are automated via GitHub Actions. Raise `## Version:` in `GoldPerHour.toc`, add a matching `## [<version>] - YYYY-MM-DD` section to `CHANGELOG.md`, and push to `main`:
 
 1. CI runs `tests/test_addon.py`, builds the zip with the [BigWigs packager](https://github.com/BigWigsMods/packager), and checks it via `tests/check_package.py`.
 2. If the version has no tag yet, CI creates `v<version>` and triggers `release.yml`.
-3. `release.yml` publishes `GoldPerHour-v<version>.zip` to GitHub Releases and uploads to CurseForge (and Wago when configured). `.pkgmeta` defines excluded development files.
+3. `release.yml` extracts that version's section from `CHANGELOG.md` (or uses the optional `workflow_dispatch` `changelog` input, falling back to git commits if omitted) and publishes `GoldPerHour-v<version>.zip` with Markdown release notes to GitHub Releases and CurseForge (and Wago when configured). `.pkgmeta` defines excluded development files.
 
 ## License
 
