@@ -7,9 +7,10 @@ Addon for World of Warcraft: Forever (interface `16001`). Tracks **Gold, XP, Hon
 - **Gold, XP, Honor & Reputation per hour:** Tracks gold/h, XP/h (with mob vs. quest breakdown, rested XP & Time to Level), Honor/h (with Honorable Kills, BG/bonus breakdown & Forever PvP Rank progress), and Reputation/h (all factions automatically, with standing progress & ETA).
 - **Always-on Global + Session dual-tracking:** Global background tracking runs automatically even when no session is started, so rates and graphs are always available. Starting a new session switches the HUD to the session while Global continues tracking uninterrupted in the background.
 - **11 dynamic loot & gathering categories:** Herbalism, Mining, Skinning, Fishing, Enchanting (Disenchant), Engineering, Pickpocket, Treasure, Dungeon, Raid, and Overworld — categories appear automatically once loot is recorded in them.
-- **Smart valuation:** Uses Auctionator market prices (with optional -5% AH cut, vendor floor, and minimum BoE gear threshold) or vendor prices as fallback. Poor-quality, quest, soulbound, and account-bound/Warbound items always count at vendor price. Values are locked at pickup time.
-- **Always-on history:** Records daily loot, per-mob drops & kill counts, XP, honor, reputation, farm zones, dungeon/raid runs, notable drops, auction house sales/purchases/pending payouts, cashflow, and account-wide wealth snapshots even when the live session timer is stopped.
+- **Smart multi-source valuation (`Auto (Freshest)`):** Integrates up to **11 auction house price sources** — Auctionator, TradeSkillMaster (v4 & v3), RECrystallize, Aux, AuctionDB, Auctioneer, WoWToolsForever SyncHistory, Oribos Exchange, The Undermine Journal, AuctionLite, and `GetAuctionBuyout` — with vendor fallback, per-item manual price overrides/blacklisting (`/gph price`, `/gph ignore`), optional -5% AH cut, vendor floor, and minimum BoE gear threshold. In `Auto` mode, conflicts are resolved freshness-first (preferring the most recent scan timestamps and filtering >3× price outliers via median). Poor-quality, quest, soulbound, and account-bound/Warbound items always count at vendor price. Values are locked at pickup time.
+- **Always-on history, expenses & lockouts:** Records daily loot, per-mob drops & kill counts (with smart prefix/suffix mob grouping), XP, honor, reputation, farm zones, dungeon/raid runs, **5/hour & 30/24h instance lockout tracking** (with optional `/resetinstances` party/raid announce), **session expenses & Net Profit/h**, notable drops (with sound + visual toast alerts), AFK/idle auto-pause, auction house sales/purchases/pending payouts, cashflow, and account-wide wealth snapshots even when the live session timer is stopped.
 - **RuneLite-style Mob Loot Tracker:** Optional floating window (`/gph tracker`) with collapsible per-mob cards, item icon grid, coin tile, recent kills feed, and multi-corpse AoE loot attribution, backed by persistent history in the dashboard (`/gph mobs`).
+- **HUD & Integrations:** Supports HUD lock, hover auto-hide buttons, compact 1-line mode, optional Dark Stone HUD theme, Addon Compartment, optional draggable minimap button, LibDataBroker (`LDB`) feed, and Blizzard Settings integration.
 - **Bilingual (EN / DE):** Follows the game client locale automatically, or can be switched live between English and German in Settings without `/reload`.
 
 ## Installation
@@ -35,10 +36,10 @@ Movable, resizable (`740×500` to `1280×920`, Escape to close, right-click resi
 1. **Overview:** Account wealth, loot & vendor value, net cashflow, AH sales, and combined source breakdown.
 2. **Per Hour:** Dedicated interactive graphs and breakdowns for **Gold**, **XP**, **Honor**, and **Reputation** across Global (always-on), Session, 7 days, and 30 days.
 3. **Wealth:** Interactive line chart with hover tooltips, Warband/Account Bank & in-transit alt mail tracking, 24h/7d/30d deltas, and clickable per-character curves.
-4. **Loot & Spots:** Sub-views for Top Items, Loot Tracker (per-mob kill & drop history with click drilldown and drop rates per kill), Farm Zones (with time & gold/h), Dungeon Runs (including active runs & drop tooltips), Top Drops, and archived Sessions (with retroactive naming, categories, deletion, and per-session 4-metric graphs).
+4. **Loot & Spots:** Sub-views for Top Items, Loot Tracker (per-mob kill & drop history with click drilldown and drop rates per kill), Farm Zones (with time & gold/h), Dungeon Runs (including active runs, 5/h & 30/24h lockout status & drop tooltips), Top Drops, and archived Sessions (with retroactive naming, categories, **Resume archived session**, Net Profit/h, deletion, CSV export, chat summary report, and per-session 4-metric graphs). All tables support inline search and clickable column sorting.
 5. **Auction House:** Sales log and Top Sold items (with average unit price, 5% AH cut, net revenue, and pending mail / active listings).
 6. **Cashflow:** Breakdown by category, full transaction ledger, and daily balance table.
-7. **Settings:** Live toggles and cyclers for HUD visibility, XP/Honor/Rep HUD bars, HUD headline metric, `/reload` resume, auto-start, always-on tracking, Reset Global, -5% AH cut, vendor floor, price source, language (live switch), HUD scale, tooltip count, wealth interval, top-drop thresholds, and BoE AH floor.
+7. **Settings:** Scrollable settings panel with live toggles and cyclers for HUD visibility, Gold/XP/Honor/Rep HUD bars, HUD headline metric, HUD lock/compact/auto-hide/Dark Stone theme, optional minimap button, `/reload` resume, auto-start, AFK & idle auto-pause, notable drop sound/toast alerts, ResetInstances announce, always-on tracking, Reset Global, -5% AH cut, vendor floor, multi-source price selector, active item overrides summary & reset, language (live switch), HUD scale, tooltip count, wealth interval, top-drop thresholds, and BoE AH floor.
 
 Shift-clicking any item row in the dashboard inserts its item link into chat.
 
@@ -51,13 +52,18 @@ Shift-clicking any item row in the dashboard inserts its item link into chat.
 | `/gph reset` | Archive the session to history and start over |
 | `/gph name <text>`, `/gph cat <category>` | Name or categorize the active (or latest archived) session |
 | `/gph resetglobal` | Reset the always-on Global tracker for the current character |
-| `/gph show`, `/gph hide` | Show or hide the compact HUD |
+| `/gph show`, `/gph hide`, `/gph lock` | Show, hide, or lock/unlock the compact HUD |
 | `/gph stats` | Open or close the in-game dashboard |
 | `/gph tracker [show\|hide\|clear]` | Toggle, open, hide, or clear the optional RuneLite-style Mob Loot Tracker window |
 | `/gph mobs` | Open the dashboard directly on the Loot Tracker mob history sub-tab |
 | `/gph rates`, `/gph xp`, `/gph honor`, `/gph rep` | Open the Per Hour tab (or a specific metric graph directly) |
 | `/gph metric <gold\|xp\|honor\|rep>` | Switch the primary headline metric in the HUD |
 | `/gph wealth`, `/gph loot`, `/gph history`, `/gph ah`, `/gph cashflow`, `/gph settings` | Open the dashboard directly on that tab |
+| `/gph price <itemLink\|ID> <gold\|vendor\|reset>` | Override or reset valuation for a specific item |
+| `/gph ignore <itemLink\|ID>` / `/gph overrides` | Blacklist an item (0c) or list all active item price overrides |
+| `/gph sources` | Show detected AH price addons and current price source mode |
+| `/gph lockouts` | Print current 5/hour and 30/24h instance lockout counters |
+| `/gph export` / `/gph report [say\|party\|raid\|guild]` | Open CSV export modal or post a session summary to chat |
 | `/gph herbid <spellID>`, `/gph miningid <spellID>` | Count an additional spell as herbalism or mining |
 | `/gph debug` | Toggle diagnostic chat output |
 | `/gph capture [views... \| stop]` | Automated PNG screenshot capture for documentation |
