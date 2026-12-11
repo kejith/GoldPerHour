@@ -4,6 +4,14 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-12
+
+- Add multi-source auction house valuation engine (`Auto (Freshest)` default) integrating 11 AH price sources — Auctionator, TradeSkillMaster (v4 & v3), RECrystallize, Aux, AuctionDB, Auctioneer, WoWToolsForever SyncHistory, Oribos Exchange, The Undermine Journal, AuctionLite, and `GetAuctionBuyout` — with freshness-first & outlier-safe (>3x median) conflict resolution, vendor fallback, and per-item manual price overrides & blacklisting (`/gph price`, `/gph ignore`, `/gph overrides`, `/gph sources`).
+- Add notable drop alerts (configurable sound + visual toast banner), AFK & optional idle auto-pause, 5/hour & 30/24h instance lockout tracker (`/gph lockouts`) with optional `/resetinstances` party/raid announce, session expenses & Net Profit/h, resumable archived sessions, CSV export modal (`/gph export`), chat summary reports (`/gph report`), and smart mob grouping.
+- Add HUD lock (`/gph lock`), hover auto-hide title buttons, compact 1-line HUD, optional Dark Stone HUD theme, optional draggable minimap button, LibDataBroker (`LDB`) feed, and Blizzard Settings panel integration.
+- Improve `/gph stats` dashboard UX: scrollable Settings tab, inline table search and clickable column sorting, Eye-popover link to Settings, and active overrides counter with one-click reset.
+- Fix dashboard `MAX_SUBS`/`MAX_COLS` limits restoring the archived Sessions sub-tab and Avg/Kill column, fix LootTracker footer overlap, and restrict Feed tab summary updates to Live view.
+
 ## [0.9.0] - 2026-12-11
 
 - Add optional RuneLite-style floating Mob Loot Tracker window (`/gph tracker` or HUD button) with collapsible per-mob cards, item icon grid, coin tile, quality borders, recent kill feed, live clear, and source/sort filters.
