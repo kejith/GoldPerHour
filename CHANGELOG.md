@@ -4,6 +4,11 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-12
+
+- Show an expandable Total Reputation bar in the HUD (left-click to expand or collapse all factions with session gains, sorted by gain with standing progress and rate; right-click to open the current session's rates graph).
+- Match reputation chat and `UPDATE_FACTION` events by faction name and signed delta so simultaneous or back-to-back reputation gains are not dropped, and count XP, Honor, and Reputation gains toward session activity for idle auto-pause.
+
 ## [0.10.1] - 2026-12-12
 
 - Stop switching the compact HUD to Global stats when resetting or idle; resetting the session now cleanly returns the HUD to its idle state while Global tracking continues in the background for the dashboard (`Per Hour` tab).
