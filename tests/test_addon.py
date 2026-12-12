@@ -972,20 +972,19 @@ def test_window_and_stats_frame():
     def refresh(seconds=0):
         lua.execute(f"now = now + {seconds}; if UI.frame.scripts.OnUpdate then UI.frame.scripts.OnUpdate(UI.frame, 1) else NS.RefreshHUD() end")
 
-    # Idle with trackAlways=true: HUD shows Global always-on tracker with live clock!
+    # Idle (even with trackAlways=true): HUD stays cleanly in Session idle state without switching to Global
     refresh()
-    assert ui.state == "idle" and ui.viewScope == "global", (ui.state, ui.viewScope)
-    assert "Global" in ui.session.text and "0:00:00" in ui.clock.text, (ui.session.text, ui.clock.text)
+    assert ui.state == "idle" and ui.viewScope == "session", (ui.state, ui.viewScope)
+    assert "Press start to count your gold" in ui.session.text and ui.clock.text == "", (ui.session.text, ui.clock.text)
     assert "--" in ui.perHour.text and ui.perHourLabel.text == "/h"
     assert ui.reset.enabled is False and ui.toggle.normal.endswith("NextPage-Up")
-    assert lua.eval("UI.frame.scripts.OnUpdate ~= nil")
-
-    # With trackAlways=false and idle: OnUpdate detaches and classic prompt appears
-    lua.execute("GoldPerHourDB.settings.trackAlways = false; NS.ApplyLiveSettings()")
     assert lua.eval("UI.frame.scripts.OnUpdate == nil")
-    assert "Press start to count your gold" in ui.session.text and ui.clock.text == ""
-    assert "--" in ui.perHour.text and ui.perHourLabel.text == "/h"
-    lua.execute("GoldPerHourDB.settings.trackAlways = true; NS.ApplyLiveSettings()")
+    assert values(lua_to_py(ui.visibleBars)) == [] and values(lua_to_py(ui.visibleMetricBars)) == []
+
+    # With autoStart=true and idle: prompt reflects auto-start
+    lua.execute("GoldPerHourDB.settings.autoStart = true; NS.ApplyLiveSettings()")
+    assert "Loot something or press start" in ui.session.text and ui.clock.text == ""
+    lua.execute("GoldPerHourDB.settings.autoStart = false; NS.ApplyLiveSettings()")
 
     lua.execute("UI.toggle.scripts.OnClick(UI.toggle)")
     assert lua.eval("UI.frame.scripts.OnUpdate ~= nil")
@@ -1033,7 +1032,10 @@ def test_window_and_stats_frame():
     refresh(100)
     assert ui.state == "paused" and db(lua)["elapsed"] == 90
     lua.globals().SlashCmdList.GOLDPERHOUR("reset")
-    assert ui.state == "idle" and ui.reset.enabled is False and len(values(db(lua)["history"])) == 1
+    assert ui.state == "idle" and ui.viewScope == "session" and ui.reset.enabled is False
+    assert "Press start to count your gold" in ui.session.text and ui.clock.text == ""
+    assert lua.eval("UI.frame.scripts.OnUpdate == nil")
+    assert values(lua_to_py(ui.visibleBars)) == [] and len(values(db(lua)["history"])) == 1
     lua.execute("UI.close.scripts.OnClick(UI.close)")
     assert db(lua)["hidden"] is True and ui.frame.shown is False
     print("ok test_window_and_stats_frame")
@@ -1249,8 +1251,10 @@ def test_global_and_session_per_hour_metrics():
     lua.globals().NS = ns
     lua.execute('fire("PLAYER_ENTERING_WORLD", true, false)')
 
-    # 1. BEFORE any session starts: Global tracks Gold, XP, Honor & Rep automatically!
-    assert ui.state == "idle" and ui.viewScope == "global"
+    # 1. BEFORE any session starts: Global tracks Gold, XP, Honor & Rep automatically in background,
+    #    while the compact HUD stays cleanly idle (does not switch to Global stats).
+    assert ui.state == "idle" and ui.viewScope == "session"
+    assert lua.eval("UI.frame.scripts.OnUpdate == nil")
     lua.execute("now = now + 120; tick()")
     mob_loot(lua, qty=2, coins=400)  # 2*950 + 400 = 2300c into Global (session stays 0!)
 
@@ -1286,11 +1290,11 @@ def test_global_and_session_per_hour_metrics():
     assert g["xp"] == 12000 and g["xpSources"]["mob"] == 2000 and g["xpSources"]["quest"] == 10000 and g["levels"] == 1, g
     assert g["honor"] == 250 and g["hk"] == 1, g
     assert g["rep"] == 500 and g["repFactions"][529]["gained"] == 500 and 2800 not in g["repFactions"], g["repFactions"]
-    assert ui.viewScope == "global"
-    assert set(values(lua_to_py(ui.visibleMetricBars))) == {"xp", "honor", "rep"}, lua_to_py(ui.visibleMetricBars)
+    assert ui.state == "idle" and ui.viewScope == "session"
+    assert values(lua_to_py(ui.visibleBars)) == [] and values(lua_to_py(ui.visibleMetricBars)) == []
     assert len(values(g["samples"])) >= 2, values(g["samples"])
 
-    # 2. START a new Session: HUD switches to Session, while Global CONTINUES tracking in parallel!
+    # 2. START a new Session: HUD displays Session metrics, while Global CONTINUES tracking in parallel!
     lua.execute('SlashCmdList.GOLDPERHOUR("start")')
     assert ui.state == "running" and ui.viewScope == "session"
     lua.execute("now = now + 120; tick()")
@@ -1309,6 +1313,7 @@ def test_global_and_session_per_hour_metrics():
     s = d["session"]
     # Session has ONLY what happened after /gph start:
     assert d["gold"]["loot"] == 1050 and s["xp"] == 3000 and s["honor"] == 400 and s["rep"] == 300, s
+    assert set(values(lua_to_py(ui.visibleMetricBars))) == {"xp", "honor", "rep"}, lua_to_py(ui.visibleMetricBars)
     # Global kept tracking everything in parallel!
     assert g["gold"]["loot"] == 3350 and g["xp"] == 15000 and g["honor"] == 650 and g["rep"] == 800, g
 
@@ -1365,13 +1370,16 @@ def test_global_and_session_per_hour_metrics():
         lua.globals().SlashCmdList.GOLDPERHOUR(cmd)
         assert ns.Stats.ActiveTab() == "rates"
 
-    # 4. RESET Session: archives Gold+XP+Honor+Rep+samples into history, HUD returns to Global!
+    # 4. RESET Session: archives Gold+XP+Honor+Rep+samples into history, HUD clears cleanly to idle (never switches to Global)!
     lua.execute('SlashCmdList.GOLDPERHOUR("reset")')
     d = db(lua)
     hist = values(d["history"])
     assert len(hist) == 1
     assert hist[0]["xp"] == 3000 and hist[0]["honor"] == 400 and hist[0]["rep"] == 300, hist[0]
-    assert ui.state == "idle" and ui.viewScope == "global"
+    assert ui.state == "idle" and ui.viewScope == "session"
+    assert "Press start to count your gold" in ui.session.text and ui.clock.text == ""
+    assert values(lua_to_py(ui.visibleBars)) == [] and values(lua_to_py(ui.visibleMetricBars)) == []
+    assert lua.eval("UI.frame.scripts.OnUpdate == nil")
     # Global totals are untouched by session reset!
     g = d["global"]["chars"]["Tester-Everlook"]
     assert g["xp"] == 15000 and g["honor"] == 650 and g["rep"] == 800

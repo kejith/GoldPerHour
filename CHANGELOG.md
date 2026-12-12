@@ -4,6 +4,10 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-12
+
+- Stop switching the compact HUD to Global stats when resetting or idle; resetting the session now cleanly returns the HUD to its idle state while Global tracking continues in the background for the dashboard (`Per Hour` tab).
+
 ## [0.10.0] - 2026-12-12
 
 - Add multi-source auction house valuation engine (`Auto (Freshest)` default) integrating 11 AH price sources — Auctionator, TradeSkillMaster (v4 & v3), RECrystallize, Aux, AuctionDB, Auctioneer, WoWToolsForever SyncHistory, Oribos Exchange, The Undermine Journal, AuctionLite, and `GetAuctionBuyout` — with freshness-first & outlier-safe (>3x median) conflict resolution, vendor fallback, and per-item manual price overrides & blacklisting (`/gph price`, `/gph ignore`, `/gph overrides`, `/gph sources`).

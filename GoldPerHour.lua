@@ -302,7 +302,7 @@ local TEXTURE = {
     highlight = "Interface\\Buttons\\UI-Common-MouseHilight",
 }
 local GREY, GREEN, YELLOW, RED = "|cff9d9d9d%s|r", "|cff4ce64c%s|r", "|cffffd100%s|r", "|cfff05454%s|r"
-local BLUE, PURPLE, TEAL = "|cff66b8ff%s|r", "|cffb87aff%s|r", "|cff42d4ba%s|r"
+local PURPLE, TEAL = "|cffb87aff%s|r", "|cff42d4ba%s|r"
 local HUD_METRICS = { "gold", "xp", "honor", "rep" }
 local METRIC_META = {
     xp = { icon = "Interface\\Icons\\XP_Icon", color = { 0.68, 0.40, 0.96 } },
@@ -973,13 +973,6 @@ local function HasSession(total, visible)
 end
 ns.HasActiveSession = function() return HasSession() end
 
-local function ActiveViewScope(hasSession)
-    if hasSession == nil then hasSession = HasSession() end
-    if hasSession then return "session" end
-    if Setting("trackAlways") and ns.Metrics then return "global" end
-    return "session"
-end
-
 local function RateFor(amount, elapsedSec)
     if not elapsedSec or elapsedSec < WARMUP then return nil end
     return (amount or 0) / elapsedSec * 3600
@@ -1125,9 +1118,7 @@ local function FillMetricTooltip(metricKey, snap)
 end
 
 local function FillTooltip()
-    local hasSession = HasSession()
-    local scope = ActiveViewScope(hasSession)
-    local snap = ns.Metrics and ns.Metrics.Snapshot(scope)
+    local snap = ns.Metrics and ns.Metrics.Snapshot("session")
 
     if tooltip.metric and snap then
         FillMetricTooltip(tooltip.metric, snap)
@@ -1143,19 +1134,14 @@ local function FillTooltip()
 
     GameTooltip:ClearLines()
     GameTooltip:AddLine("GoldPerHour")
-    if scope == "global" then
-        GameTooltip:AddDoubleLine(L.global, ("%s (%s)"):format(Clock(viewElapsed), L.alwaysOnActive),
-            0.45, 0.78, 1, 1, 1, 1)
-    else
-        GameTooltip:AddDoubleLine(L.session, ("%s (%s)"):format(Clock(viewElapsed), running and L.running or L.paused),
-            1, 1, 1, 1, 1, 1)
-        if Setting("trackAlways") and ns.Metrics then
-            local gSnap = ns.Metrics.Snapshot("global")
-            local gRate = RateFor(gSnap.goldTotal, gSnap.elapsed)
-            GameTooltip:AddDoubleLine(L.global,
-                Money(gSnap.goldTotal) .. (gRate and (" · " .. Money(gRate) .. "/h") or "") .. " " .. GREY:format("(" .. Clock(gSnap.elapsed) .. ")"),
-                0.45, 0.78, 1, 0.85, 0.92, 1)
-        end
+    GameTooltip:AddDoubleLine(L.session, ("%s (%s)"):format(Clock(viewElapsed), running and L.running or L.paused),
+        1, 1, 1, 1, 1, 1)
+    if Setting("trackAlways") and ns.Metrics then
+        local gSnap = ns.Metrics.Snapshot("global")
+        local gRate = RateFor(gSnap.goldTotal, gSnap.elapsed)
+        GameTooltip:AddDoubleLine(L.global,
+            Money(gSnap.goldTotal) .. (gRate and (" · " .. Money(gRate) .. "/h") or "") .. " " .. GREY:format("(" .. Clock(gSnap.elapsed) .. ")"),
+            0.45, 0.78, 1, 0.85, 0.92, 1)
     end
 
     if tooltip.category then
@@ -1289,9 +1275,6 @@ local function FillTooltip()
                 lo.hourly >= lo.hourlyLimit and 1 or 0.9, lo.hourly >= lo.hourlyLimit and 0.35 or 0.9, 0.35)
         end
     end
-    if not HasSession() and Setting("trackAlways") then
-        GameTooltip:AddLine(L.globalVsSessionHint, 0.55, 0.75, 0.95, true)
-    end
     GameTooltip:AddLine(L.headlineClickHint, 0.6, 0.6, 0.6)
     GameTooltip:AddLine(L.hint, 0.6, 0.6, 0.6)
     GameTooltip:Show()
@@ -1326,7 +1309,7 @@ local function ToggleTooltip(button)
 end
 
 ---------------------------------------------------------------------------
--- Display (dual-tracking Global/Session + XP/Honor/Rep + Gold category bars)
+-- Display (Session HUD: XP/Honor/Rep + Gold category bars)
 ---------------------------------------------------------------------------
 local function ActiveMetricBars(snap)
     local out = {}
@@ -1352,10 +1335,9 @@ Refresh = function()
     local sessionVisible = VisibleCategories(sessionKnown)
     local hasSession = HasSession(sessionTotal, sessionVisible)
     local state = running and "running" or (hasSession and "paused" or "idle")
-    local scope = ActiveViewScope(hasSession)
-    local snap = ns.Metrics and ns.Metrics.Snapshot(scope)
+    local snap = ns.Metrics and ns.Metrics.Snapshot("session")
     ns.ui.state = state
-    ns.ui.viewScope = scope
+    ns.ui.viewScope = "session"
 
     local viewElapsed = snap and snap.elapsed or Elapsed()
     local viewGold = snap and snap.goldTotal or sessionTotal
@@ -1399,8 +1381,8 @@ Refresh = function()
         metricSuffix = "/h"
     end
 
-    local isIdleOffline = (state == "idle" and scope ~= "global")
-    if not isIdleOffline and viewElapsed >= WARMUP then
+    local isIdle = (state == "idle")
+    if not isIdle and viewElapsed >= WARMUP then
         perHourText:SetText(metricFmt(metricVal / viewElapsed * 3600))
         perHourLabel:SetText(metricSuffix)
     else
@@ -1408,13 +1390,9 @@ Refresh = function()
         perHourLabel:SetText(metricSuffix)
     end
 
-    if isIdleOffline then
+    if isIdle then
         sessionText:SetText(GREY:format(Setting("autoStart") and L.idleAuto or L.idle))
         clockText:SetText("")
-    elseif scope == "global" then
-        local totalDisplay = metric == "gold" and Money(viewGold) or fmt(metricVal)
-        sessionText:SetText(BLUE:format(L.global) .. " " .. totalDisplay)
-        clockText:SetText(BLUE:format(Clock(viewElapsed)))
     else
         local totalDisplay = metric == "gold" and Money(viewGold) or fmt(metricVal)
         sessionText:SetText(GREY:format(L.session) .. " " .. totalDisplay)
@@ -1425,7 +1403,7 @@ Refresh = function()
         end
     end
 
-    local activeMetrics = isIdleOffline and {} or ActiveMetricBars(snap)
+    local activeMetrics = isIdle and {} or ActiveMetricBars(snap)
     local barKey = table.concat(activeMetrics, ",") .. "|" .. table.concat(visible, "\0")
     local layoutChanged = (barKey ~= lastBarKey)
     local rowIndex = 0
@@ -1519,12 +1497,11 @@ Refresh = function()
         filterMenu:Sync()
     end
 
-    local activeIcon = running or (scope == "global" and ns.Metrics and ns.Metrics.IsGlobalRunning())
     if lastToggleRunning ~= running then
         lastToggleRunning = running
         toggleButton:SetNormalTexture(running and TEXTURE.pause or TEXTURE.play)
     end
-    titleIcon:SetDesaturated(not activeIcon)
+    titleIcon:SetDesaturated(not running)
     resetButton:SetEnabled(hasSession)
     if trackerButton and trackerButton.activeBg then
         trackerButton.activeBg:SetShown(ns.LootTrackerUI and ns.LootTrackerUI.IsShown() or false)
@@ -1786,8 +1763,7 @@ end
 
 SyncHudUpdater = function()
     sinceRefresh = 0
-    local showGlobalClock = (not HasSession()) and Setting("trackAlways") and ns.Metrics and ns.Metrics.IsGlobalRunning()
-    local needTick = (running or showGlobalClock) and (frame.IsShown and frame:IsShown() ~= false)
+    local needTick = running and (frame.IsShown and frame:IsShown() ~= false)
     frame:SetScript("OnUpdate", needTick and OnHudUpdate or nil)
 end
 
