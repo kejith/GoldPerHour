@@ -1241,6 +1241,79 @@ def test_capture():
     print("ok test_capture")
 
 
+def test_reputation_hud():
+    lua = new_runtime("deDE")
+    ns = load_addon(lua)
+    ui = ns.ui
+    lua.globals().UI = ui
+    lua.execute("""
+      fire("PLAYER_ENTERING_WORLD", true, false)
+      SlashCmdList.GOLDPERHOUR("start")
+      charName = "Alt"
+      factions[1].currentStanding = 4300
+      fire("UPDATE_FACTION")
+      -- Same amount, different faction and source.
+      factions[2].currentStanding = 11100
+      fire("CHAT_MSG_COMBAT_FACTION_CHANGE", "Reputation with Warsong Outriders increased by 100.")
+      fire("CHAT_MSG_COMBAT_FACTION_CHANGE", "Reputation with Argent Dawn increased by 100.")
+      fire("UPDATE_FACTION")
+      function clickRep(button)
+        local bar = UI.metricBars.rep
+        bar.scripts.OnMouseDown(bar, button)
+        bar.scripts.OnMouseUp(bar, button)
+      end
+    """)
+    bars = ui.metricBars
+    assert bars.rep.nameText.text == "[+] Ruf gesamt" and bars.rep.amount.text == "+200"
+    assert db(lua)["session"]["chars"]["Alt"]
+    height = ui.frame.height
+    lua.execute('clickRep("LeftButton")')
+    assert bars[1].nameText.text == "Argent Dawn" and bars[2].nameText.text == "Warsong Outriders"
+    assert ui.frame.height > height and bars.rep.value == 1
+    lua.execute("""
+      factions[2].currentStanding = 11200
+      fire("UPDATE_FACTION")
+      fire("CHAT_MSG_COMBAT_FACTION_CHANGE", "Reputation with Argent Dawn decreased by 100.")
+      factions[1].currentStanding = 4200
+      fire("UPDATE_FACTION")
+      now = now + 600
+      UI.session.IsTruncated = function() return true end
+      SlashCmdList.GOLDPERHOUR("stop")
+    """)
+    assert db(lua)["session"]["repFactions"][529]["net"] == 0
+    assert abs(bars[2].value - 1200 / 6000) < 1e-8
+    assert ui.state == "paused" and "Sitzung" not in ui.session.text
+    assert bars.rep.amount.text == "+300 · 1.8k/h", bars.rep.amount.text
+    assert bars[1].nameText.text == "Warsong Outriders" and bars[1].amount.text == "+200 · 1.2k/h"
+    assert abs(bars[1].value - 2200 / 12000) < 1e-8
+    lua.execute('UI.metricBars[1].scripts.OnEnter(UI.metricBars[1]); clickRep("RightButton")')
+    assert ns.Stats.ActiveTab() == "rates" and ns.statsUi.sessionBar.shown and bars[1].shown
+    lua.execute('clickRep("LeftButton")')
+    assert ui.frame.height == height and not bars[1].shown and not bars[2].shown
+    lua.execute('clickRep("LeftButton"); SlashCmdList.GOLDPERHOUR("metric rep")')
+    assert bars.rep.shown and bars.rep.amount.text == "+300" and bars[1].shown
+    lua.execute('SlashCmdList.GOLDPERHOUR("reset")')
+    assert not bars.rep.shown and not bars[1].shown and not bars[2].shown
+    # More than the six tooltip entries, with the idle timer enabled.
+    lua.execute("""
+      GoldPerHourDB.settings.afkAutoPause = true
+      GoldPerHourDB.settings.idlePauseMinutes = 1
+      SlashCmdList.GOLDPERHOUR("start")
+      now = now + 55
+      for i = 1, 8 do
+        fire("CHAT_MSG_COMBAT_FACTION_CHANGE", "Reputation with Faction " .. i .. " increased by " .. i .. ".")
+      end
+      now = now + 10
+      tick()
+    """)
+    assert ui.state == "running" and bars.rep.nameText.text == "[+] Ruf gesamt"
+    lua.execute('clickRep("LeftButton")')
+    assert bars[8].shown and bars[8].nameText.text == "Faction 1"
+    lua.execute('GoldPerHourDB.settings.hudCompact = true; SlashCmdList.GOLDPERHOUR("stop")')
+    assert not bars[8].shown and not bars.rep.shown
+    print("ok test_reputation_hud")
+
+
 def test_global_and_session_per_hour_metrics():
     """Always-on Global + Session dual-tracking for Gold, XP, Honor & Reputation, dedup, and per-metric graphs."""
     lua = new_runtime()
@@ -1850,6 +1923,7 @@ if __name__ == "__main__":
     test_locales()
     test_window_and_stats_frame()
     test_global_and_session_per_hour_metrics()
+    test_reputation_hud()
     test_session_history_naming_and_categories()
     test_mob_loot_tracker_window_and_stats()
     test_edge_cases_and_fixes()

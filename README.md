@@ -26,6 +26,7 @@ A compact movable meter in the style of Details!:
 - **Title bar:** Addon icon (grey while paused), "Gold per hour", plus buttons for Display & Filter (eye icon opening a multi-select menu for headline metric, metrics, and loot categories), Loot Tracker (bag icon), Dashboard, Play/Pause, Reset (with confirmation), and Close.
 - **Single-line header:** Primary per-hour rate (Gold/XP/Honor/Rep) on the left, Session total and running/paused clock on the right. Shows `--` during the first minute so early drops do not spike the rate.
 - **Dynamic metric & category bars:** Optional XP/h, Honor/h, and Reputation/h bars plus active loot categories sorted by gold value with icon, localized name, amount, and percentage share.
+- **Total rep:** Left-click to expand or collapse all factions with reputation gains this session, sorted by gain. Each row shows standing progress, gain and (after one minute) rate. Right-click a metric to open its session graph.
 - **Footer strip:** Today's loot total on the left and Account wealth on the right.
 - **Tooltips & shortcuts:** Hover the window for top items across all categories, zones, today's loot/cashflow, 7-day AH sales, and wealth delta; hover a bar to filter to that category. Drag anywhere to move, right-click to open the Dashboard, or use the Addon Compartment icon (left-click HUD, right-click Dashboard).
 

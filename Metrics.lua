@@ -48,7 +48,7 @@ local pvpRankSnap = { rank = 0, points = 0, threshold = 0 }
 local pendingQuestXP = nil    -- { amount, until }
 local recentChatXP = nil      -- { kind, until }
 local recentHonorClaims = {}  -- { source = "currency"|"chat"|"unit", amount = n, until = t }
-local recentRepClaims = {}    -- { name = s, amount = n, until = t }
+local recentRepClaims = {}    -- match by faction name and signed change across chat and API
 
 local function IsSecret(v)
     return ns.IsSecret and ns.IsSecret(v) or false
@@ -107,11 +107,11 @@ local function PruneClaims(list, now)
     end
 end
 
-local function HasClaim(list, otherSource, amount, now)
+local function HasClaim(list, otherSource, amount, now, faction)
     PruneClaims(list, now)
     for i = #list, 1, -1 do
         local c = list[i]
-        if c.source ~= otherSource and (amount == nil or c.amount == amount) then
+        if c.source ~= otherSource and c.faction == faction and (amount == nil or c.amount == amount) then
             table.remove(list, i)
             return true
         end
@@ -119,9 +119,9 @@ local function HasClaim(list, otherSource, amount, now)
     return false
 end
 
-local function PushClaim(list, source, amount, now)
+local function PushClaim(list, source, amount, now, faction)
     PruneClaims(list, now)
-    list[#list + 1] = { source = source, amount = amount, untilT = now + CLAIM_WINDOW }
+    list[#list + 1] = { source = source, faction = faction, amount = amount, untilT = now + CLAIM_WINDOW }
 end
 
 ---------------------------------------------------------------------------
@@ -530,6 +530,16 @@ local function EnsureSessionMetrics()
     return s
 end
 
+local function MarkSessionActive(s)
+    ns.MarkActivity()
+    s.lastActive = Epoch()
+    local _, char = ns.Where()
+    if char then
+        s.chars = s.chars or {}
+        s.chars[char] = true
+    end
+end
+
 local function NotifyChange()
     if ns.RefreshHUD then ns.RefreshHUD() end
     if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown() end
@@ -563,12 +573,7 @@ local function CreditXP(delta, source, levelsGained)
         s.xp = s.xp + delta
         s.xpSources[source] = (s.xpSources[source] or 0) + delta
         s.levels = s.levels + levelsGained
-        s.lastActive = Epoch()
-        local _, char = ns.Where and ns.Where()
-        if char then
-            s.chars = s.chars or {}
-            s.chars[char] = true
-        end
+        MarkSessionActive(s)
     end
 
     NotifyChange()
@@ -616,12 +621,7 @@ local function CreditHonor(delta, source, hkDelta)
         if hkDelta > 0 then
             s.hk = s.hk + hkDelta
         end
-        s.lastActive = Epoch()
-        local _, char = ns.Where and ns.Where()
-        if char then
-            s.chars = s.chars or {}
-            s.chars[char] = true
-        end
+        MarkSessionActive(s)
     end
 
     NotifyChange()
@@ -629,6 +629,7 @@ end
 
 local function MergeFactionBucket(tbl, key, info, delta)
     local f = tbl[key]
+    if not f and delta == 0 then return end
     if not f then
         f = {
             id = info.id,
@@ -655,7 +656,7 @@ local function MergeFactionBucket(tbl, key, info, delta)
 end
 
 local function CreditRep(factionID, name, delta, reaction, standing, current, threshold, nextThreshold)
-    if not db or not delta or delta == 0 then return end
+    if not db or not delta then return end
     delta = math.floor(delta + 0.5)
     local key = factionID or name or "?"
     local info = {
@@ -674,8 +675,10 @@ local function CreditRep(factionID, name, delta, reaction, standing, current, th
         local g = Metrics.GetGlobal()
         if gain > 0 then g.rep = (g.rep or 0) + gain end
         MergeFactionBucket(g.repFactions, key, info, delta)
-        g.lastActive = Epoch()
-        Metrics.SampleGlobal(false)
+        if delta ~= 0 then
+            g.lastActive = Epoch()
+            Metrics.SampleGlobal(false)
+        end
 
         if ns.Ledger and ns.Ledger.EnsureDay then
             local d = ns.Ledger.EnsureDay()
@@ -689,12 +692,7 @@ local function CreditRep(factionID, name, delta, reaction, standing, current, th
         local s = EnsureSessionMetrics()
         if gain > 0 then s.rep = s.rep + gain end
         MergeFactionBucket(s.repFactions, key, info, delta)
-        s.lastActive = Epoch()
-        local _, char = ns.Where and ns.Where()
-        if char then
-            s.chars = s.chars or {}
-            s.chars[char] = true
-        end
+        if delta ~= 0 then MarkSessionActive(s) end
     end
 
     NotifyChange()
@@ -899,10 +897,12 @@ local function ProcessFactionData(data)
         local delta = cur - prev
         local name = SafeStr(data.name) or tostring(fid)
         local now = Now()
-        if HasClaim(recentRepClaims, "api", math.abs(delta), now) then
-            return
+        if HasClaim(recentRepClaims, "api", delta, now, name) then
+            -- Chat credited the amount before the API updated the standing.
+            delta = 0
+        else
+            PushClaim(recentRepClaims, "api", delta, now, name)
         end
-        PushClaim(recentRepClaims, "api", math.abs(delta), now)
         CreditRep(fid, name, delta, SafeNum(data.reaction), StandingLabel(data.reaction),
             cur, SafeNum(data.currentReactionThreshold), SafeNum(data.nextReactionThreshold))
     end
@@ -970,10 +970,9 @@ function Metrics.OnChatMsgFaction(text)
     if not factionName or delta == 0 then return end
 
     local now = Now()
-    if HasClaim(recentRepClaims, "chat", math.abs(delta), now) then
+    if HasClaim(recentRepClaims, "chat", delta, now, factionName) then
         return
     end
-    PushClaim(recentRepClaims, "chat", math.abs(delta), now)
     -- Only use chat fallback if the faction wasn't already credited by UPDATE_FACTION.
     local fid, reaction, cur, thr, nextThr
     if C_Reputation and C_Reputation.GetNumFactions and C_Reputation.GetFactionDataByIndex then
@@ -987,36 +986,29 @@ function Metrics.OnChatMsgFaction(text)
                     cur = SafeNum(data.currentStanding)
                     thr = SafeNum(data.currentReactionThreshold)
                     nextThr = SafeNum(data.nextReactionThreshold)
-                    if fid and cur ~= nil then repSnap[fid] = cur end
                     break
                 end
             end
         end
     end
     if fid == PVP_RANK_FACTION_ID then return end
+    -- If the API already reflects this gain, advancing the baseline consumes
+    -- the match. A pending claim would swallow the next identical gain.
+    if fid and cur ~= nil and (repSnap[fid] == nil or cur - repSnap[fid] == delta) then
+        repSnap[fid] = cur
+    else
+        PushClaim(recentRepClaims, "chat", delta, now, factionName)
+    end
     CreditRep(fid, factionName, delta, reaction, StandingLabel(reaction), cur, thr, nextThr)
 end
 
 ---------------------------------------------------------------------------
 -- Unified View Snapshots for HUD & Dashboard
 ---------------------------------------------------------------------------
-function Metrics.TopFaction(repFactions)
-    if type(repFactions) ~= "table" then return nil end
-    local best = nil
-    for _, f in pairs(repFactions) do
-        if type(f) == "table" and (f.gained or 0) > 0 then
-            if not best or (f.gained or 0) > (best.gained or 0) then
-                best = f
-            end
-        end
-    end
-    return best
-end
-
-function Metrics.SortedFactions(repFactions)
+function Metrics.SortedFactions(repFactions, gainsOnly)
     local list = {}
     for _, f in pairs(repFactions or {}) do
-        if type(f) == "table" and ((f.gained or 0) > 0 or (f.net or 0) ~= 0) then
+        if type(f) == "table" and ((f.gained or 0) > 0 or (not gainsOnly and (f.net or 0) ~= 0)) then
             list[#list + 1] = f
         end
     end

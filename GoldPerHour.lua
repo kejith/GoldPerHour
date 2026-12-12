@@ -502,10 +502,13 @@ end
 
 -- Compact per-hour metric strips (XP, Honor, Reputation) shown dynamically above gold category bars.
 local metricBars = {}
+local repExpanded = false
 local function GetMetricBar(metricKey)
     local bar = metricBars[metricKey]
     if bar then return bar end
-    local meta = METRIC_META[metricKey]
+    -- Numeric keys pool faction rows by position, even when the ranking changes.
+    local isFaction = type(metricKey) == "number"
+    local meta = METRIC_META[isFaction and "rep" or metricKey]
     bar = CreateFrame("StatusBar", nil, frame)
     bar:SetHeight(BAR_HEIGHT)
     bar:SetStatusBarTexture(TEXTURE.bar)
@@ -514,36 +517,46 @@ local function GetMetricBar(metricKey)
     bar:SetValue(0)
     bar:EnableMouse(true)
     bar:RegisterForDrag("LeftButton")
-    bar.metricKey = metricKey
+    bar.metricKey = isFaction and "rep" or metricKey
+    bar.faction = false
 
     local background = bar:CreateTexture(nil, "BACKGROUND")
     background:SetAllPoints()
     background:SetColorTexture(1, 1, 1, 0.06)
 
-    local icon = bar:CreateTexture(nil, "OVERLAY")
-    icon:SetSize(BAR_HEIGHT, BAR_HEIGHT)
-    icon:SetPoint("LEFT")
-    icon:SetTexture(meta.icon)
-    icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    if not isFaction then
+        local icon = bar:CreateTexture(nil, "OVERLAY")
+        icon:SetSize(BAR_HEIGHT, BAR_HEIGHT)
+        icon:SetPoint("LEFT")
+        icon:SetTexture(meta.icon)
+        icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    end
 
     bar.amount = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     bar.amount:SetPoint("RIGHT", -4, 0)
     bar.amount:SetJustifyH("RIGHT")
 
     local name = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    name:SetPoint("LEFT", icon, "RIGHT", 4, 0)
+    name:SetPoint("LEFT", BAR_HEIGHT + (isFaction and 14 or 4), 0)
     name:SetPoint("RIGHT", bar.amount, "LEFT", -4, 0)
     name:SetJustifyH("LEFT")
     name:SetWordWrap(false)
     bar.nameText = name
 
-    bar:SetScript("OnDragStart", function() StartMoving() end)
+    local dragged = false
+    bar:SetScript("OnMouseDown", function() dragged = false end)
+    bar:SetScript("OnDragStart", function()
+        dragged = true
+        StartMoving()
+    end)
     bar:SetScript("OnDragStop", function() StopMoving() end)
-    bar:SetScript("OnMouseUp", function(_, button)
-        if button == "RightButton" or button == "LeftButton" then
-            if ns.Stats and ns.Stats.Show then
-                ns.Stats.Show("rates", metricKey)
-            end
+    bar:SetScript("OnMouseUp", function(self, button)
+        if dragged then return end
+        if metricKey == "rep" and button == "LeftButton" then
+            repExpanded = not repExpanded
+            ns.RefreshHUD()
+        elseif (button == "RightButton" or button == "LeftButton") and ns.Stats and ns.Stats.ShowSessionRates then
+            ns.Stats.ShowSessionRates(self.metricKey)
         end
     end)
     bar:SetScript("OnEnter", function(self)
@@ -1090,7 +1103,8 @@ local function FillMetricTooltip(metricKey, snap)
         local r = RateFor(snap.rep, snap.elapsed)
         GameTooltip:AddDoubleLine(scopeLbl .. " (" .. Clock(snap.elapsed) .. ")",
             fmt(snap.rep) .. (r and (" · " .. TEAL:format(fmt(r) .. "/h")) or ""), 1, 1, 1, 1, 1, 1)
-        local facs = M and M.SortedFactions(snap.repFactions) or {}
+        local selected = tooltip.owner ~= headlineButton and tooltip.owner.faction
+        local facs = selected and { selected } or M.SortedFactions(snap.repFactions, true)
         if #facs > 0 then
             GameTooltip:AddLine(" ")
             for i = 1, math.min(#facs, 6) do
@@ -1113,7 +1127,9 @@ local function FillMetricTooltip(metricKey, snap)
         end
     end
     GameTooltip:AddLine(" ")
-    GameTooltip:AddLine(L.metricClickHint, 0.6, 0.6, 0.6)
+    local hint = tooltip.owner == headlineButton and L.headlineClickHint
+        or tooltip.owner == metricBars.rep and L.repClickHint or L.metricClickHint
+    GameTooltip:AddLine(hint, 0.6, 0.6, 0.6)
     GameTooltip:Show()
 end
 
@@ -1322,7 +1338,7 @@ local function ActiveMetricBars(snap)
     if headlineMetric ~= "honor" and Setting("showHudHonor") and ((snap.honor or 0) > 0 or (snap.hk or 0) > 0) then
         out[#out + 1] = "honor"
     end
-    if headlineMetric ~= "rep" and Setting("showHudRep") and (snap.rep or 0) > 0 then
+    if Setting("showHudRep") and (snap.rep or 0) > 0 then
         out[#out + 1] = "rep"
     end
     return out
@@ -1401,15 +1417,24 @@ Refresh = function()
         else
             clockText:SetText(YELLOW:format(L.statusPaused) .. "  " .. GREY:format(Clock(viewElapsed)))
         end
+        -- Keep the amount readable when the paused clock crowds the header.
+        if sessionText.IsTruncated and sessionText:IsTruncated() then
+            sessionText:SetText(totalDisplay)
+        end
     end
 
     local activeMetrics = isIdle and {} or ActiveMetricBars(snap)
-    local barKey = table.concat(activeMetrics, ",") .. "|" .. table.concat(visible, "\0")
+    if isIdle then repExpanded = false end
+    local factions
+    if repExpanded and activeMetrics[#activeMetrics] == "rep" then
+        factions = ns.Metrics.SortedFactions(snap.repFactions, true)
+    end
+    local barKey = (factions and #factions or 0) .. ":" .. table.concat(activeMetrics, ",") .. "|" .. table.concat(visible, "\0")
     local layoutChanged = (barKey ~= lastBarKey)
     local rowIndex = 0
 
     local activeMetricSet = {}
-    for _, mk in ipairs(activeMetrics) do
+    local function PositionMetric(mk)
         activeMetricSet[mk] = true
         rowIndex = rowIndex + 1
         local bar = GetMetricBar(mk)
@@ -1419,6 +1444,10 @@ Refresh = function()
             bar:SetPoint("TOPLEFT", PAD, y)
             bar:SetPoint("TOPRIGHT", -PAD, y)
         end
+        return bar
+    end
+    for _, mk in ipairs(activeMetrics) do
+        local bar = PositionMetric(mk)
         if mk == "xp" then
             local pct = (snap.xpMax and snap.xpMax > 0) and math.min(1, (snap.xpCurrent or 0) / snap.xpMax) or 0
             local r = RateFor(snap.xp, viewElapsed)
@@ -1439,17 +1468,30 @@ Refresh = function()
             bar.nameText:SetText(lbl)
             bar.amount:SetText(r and (fmt(r) .. "/h") or ((snap.honor or 0) > 0 and ("+" .. fmt(snap.honor)) or GREY:format("--")))
         elseif mk == "rep" then
-            local topF = ns.Metrics and ns.Metrics.TopFaction(snap.repFactions)
-            local pct = topF and (select(1, ns.Metrics.FactionProgress(topF))) or 1
             local r = RateFor(snap.rep, viewElapsed)
-            bar:SetValue(pct)
-            bar.nameText:SetText(topF and topF.name or L.metricRepShort)
-            bar.amount:SetText(r and (fmt(r) .. "/h") or ("+" .. fmt(snap.rep or 0)))
+            -- There is no common standing threshold across factions.
+            bar:SetValue(1)
+            bar.nameText:SetText((repExpanded and "[-] " or "[+] ") .. L.repTotal)
+            local rate = r and metric ~= "rep" and (" · " .. fmt(r) .. "/h") or ""
+            bar.amount:SetText("+" .. tostring(snap.rep) .. rate)
         end
         bar:Show()
     end
+    if factions then
+        for i, f in ipairs(factions) do
+            local bar = PositionMetric(i)
+            local r = RateFor(f.gained, viewElapsed)
+            local progress = ns.Metrics.FactionProgress(f)
+            bar.faction = f
+            bar:SetValue(f.current and f.nextThreshold and progress or 0)
+            bar.nameText:SetText(f.name or "?")
+            bar.amount:SetText("+" .. tostring(f.gained) .. (r and (" · " .. fmt(r) .. "/h") or ""))
+            bar:Show()
+        end
+    end
     for mk, bar in pairs(metricBars) do
         if not activeMetricSet[mk] then
+            bar.faction = false
             bar:SetValue(0)
             bar:Hide()
         end
@@ -2563,7 +2605,7 @@ headlineButton:SetScript("OnDragStart", StartMoving)
 headlineButton:SetScript("OnDragStop", StopMoving)
 headlineButton:SetScript("OnClick", function(_, button)
     if button == "RightButton" then
-        ns.Stats.Show("rates", Setting("hudMetric"))
+        ns.Stats.ShowSessionRates(Setting("hudMetric"))
         return
     end
     local cur = Setting("hudMetric")

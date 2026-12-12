@@ -3068,6 +3068,12 @@ function Stats.Show(tab, sub)
     Stats.Refresh()
 end
 
+function Stats.ShowSessionRates(metric)
+    ratesHistoryId = nil
+    ratesPeriod = "session"
+    Stats.Show("rates", metric)
+end
+
 function Stats.Toggle(tab)
     BuildFrame()
     local target = tab and (TAB_ALIAS[tab] or tab) or nil
