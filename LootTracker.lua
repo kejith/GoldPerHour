@@ -34,6 +34,13 @@ local function NowEpoch()
     return (time and time()) or 0
 end
 
+-- Creature names may only heal creature cards: GameObject entry IDs overlap creature IDs, and object/container
+-- cards keep the npcID of their own entity.
+local CREATURE_KINDS = { mob = true, skinning = true, pickpocket = true, engineering = true }
+local function IsCreatureKind(kind)
+    return kind == nil or CREATURE_KINDS[kind] == true
+end
+
 local function RememberGuidName(guid, name, npcID)
     if not guid or ns.IsSecret(guid) or type(name) ~= "string" or name == "" or ns.IsSecret(name) then
         return
@@ -60,19 +67,19 @@ local function RememberGuidName(guid, name, npcID)
                 local lt = db.lootTracker
                 if lt and lt.live and lt.live.mobs then
                     for k, m in pairs(lt.live.mobs) do
-                        if type(k) == "string" and k:sub(-#keyPrefix) == keyPrefix and m.npcID == npcID then
+                        if type(k) == "string" and k:sub(-#keyPrefix) == keyPrefix and m.npcID == npcID and IsCreatureKind(m.kind) then
                             m.name = name
                         end
                     end
                     for _, ev in ipairs(lt.live.recent or {}) do
-                        if ev.npcID == npcID then ev.name = name end
+                        if ev.npcID == npcID and IsCreatureKind(ev.kind) then ev.name = name end
                     end
                 end
                 local dayKey = ns.Ledger and ns.Ledger.DayKey and ns.Ledger.DayKey()
                 local d = dayKey and db.daily and db.daily[dayKey]
                 if d and d.mobs then
                     for k, m in pairs(d.mobs) do
-                        if type(k) == "string" and k:sub(-#keyPrefix) == keyPrefix and m.npcID == npcID then
+                        if type(k) == "string" and k:sub(-#keyPrefix) == keyPrefix and m.npcID == npcID and IsCreatureKind(m.kind) then
                             m.name = name
                         end
                     end
@@ -753,11 +760,12 @@ function LootTracker.SmartGroupMobs(list)
                     name = p .. " (" .. tostring(counts[gk]) .. ")",
                     kills = 0, coin = 0, val = 0, vval = 0,
                     zone = m.zone, last = m.last or 0,
-                    items = {}, isSmartGroup = true, variantCount = counts[gk],
+                    items = {}, isSmartGroup = true, variantCount = counts[gk], memberKeys = {},
                 }
                 grouped[gk] = dst
                 order[#order + 1] = dst
             end
+            dst.memberKeys[#dst.memberKeys + 1] = m.key
             dst.kills = dst.kills + (m.kills or 0)
             dst.coin = dst.coin + (m.coin or 0)
             dst.val = dst.val + (m.val or 0)
@@ -842,6 +850,18 @@ function LootTracker.RemoveLiveMob(mobKey)
     if not lt.live.mobs[mobKey] then return false end
     lt.live.mobs[mobKey] = nil
     if lt.collapsed then lt.collapsed[mobKey] = nil end
+    -- Forget the corpses of this card too, so looting a remaining slot starts a fresh card and feed entry.
+    for token, ev in pairs(liveRecentByGuid) do
+        if ev.key == mobKey then
+            liveRecentByGuid[token] = nil
+            if liveSeen[token] then
+                liveSeen[token] = nil
+                for i = #liveSeenOrder, 1, -1 do
+                    if liveSeenOrder[i] == token then table.remove(liveSeenOrder, i) end
+                end
+            end
+        end
+    end
     local kept = {}
     for _, ev in ipairs(lt.live.recent or {}) do
         if ev.key ~= mobKey then

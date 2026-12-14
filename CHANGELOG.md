@@ -4,6 +4,18 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.10.3] - 2026-12-14
+
+- Fix the LibDataBroker feed: the data object was never created, so Titan Panel, ChocolateBar and other LDB displays showed no GoldPerHour entry.
+- Fix the dashboard Chat Report for a running session reporting "0m" and no rate, and keep the gold/silver/copper denominations in chat reports and CSV exports instead of bare numbers.
+- Fix dashboard column sorting for money (1g 50s no longer sorts below 99s) and duration cells.
+- Fix "Collapse all" and right-click remove in the Mob Loot Tracker for smart-grouped cards, and stop a removed mob card from swallowing loot of a corpse that is still open.
+- Stop creature names from renaming gathering-node and chest cards that share the same ID.
+- Make the price source tie-break deterministic when several AH addons have scans less than an hour apart.
+- Fix chat-based reputation and honor parsing for client strings with positional placeholders.
+- `/gph price <item> <amount>` now takes gold as documented (`5`, `1.5`, `5g 20s`, `75s`, `30c`; a bare number used to be copper) and accepts `reset`; `/gph sources` works as an alias of `/gph prices`.
+- `/gph capture` warns about misspelled view names, the in-game usage text lists all commands, shift-click item links use the current chat API, and the remaining hardcoded Settings strings are localized.
+
 ## [0.10.2] - 2026-12-12
 
 - Show an expandable Total Reputation bar in the HUD (left-click to expand or collapse all factions with session gains, sorted by gain with standing progress and rate; right-click to open the current session's rates graph).

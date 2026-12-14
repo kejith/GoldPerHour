@@ -248,14 +248,23 @@ local tableSearchBox, tableFilterText = nil, ""
 local sortCol, sortDesc = nil, true
 local rawTableRows = {}
 
+-- Coin icons from GetMoneyString become g/s/c so plain text (chat, CSV, sort keys) keeps its denominations.
+local COIN_LETTERS = { Gold = "g", Silver = "s", Copper = "c" }
+
 local function StripCodes(s)
     if type(s) ~= "string" then return tostring(s or "") end
+    s = s:gsub("|T[^|]-(%a+)Icon[^|]-|t", function(coin) return COIN_LETTERS[coin] end)
     return (s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", ""):gsub("|H.-|h(.-)|h", "%1"))
 end
 
 local function SortKeyOfCell(text)
     local clean = StripCodes(text):gsub(",", ""):match("^%s*(.-)%s*$")
     -- Parse copper value from "12g 34s 56c" or "1.2k" or plain numbers
+    -- Durations ("2h 05m", "12m") rank in seconds x100 so they also order correctly against "45s", which
+    -- shares the silver parse below (45 x 100). Money cells never contain h or m.
+    local dh, dm = clean:match("^(%d+)h%s*(%d+)m$")
+    if not dh then dm = clean:match("^(%d+)m$") end
+    if dh or dm then return 1, ((tonumber(dh) or 0) * 3600 + (tonumber(dm) or 0) * 60) * 100 end
     local g = tonumber(clean:match("(%-?%d+)%s*g"))
     local s = tonumber(clean:match("(%d+)%s*s"))
     local c = tonumber(clean:match("(%d+)%s*c"))
@@ -2155,7 +2164,7 @@ local function BuildSettingsBox(parent)
     AddCycler("setVendorFloor", { true, false },
         function() return ns.Setting("vendorFloor") end,
         function(v) db.settings.vendorFloor = v end,
-        function(v) return v and "On" or ns.L.optOff end, "tipVendorFloor")
+        function(v) return v and ns.L.optOn or ns.L.optOff end, "tipVendorFloor")
 
     AddCycler("setAhMinValue", { 0, 5000, 10000, 50000, 100000 },
         function() return ns.Setting("ahMinValue") end,
@@ -2234,7 +2243,7 @@ local function BuildSettingsBox(parent)
         local ovCount = ns.ListItemOverrides and #ns.ListItemOverrides() or 0
         local syncTxt
         if type(lr) == "table" and lr.id then
-            local desc = lr.error and ("error: " .. tostring(lr.error)) or tostring(lr.action or "ok")
+            local desc = lr.error and ns.L.syncStatusError:format(tostring(lr.error)) or tostring(lr.action or ns.L.syncStatusOk)
             syncTxt = ns.L.syncStatusLast:format(lr.id, desc)
         else
             syncTxt = ns.L.syncStatusNone
@@ -2441,7 +2450,8 @@ local function BuildSessionBar()
         if not t then return end
         local tot = 0
         for _, v in pairs(t.gold or (db and db.gold) or {}) do tot = tot + v end
-        local elapsed = t.elapsed or (db and db.elapsed) or 0
+        -- The live session has no elapsed field; db.elapsed only holds the time banked at the last pause.
+        local elapsed = t.elapsed or (ns.SessionElapsed and ns.SessionElapsed()) or (db and db.elapsed) or 0
         local gph = elapsed >= 60 and (tot / elapsed * 3600) or 0
         local label = (t.name and t.name ~= "") and t.name or ns.L.session
         local line = ns.L.chatReportSummary:format(label, StripCodes(ns.Money(tot)), StripCodes(ns.Money(gph)), Duration(elapsed))
@@ -2904,12 +2914,8 @@ local function BuildFrame()
                 Stats.Refresh()
                 return
             end
-            if self.entry.itemID and IsShiftKeyDown and IsShiftKeyDown() and ChatEdit_InsertLink and C_Item and C_Item.GetItemInfo then
-                local ok, _, link = pcall(C_Item.GetItemInfo, self.entry.itemID)
-                if ok and link then
-                    pcall(ChatEdit_InsertLink, link)
-                    return
-                end
+            if self.entry.itemID and IsShiftKeyDown and IsShiftKeyDown() and ns.InsertItemLink(self.entry.itemID) then
+                return
             end
             if self.entry.onClick then self.entry.onClick() end
         end)

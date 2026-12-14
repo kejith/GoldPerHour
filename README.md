@@ -60,11 +60,11 @@ Shift-clicking any item row in the dashboard inserts its item link into chat.
 | `/gph rates`, `/gph xp`, `/gph honor`, `/gph rep` | Open the Per Hour tab (or a specific metric graph directly) |
 | `/gph metric <gold\|xp\|honor\|rep>` | Switch the primary headline metric in the HUD |
 | `/gph wealth`, `/gph loot`, `/gph history`, `/gph ah`, `/gph cashflow`, `/gph settings` | Open the dashboard directly on that tab |
-| `/gph price <itemLink\|ID> <gold\|vendor\|reset>` | Override or reset valuation for a specific item |
-| `/gph ignore <itemLink\|ID>` / `/gph overrides` | Blacklist an item (0c) or list all active item price overrides |
-| `/gph sources` | Show detected AH price addons and current price source mode |
+| `/gph price <itemLink\|ID> [<gold>\|vendor\|ignore\|reset]` | Show all price quotes for an item, or override/reset its valuation (`5`, `1.5` or `5g 20s`) |
+| `/gph ignore <itemLink\|ID>` / `/gph overrides [clear]` | Toggle an item blacklist (0c), or list (or clear) all active item price overrides |
+| `/gph sources` | Show detected AH price addons |
 | `/gph lockouts` | Print current 5/hour and 30/24h instance lockout counters |
-| `/gph export` / `/gph report [say\|party\|raid\|guild]` | Open CSV export modal or post a session summary to chat |
+| `/gph export` | Open the CSV export modal (the dashboard session bar also has a Chat Report button) |
 | `/gph herbid <spellID>`, `/gph miningid <spellID>` | Count an additional spell as herbalism or mining |
 | `/gph debug` | Toggle diagnostic chat output |
 | `/gph capture [views... \| stop]` | Automated PNG screenshot capture for documentation |

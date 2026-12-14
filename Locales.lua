@@ -48,7 +48,7 @@ local L = {
     captureIdle = "no screenshot capture is running.",
     captureUnavailable = "Screenshot() API is not available in this client.",
     captureInvalidView = "unknown view(s): %s (valid: %s)",
-    usage = "/gph [start | stop | reset | tracker [show|hide|reset] | name <text> | cat <cat> | resetglobal | show | hide | stats | rates | xp | honor | rep | wealth | loot | mobs | history | ah | cashflow | settings | metric <gold|xp|honor|rep> | capture | debug | herbid <id> | miningid <id>]",
+    usage = "/gph [start | stop | reset | resume <id> | name <text> | cat <cat> | resetglobal | show | hide | lock | stats | tracker [show|hide|clear] | rates | xp | honor | rep | wealth | loot | mobs | history | ah | cashflow | settings | metric <gold|xp|honor|rep> | price <item> [<gold>|vendor|ignore|reset] | ignore <item> | overrides [clear] | sources | lockouts | export | testalert | capture | debug | herbid <id> | miningid <id>]",
     -- Session history naming & categories
     renameSession = "Rename",
     renameSessionPrompt = "Optional name for this session (leave empty to clear):",
@@ -179,6 +179,7 @@ local L = {
     setLanguage = "Language",
     langAuto = "Automatic (game client)", langEn = "English", langDe = "Deutsch",
     languageReload = "language changes after /reload",
+    optOn = "On",
     optOff = "Off",
     optMinutes = "%d min",
     q0 = "Poor", q1 = "Common", q2 = "Uncommon", q3 = "Rare", q4 = "Epic", q5 = "Legendary",
@@ -290,6 +291,8 @@ local L = {
     allSettingsBtn = "All Settings...",
     syncStatusNone = "Desktop app sync: no request yet",
     syncStatusLast = "Desktop app sync: #%d (%s)",
+    syncStatusError = "error: %s",
+    syncStatusOk = "ok",
     -- Settings section headers & tooltips
     secHud = "HUD & Controls",
     secPricing = "Pricing & Valuation",
@@ -360,7 +363,7 @@ local translations = {
         captureIdle = "es läuft keine Screenshot-Aufnahme.",
         captureUnavailable = "Screenshot()-API ist in diesem Client nicht verfügbar.",
         captureInvalidView = "unbekannte Ansicht(en): %s (gültig: %s)",
-        usage = "/gph [start | stop | reset | tracker [show|hide|reset] | name <Text> | cat <Kat> | resetglobal | show | hide | stats | rates | xp | honor | rep | wealth | loot | mobs | history | ah | cashflow | settings | metric <gold|xp|honor|rep> | capture | debug | herbid <ID> | miningid <ID>]",
+        usage = "/gph [start | stop | reset | resume <ID> | name <Text> | cat <Kat> | resetglobal | show | hide | lock | stats | tracker [show|hide|clear] | rates | xp | honor | rep | wealth | loot | mobs | history | ah | cashflow | settings | metric <gold|xp|honor|rep> | price <Item> [<Gold>|vendor|ignore|reset] | ignore <Item> | overrides [clear] | sources | lockouts | export | testalert | capture | debug | herbid <ID> | miningid <ID>]",
         -- Session history naming & categories
         renameSession = "Umbenennen",
         renameSessionPrompt = "Optionaler Name für diese Sitzung (leer lassen zum Löschen):",
@@ -491,6 +494,7 @@ local translations = {
         setLanguage = "Sprache",
         langAuto = "Automatisch (Spielclient)", langEn = "English", langDe = "Deutsch",
         languageReload = "Die Sprache ändert sich nach /reload",
+        optOn = "An",
         optOff = "Aus",
         optMinutes = "%d Min.",
         q0 = "Schlecht", q1 = "Gewöhnlich", q2 = "Ungewöhnlich", q3 = "Selten", q4 = "Episch", q5 = "Legendär",
@@ -602,6 +606,8 @@ local translations = {
         allSettingsBtn = "Alle Einstellungen...",
         syncStatusNone = "Desktop-App-Sync: noch keine Anfrage",
         syncStatusLast = "Desktop-App-Sync: #%d (%s)",
+        syncStatusError = "Fehler: %s",
+        syncStatusOk = "ok",
         -- Settings section headers & tooltips
         secHud = "HUD & Steuerung",
         secPricing = "Preise & Bewertung",

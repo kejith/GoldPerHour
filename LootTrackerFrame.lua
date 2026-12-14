@@ -283,7 +283,11 @@ local function AcquireHeader(idx)
         local lt = ns.LootTracker and ns.LootTracker.GetState()
         if not m or not lt then return end
         if mouseBtn == "RightButton" and lt.scope == "live" then
-            ns.LootTracker.RemoveLiveMob(m.key)
+            if m.isSmartGroup then
+                for _, key in ipairs(m.memberKeys or {}) do ns.LootTracker.RemoveLiveMob(key) end
+            else
+                ns.LootTracker.RemoveLiveMob(m.key)
+            end
             return
         end
         lt.collapsed[m.key] = not lt.collapsed[m.key] or nil
@@ -332,8 +336,7 @@ local function AcquireTile(idx)
         if not td or td.isCoin or not td.item or not td.item.id then return end
         local it = td.item
         if btn == "LeftButton" and IsShiftKeyDown and IsShiftKeyDown() then
-            local link = C_Item and C_Item.GetItemInfo and select(2, C_Item.GetItemInfo(it.id))
-            if link and ChatEdit_InsertLink then ChatEdit_InsertLink(link) end
+            ns.InsertItemLink(it.id)
             return
         end
         if btn == "RightButton" and ns.SetItemOverride then
@@ -750,7 +753,12 @@ local function BuildFrame()
     collapseBtn:SetScript("OnClick", function(self)
         local state = ns.LootTracker and ns.LootTracker.GetState()
         if not state then return end
-        local mobs = ns.LootTracker.Aggregate(state.scope, state.filter)
+        -- Collect the same card keys Refresh renders, including smart-group cards.
+        local effectiveScope = (state.view == "recent") and "live" or state.scope
+        local mobs = ns.LootTracker.Aggregate(effectiveScope, state.filter)
+        if state.smartGroup and state.view ~= "recent" and ns.LootTracker.SmartGroupMobs then
+            mobs = ns.LootTracker.SmartGroupMobs(mobs)
+        end
         if self.anyExpanded then
             for _, m in ipairs(mobs) do state.collapsed[m.key] = true end
         else

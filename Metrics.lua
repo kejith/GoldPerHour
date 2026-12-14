@@ -82,8 +82,9 @@ end
 local function FormatToPattern(fmt)
     if type(fmt) ~= "string" or fmt == "" then return nil end
     local esc = fmt:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
-    esc = esc:gsub("%%%%%d+%$s", "(.+)")
-    esc = esc:gsub("%%%%%d+%$d", "(%%d+)")
+    -- Positional specifiers ("%1$s") are escaped to "%%1%$s" above.
+    esc = esc:gsub("%%%%%d+%%%$s", "(.+)")
+    esc = esc:gsub("%%%%%d+%%%$d", "(%%d+)")
     esc = esc:gsub("%%%%s", "(.+)")
     esc = esc:gsub("%%%%d", "(%%d+)")
     return "^" .. esc .. "$"

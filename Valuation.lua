@@ -732,13 +732,19 @@ function ns.ResolvePriceQuotes(quotes)
         if #inliers > 0 then tied = inliers end
     end
 
+    -- Quotes less than 1 hour older than the freshest one tie and fall back to source priority; older ones
+    -- rank by age. Anchoring to the freshest quote keeps the comparator a strict weak order (a pairwise
+    -- "within 1 hour" check is not transitive and can make table.sort fail).
+    local freshest = math.huge
+    for _, q in ipairs(tied) do
+        freshest = math.min(freshest, q.age or 999999999)
+    end
     table.sort(tied, function(a, b)
         local aa = a.age or 999999999
         local ba = b.age or 999999999
-        -- Only break tie by age if difference is >= 1 hour; otherwise use deterministic source priority.
-        if math.abs(aa - ba) >= 3600 then
-            return aa < ba
-        end
+        local aTied, bTied = aa - freshest < 3600, ba - freshest < 3600
+        if aTied ~= bTied then return aTied end
+        if not aTied and aa ~= ba then return aa < ba end
         return (a.priority or 99) < (b.priority or 99)
     end)
     return tied[1]

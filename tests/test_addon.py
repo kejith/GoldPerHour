@@ -1801,7 +1801,7 @@ def test_multi_price_sources_and_conflict_resolution():
     v, vv, _, src = ns.ItemValue(LINK)
     assert (v, src) == (10, "vendor"), (v, src)
 
-    lua.execute('SlashCmdList.GOLDPERHOUR("price 2447 77777")')
+    lua.execute('SlashCmdList.GOLDPERHOUR("price 2447 7g 77s 77c")')
     v, _, _, src = ns.ItemValue(LINK)
     assert (v, src) == (77777, "custom"), (v, src)
 
@@ -1910,6 +1910,42 @@ def test_toc():
     print("ok test_toc")
 
 
+def test_small_fixes():
+    lua = new_runtime()
+    lua.execute("""
+      ldbObjects = {}
+      local ldb = { NewDataObject = function(self, name, obj) ldbObjects[name] = obj; return obj end }
+      LibStub = function(name, silent) if name == "LibDataBroker-1.1" then return ldb end end
+    """)
+    ns = load_addon(lua)
+    lua.execute('fire("PLAYER_ENTERING_WORLD", true, false); flushTimers()')
+    # The HUD refresh feeds the LibDataBroker object (the forward declaration used to come too late).
+    assert lua.eval('ldbObjects.GoldPerHour ~= nil and type(ldbObjects.GoldPerHour.text) == "string"'), "LDB feed must exist"
+
+    # /gph price takes gold like the README says, and accepts reset; /gph sources is an alias of prices.
+    lua.execute('SlashCmdList.GOLDPERHOUR("price 2589 5")')
+    assert lua.eval("GoldPerHourDB.itemOverrides[2589].price") == 50000
+    lua.execute('SlashCmdList.GOLDPERHOUR("price 2589 5g 20s")')
+    assert lua.eval("GoldPerHourDB.itemOverrides[2589].price") == 52000
+    lua.execute('SlashCmdList.GOLDPERHOUR("price 2589 75s")')
+    assert lua.eval("GoldPerHourDB.itemOverrides[2589].price") == 7500
+    lua.execute('SlashCmdList.GOLDPERHOUR("price 2589 reset")')
+    assert lua.eval("GoldPerHourDB.itemOverrides[2589] == nil")
+    lua.execute("printed = {}")
+    lua.execute('SlashCmdList.GOLDPERHOUR("price 2589 5x")')
+    assert any("/gph [" in line for line in printed(lua)), "an unparsable price prints the usage"
+    lua.execute('printed = {}; SlashCmdList.GOLDPERHOUR("sources")')
+    assert not any("/gph [" in line for line in printed(lua)), printed(lua)
+
+    # Pairwise "within 1 hour" ties were not transitive: the winner depended on input order.
+    a = "{ source = 'a', price = 100, age = 4000, priority = 1 }"
+    b = "{ source = 'b', price = 100, age = 2000, priority = 2 }"
+    c = "{ source = 'c', price = 100, age = 0, priority = 3 }"
+    for order in ((a, b, c), (b, c, a), (c, a, b), (c, b, a)):
+        winner = lua.eval(f"(function(ns) return ns.ResolvePriceQuotes({{ {', '.join(order)} }}).source end)")(ns)
+        assert winner == "b", (order, winner)
+
+
 if __name__ == "__main__":
     final = test_session_reload_request_and_history()
     test_always_on_when_stopped()
@@ -1930,6 +1966,7 @@ if __name__ == "__main__":
     test_multi_price_sources_and_conflict_resolution()
     test_p0_p1_features_and_bugfixes()
     test_capture()
+    test_small_fixes()
     test_toc()
     if "--dump" in sys.argv:
         target = sys.argv[sys.argv.index("--dump") + 1]

@@ -66,6 +66,18 @@ local function Print(...)
 end
 ns.Print = Print
 
+-- Inserts an item's link into the open chat edit box (shift-click). ChatEdit_InsertLink is only a deprecated
+-- alias of ChatFrameUtil.InsertLink, so prefer the current name and fall back for older clients.
+function ns.InsertItemLink(itemID)
+    if not itemID or not (C_Item and C_Item.GetItemInfo) then return false end
+    local ok, _, link = pcall(C_Item.GetItemInfo, itemID)
+    if not ok or not link then return false end
+    local insert = (ChatFrameUtil and ChatFrameUtil.InsertLink) or ChatEdit_InsertLink
+    if not insert then return false end
+    pcall(insert, link)
+    return true
+end
+
 local function IsSecret(value)
     return ns.IsSecret(value)
 end
@@ -592,6 +604,7 @@ footerLeft:SetWordWrap(false)
 
 local tooltip = { owner = nil, category = nil, metric = nil }
 local Refresh -- forward declaration for menu item clicks
+local UpdateLDB -- forward declaration: Refresh feeds the LibDataBroker object defined further down
 local METRIC_TOGGLE_DEFS = {
     { key = "gold", setting = "showHudGold", icon = ADDON_ICON, labelKey = "metricGold", shortKey = "metricGold", color = { 1, 0.82, 0 } },
     { key = "xp", setting = "showHudXp", icon = METRIC_META.xp.icon, labelKey = "metricXp", shortKey = "metricXpShort", color = METRIC_META.xp.color },
@@ -1603,7 +1616,6 @@ end
 
 local SyncHudUpdater -- forward declaration
 local SyncMinimapButton -- forward declaration
-local UpdateLDB -- forward declaration
 local SyncTitleBarVisibility -- forward declaration
 local Start, Stop -- forward declarations
 local lastActivityAt = 0
@@ -2908,6 +2920,25 @@ local function PositiveInt(str)
     return nil
 end
 
+-- Parses a price for /gph price: a bare number is gold ("5", "1.5"), or g/s/c parts ("5g 20s", "75s", "30c").
+local function ParseGoldAmount(str)
+    str = (str or ""):lower():gsub("%s+", "")
+    if str == "" then return nil end
+    local copper = tonumber(str)
+    if copper then
+        copper = copper * 10000
+    else
+        -- Only digits with a g/s/c suffix may remain once the parts are taken out.
+        if str:gsub("[%d%.]+[gsc]", "") ~= "" then return nil end
+        local g = tonumber(str:match("([%d%.]+)g")) or 0
+        local s = tonumber(str:match("(%d+)s")) or 0
+        local c = tonumber(str:match("(%d+)c")) or 0
+        copper = g * 10000 + s * 100 + c
+    end
+    copper = math.floor(copper + 0.5)
+    return copper > 0 and copper or nil
+end
+
 SLASH_GOLDPERHOUR1 = "/gph"
 SLASH_GOLDPERHOUR2 = "/goldperhour"
 SlashCmdList.GOLDPERHOUR = function(msg)
@@ -2966,7 +2997,7 @@ SlashCmdList.GOLDPERHOUR = function(msg)
         else
             Print(L.usage)
         end
-    elseif cmd == "prices" then
+    elseif cmd == "prices" or cmd == "sources" then
         local detected = ns.DetectedPriceSources and ns.DetectedPriceSources() or {}
         if #detected == 0 then
             Print(L.priceSourcesNone)
@@ -3025,7 +3056,7 @@ SlashCmdList.GOLDPERHOUR = function(msg)
                 local wlbl = (ns.PRICE_SOURCE_LABELS and ns.PRICE_SOURCE_LABELS[winner.source]) or winner.source
                 Print(L.priceCheckWinner:format(wlbl, Money(winner.price)))
             end
-        elseif rest:lower() == "clear" or rest:lower() == "none" then
+        elseif rest:lower() == "clear" or rest:lower() == "none" or rest:lower() == "reset" then
             ns.SetItemOverride(id, "clear")
             Print(L.overrideCleared:format(id))
         elseif rest:lower() == "vendor" then
@@ -3034,8 +3065,8 @@ SlashCmdList.GOLDPERHOUR = function(msg)
         elseif rest:lower() == "ignore" then
             ns.SetItemOverride(id, "ignore")
             Print(L.overrideSet:format(id, L.overrideIgnored))
-        elseif PositiveInt(rest) then
-            local copper = PositiveInt(rest)
+        elseif ParseGoldAmount(rest) then
+            local copper = ParseGoldAmount(rest)
             ns.SetItemOverride(id, "fixed", copper)
             Print(L.overrideSet:format(id, L.overrideFixed:format(Money(copper))))
         else

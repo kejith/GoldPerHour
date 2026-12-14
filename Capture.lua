@@ -268,12 +268,11 @@ function Capture.Start(arg)
     end
 
     local views, invalid = parseViews(trimmed)
-    if #views == 0 then
-        if ns.Print then
-            ns.Print(ns.L.captureInvalidView:format(table.concat(invalid, ", "), table.concat(DEFAULT_VIEWS, ", ")))
-        end
-        return
+    -- Warn about misspelled views even when some valid ones remain; those are still captured.
+    if #invalid > 0 and ns.Print then
+        ns.Print(ns.L.captureInvalidView:format(table.concat(invalid, ", "), table.concat(DEFAULT_VIEWS, ", ")))
     end
+    if #views == 0 then return end
     local physW, physH = screenSize()
     local prevFormat = getCVar("screenshotFormat")
     if prevFormat == nil or prevFormat:lower() ~= "png" then
