@@ -2247,7 +2247,8 @@ end
 local function Archive()
     local s = db.session or {}
     local hasMetric = (s.xp or 0) > 0 or (s.honor or 0) > 0 or (s.hk or 0) > 0 or (s.rep or 0) > 0
-    if db.elapsed < 1 and TotalGold() == 0 and #VisibleCategories() == 0 and not hasMetric then return nil end
+    -- Accidental start/stop clicks (a few seconds, nothing earned) are not worth a history entry.
+    if db.elapsed < 10 and TotalGold() == 0 and not hasMetric then return nil end
     Sample()
     local entry = {
         id = NextSessionId(),

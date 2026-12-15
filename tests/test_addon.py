@@ -13,7 +13,7 @@ import os
 import re
 import sys
 
-from lupa.lua54 import LuaRuntime, lua_type
+from lupa.lua51 import LuaRuntime, lua_type
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
@@ -144,7 +144,7 @@ function UnitClass() return charClass, charClass end
 function IsInGroup() return inGroup end
 function IsFishingLoot() return isFishing end
 function UnitIsAFK() return isAFK end
-function GetInstanceInfo() return table.unpack(instanceInfo) end
+function GetInstanceInfo() return unpack(instanceInfo) end
 function wipe(t) for k in pairs(t) do t[k] = nil end return t end
 function strsplit(sep, s)
   local parts = {}
@@ -158,7 +158,7 @@ function strsplit(sep, s)
     parts[#parts + 1] = s:sub(pos, i - 1)
     pos = i + #sep
   end
-  return table.unpack(parts)
+  return unpack(parts)
 end
 unitGuids = {}
 unitNames = {}
@@ -228,14 +228,14 @@ function hooksecurefunc(a, b, c)
     a[b] = function(...)
       local res = { orig(...) }
       c(...)
-      return table.unpack(res)
+      return unpack(res)
     end
   else
     local orig = _G[a]
     _G[a] = function(...)
       local res = { orig(...) }
       b(...)
-      return table.unpack(res)
+      return unpack(res)
     end
   end
 end
@@ -352,7 +352,7 @@ function LootSlotHasItem(i) return loot[i] ~= nil end
 function GetLootSourceInfo(i)
   local s = loot[i]
   if not s then return nil end
-  if s.sources then return table.unpack(s.sources) end
+  if s.sources then return unpack(s.sources) end
   return s.guid
 end
 function GetLootSlotType(i) return (loot[i] and loot[i].slotType) or 1 end
@@ -436,7 +436,7 @@ def new_runtime(locale="enUS"):
 def load_addon(lua, request=None):
     """Runs the files of the .toc like the client does on login or /reload: in order, sharing one table."""
     lua.execute("function TakeInboxMoney(i) end; function AutoLootMailItem(i) end; function SendMail(r, s, b) end; function RepairAllItems(u) end")
-    load = lua.eval("function(src, name) return assert(load(src, name)) end")
+    load = lua.eval("function(src, name) return assert((loadstring or load)(src, name)) end")
     ns = lua.table()
     for name in toc()[1]:
         if name == "AppRequest.lua":

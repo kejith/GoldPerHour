@@ -7,10 +7,16 @@ local _, ns = ...
 local LootTracker = {}
 ns.LootTracker = LootTracker
 
-local MAX_RECENT = 100
+local MAX_RECENT = 50
 local MAX_SEEN_GUIDS = 2000 -- recent corpses remembered; a 40-man raid or battleground kills hundreds
 local MAX_DAILY_MOBS = 150
 local DAILY_RETENTION_DAYS = 90
+-- Daily mob cards older than this keep only their best items (storage); the card totals stay exact.
+local DAILY_FULL_ITEM_DAYS = 7
+local DAILY_TRIMMED_ITEMS = 10
+-- Feed events older than the newest few keep just the items their row shows.
+local RECENT_FULL_ITEM_EVENTS = 20
+local RECENT_TRIMMED_ITEMS = 4
 local SLOT_COIN_WINDOW = 1.5
 local OBJECT_TIP_WINDOW = 5.0
 -- GameObject GUIDs (herb/ore nodes, chests) can be reused after a respawn, so their kill tokens expire.
@@ -886,6 +892,7 @@ AggregateUncached = function(scope, filterKind, cutoffDay)
         dst.coin = dst.coin + (m.coin or 0)
         dst.val = dst.val + (m.val or 0)
         dst.vval = dst.vval + (m.vval or 0)
+        if m.itemsTrimmed then dst.itemsTrimmed = true end
         for itemKey, it in pairs(m.items or {}) do
             if type(it) == "table" then
                 local dit = dst.items[itemKey]
@@ -1027,6 +1034,7 @@ function LootTracker.SmartGroupMobs(list)
             dst.val = dst.val + (m.val or 0)
             dst.vval = dst.vval + (m.vval or 0)
             if (m.last or 0) > (dst.last or 0) then dst.last = m.last end
+            if m.itemsTrimmed then dst.itemsTrimmed = true end
             for itemKey, it in pairs(m.items or {}) do
                 local dit = dst.items[itemKey]
                 if not dit then
@@ -1283,6 +1291,71 @@ local function MigrateBucket(mobs)
     if c then c.fb = c.fb or "trackerContainer" end
 end
 
+-- Keeps the `keep` most valuable items of a list/map; returns the survivors (array) and how many were dropped.
+local function TopItems(items, keep)
+    local arr = {}
+    for k, it in pairs(items) do
+        if type(it) == "table" then arr[#arr + 1] = { k = k, it = it } end
+    end
+    table.sort(arr, function(a, b)
+        local av, bv = a.it.v or 0, b.it.v or 0
+        if av ~= bv then return av > bv end
+        local avv, bvv = a.it.vv or 0, b.it.vv or 0
+        if avv ~= bvv then return avv > bvv end
+        return tostring(a.k) < tostring(b.k)
+    end)
+    local out = {}
+    for i = 1, math.min(keep, #arr) do
+        out[#out + 1] = arr[i]
+    end
+    return out, math.max(0, #arr - keep)
+end
+
+-- Old daily cards: items collapse to the top N by value and the card is flagged `itemsTrimmed`.
+-- Returns the number of dropped item rows.
+function LootTracker.TrimOldDaily(nowTs)
+    if not (db and db.daily and ns.Ledger and ns.Ledger.DayKey) then return 0 end
+    local cutoff = ns.Ledger.DayKey((nowTs or NowEpoch()) - DAILY_FULL_ITEM_DAYS * 86400)
+    local dropped = 0
+    for dayKey, d in pairs(db.daily) do
+        if type(dayKey) == "string" and dayKey < cutoff and type(d) == "table" and type(d.mobs) == "table" then
+            for _, m in pairs(d.mobs) do
+                if type(m) == "table" and type(m.items) == "table" then
+                    local keepList, extra = TopItems(m.items, DAILY_TRIMMED_ITEMS)
+                    if extra > 0 then
+                        local kept = {}
+                        for _, e in ipairs(keepList) do
+                            kept[e.k] = e.it
+                        end
+                        m.items = kept
+                        m.itemsTrimmed = true
+                        dropped = dropped + extra
+                    end
+                end
+            end
+        end
+    end
+    return dropped
+end
+
+-- Feed events beyond the newest few keep only the items their row can show.
+function LootTracker.TrimOldRecent()
+    local lt = db and db.lootTracker
+    local list = lt and lt.live and lt.live.recent
+    if type(list) ~= "table" then return end
+    for i = 1, #list - RECENT_FULL_ITEM_EVENTS do
+        local ev = list[i]
+        if type(ev) == "table" and type(ev.items) == "table" and #ev.items > RECENT_TRIMMED_ITEMS then
+            local keepList = TopItems(ev.items, RECENT_TRIMMED_ITEMS)
+            local kept = {}
+            for _, e in ipairs(keepList) do
+                kept[#kept + 1] = e.it
+            end
+            ev.items = kept
+        end
+    end
+end
+
 function LootTracker.Init(database)
     db = database
     local lt = EnsureState()
@@ -1328,4 +1401,9 @@ function LootTracker.Init(database)
             end
         end
     end
+    LootTracker.TrimOldDaily()
+    while #lt.live.recent > MAX_RECENT do
+        table.remove(lt.live.recent, 1)
+    end
+    LootTracker.TrimOldRecent()
 end

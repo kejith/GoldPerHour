@@ -507,6 +507,7 @@ local L = {
     cfReconcileHelp = "Booked income minus expenses against the real wallet change. Wallet change: %s, booked: %s. A small remainder is normal (rounding, gold the addon cannot attribute); a large one means money moved without a recorded source.",
     emptyAhProfit = "no auction house sales or purchases in this period",
     ahCutLabel = "-5%",
+    trackerItemsTrimmed = "Older days keep only their most valuable items; the totals stay complete.",
 }
 
 local translations = {
@@ -1014,6 +1015,7 @@ local translations = {
         cfReconcileHelp = "Erfasste Einnahmen minus Ausgaben gegen die tatsächliche Geldänderung. Geldänderung: %s, erfasst: %s. Ein kleiner Rest ist normal (Rundung, Gold ohne erkennbare Quelle); ein großer heißt, dass Geld ohne erfasste Quelle geflossen ist.",
         emptyAhProfit = "in diesem Zeitraum gab es keine Auktionshaus-Verkäufe oder -Käufe",
         ahCutLabel = "-5%",
+        trackerItemsTrimmed = "Ältere Tage behalten nur ihre wertvollsten Items; die Summen bleiben vollständig.",
     },
 }
 

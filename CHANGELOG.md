@@ -4,6 +4,15 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-15
+
+### Changed
+- Smaller SavedVariables: mob cards of days older than a week keep their top 10 items (totals stay exact and the tooltip says so), the tracker feed keeps 50 events, flat runs in wealth history and an empty Warband bank series are collapsed, global item rows no longer store item links, zero-value items of days older than 30 days are dropped.
+- A login read of 0 gold is not charted when the previous wealth point was higher; sessions shorter than 10 seconds without any value are no longer archived.
+
+### Development
+- The simulation tests now run under real Lua 5.1 like the game (`lupa.lua51`), with a lint for Lua 5.4-only syntax and new tests for retention caps, history id migration, `/gph resume`, `/gph testalert` and the storage reductions.
+
 ## [0.12.0] - 2026-12-15
 
 ### Added

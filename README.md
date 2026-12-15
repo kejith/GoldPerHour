@@ -81,11 +81,11 @@ The addon writes to `GoldPerHourDB` (account SavedVariables `GoldPerHour.lua`) o
 
 - `gold`, `coin`, `items`, `elapsed`, `session`: Running session (`started`, `lastActive`, `zones`, `chars`, `samples` with per-category gold curves)
 - `history`: Archived sessions (up to 200; samples are thinned to 96 points and items to the 50 most valuable per category)
-- `daily`: Per-day loot, zones, chars, cashflow, and AH buckets (item detail lists pruned after 90 days; aggregates preserved)
+- `daily`: Per-day loot, zones, chars, cashflow, and AH buckets (item detail lists pruned after 90 days and zero-value items after 30 days; mob cards older than 7 days keep their top 10 items per mob and are flagged `itemsTrimmed`; aggregates preserved)
 - `ledger`, `runs`, `drops`, `ahPending`, `activeRun`: Transaction log (about 1,000), dungeon/raid runs (about 200), notable drops (about 200); the rings may overshoot by up to 10% until the next load trims them, and pending AH mail/listings
 - `wealth`: Per-character gold & compacted history (last day full, 1–7d every 10 minutes, 7–30d hourly, older daily), Warband account bank, alt mail in transit, and account history
 - `settings`: every key of the `DEFAULTS` table in `GoldPerHour.lua` (HUD: `scale`, `showHud*`, `hudMetric`, `hudLocked`, `hudAutoHideBar`, `hudCompact`, `hudDarkTheme`, `minimapButton`; tracking: `resumeAfterReload`, `autoStart`, `trackAlways`, `afkAutoPause`, `idlePauseMinutes`, `announceReset`; valuation: `priceSource`, `deductAhCut`, `vendorFloor`, `ahMinValue`; alerts: `minDropQuality`, `minDropValue`, `dropAlertSound`, `dropAlertToast`; other: `tooltipItems`, `wealthInterval`, `language`). Unknown keys are pruned on load.
-- `global` (always-on per-character tracker), `lockouts`, `mobNames`, `lootTracker` (live card state), `itemOverrides`, `herbSpells`, `miningSpells`, `nextSessionId`, `schemaVersion`, `version`, `updated`, `resume`, `lastRequestId`, and UI state (`hidden`, `pos`, `toastPos`, `minimapAngle`)
+- `wealth.dedupeVersion` (flat wealth runs are collapsed once), `global` (always-on per-character tracker), `lockouts`, `mobNames`, `lootTracker` (live card state), `itemOverrides`, `herbSpells`, `miningSpells`, `nextSessionId`, `schemaVersion`, `version`, `updated`, `resume`, `lastRequestId`, and UI state (`hidden`, `pos`, `toastPos`, `minimapAngle`)
 - `lastRequest`: Execution status of the latest desktop app request
 
 Requests arrive through `AppRequest.lua` in the addon folder and execute once per monotonic `id` on the next `/reload`:

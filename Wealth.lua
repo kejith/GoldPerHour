@@ -87,6 +87,36 @@ function Wealth.CompactHistory(list, nowTs)
     return out
 end
 
+-- Lossless slimming: runs of equal values keep only their first and last point (linear interpolation between them is
+-- identical), and a history that never held any money at all is dropped entirely.
+function Wealth.DedupeFlat(list)
+    if type(list) ~= "table" or #list < 3 then return list end
+    local allZero = true
+    for i = 1, #list do
+        local pt = list[i]
+        if type(pt) == "table" and pt[2] ~= 0 then
+            allZero = false
+            break
+        end
+    end
+    if allZero then return {} end
+    local out = {}
+    for i = 1, #list do
+        local pt = list[i]
+        local prev, nxt = list[i - 1], list[i + 1]
+        local keep = true
+        if type(pt) == "table" and prev and nxt and type(prev) == "table" and type(nxt) == "table" then
+            if prev[2] == pt[2] and nxt[2] == pt[2] then keep = false end
+        end
+        if keep then out[#out + 1] = pt end
+    end
+    -- A leading run of zeros before the first real balance carries no information.
+    while #out >= 2 and out[1][2] == 0 and out[2][2] == 0 do
+        table.remove(out, 1)
+    end
+    return out
+end
+
 -- Points added with `force` (login, forgetting a character) are never collapsed into by later rapid changes.
 local forcedPoints = setmetatable({}, { __mode = "k" })
 
@@ -156,6 +186,15 @@ function Wealth.Init(database)
 
     local nowTs = time()
     PruneTransit(nowTs)
+    -- One-time slimming of series written by older versions (flat runs, all-zero Warband history).
+    if (w.dedupeVersion or 0) < 1 then
+        for _, c in pairs(w.chars) do
+            if type(c) == "table" and type(c.history) == "table" then c.history = Wealth.DedupeFlat(c.history) end
+        end
+        w.accountHistory = Wealth.DedupeFlat(w.accountHistory)
+        w.accountBank.history = Wealth.DedupeFlat(w.accountBank.history)
+        w.dedupeVersion = 1
+    end
     for _, c in pairs(w.chars) do
         if type(c) == "table" and type(c.history) == "table" and #c.history > COMPACT_THRESHOLD then
             c.history = Wealth.CompactHistory(c.history, nowTs)
@@ -260,7 +299,16 @@ function Wealth.Record(reason)
     entry.money = money
     entry.updated = nowTs
     local force = (reason == "login" and #entry.history == 0)
-    if AppendPoint(entry.history, nowTs, money, force) then entry.history = MaybeCompact(entry.history, nowTs) end
+    -- GetMoney can still report 0 right after login; do not chart a bogus drop to nothing.
+    local suspectZero = (
+        money == 0
+        and reason == "login"
+        and (entry.history[#entry.history] or {})[2] ~= nil
+        and entry.history[#entry.history][2] > 0
+    )
+    if not suspectZero and AppendPoint(entry.history, nowTs, money, force) then
+        entry.history = MaybeCompact(entry.history, nowTs)
+    end
 
     local bank = Wealth.FetchAccountBank()
     if bank ~= nil then
@@ -268,8 +316,10 @@ function Wealth.Record(reason)
         if not (bank == 0 and reason == "login" and (db.wealth.accountBank.money or 0) > 0) then
             db.wealth.accountBank.money = bank
             db.wealth.accountBank.updated = nowTs
-            if AppendPoint(db.wealth.accountBank.history, nowTs, bank, false) then
-                db.wealth.accountBank.history = MaybeCompact(db.wealth.accountBank.history, nowTs)
+            local bh = db.wealth.accountBank.history
+            -- A Warband bank that never held money gets no series at all.
+            if (bank > 0 or #bh > 0) and AppendPoint(bh, nowTs, bank, false) then
+                db.wealth.accountBank.history = MaybeCompact(bh, nowTs)
             end
         end
     end
@@ -345,7 +395,10 @@ function Wealth.FlushPending()
         and type(db.wealth.accountBank.money) == "number"
         and (db.wealth.accountBank.updated or 0) > 0
     then
-        AppendPoint(db.wealth.accountBank.history, nowTs, db.wealth.accountBank.money, false)
+        local bh = db.wealth.accountBank.history
+        if db.wealth.accountBank.money > 0 or #bh > 0 then
+            AppendPoint(bh, nowTs, db.wealth.accountBank.money, false)
+        end
     end
     local total = Wealth.Total()
     AppendPoint(db.wealth.accountHistory, nowTs, total, false)

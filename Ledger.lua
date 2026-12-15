@@ -98,6 +98,8 @@ local function PruneOldDailyItems()
     if not db or not db.daily then return end
     local nowTs = time()
     local cutoff = Ledger.DayKey(nowTs - DAILY_ITEM_RETENTION_DAYS * 86400)
+    -- Items worth nothing (no market and no vendor value) are only kept for a month; day totals are unaffected.
+    local zeroCutoff = Ledger.DayKey(nowTs - 30 * 86400)
     for dayKey, d in pairs(db.daily) do
         if type(dayKey) == "string" and type(d) == "table" then
             if dayKey < cutoff then
@@ -109,8 +111,15 @@ local function PruneOldDailyItems()
                 end
                 -- repFactions keep their standing fields: the desktop app reads the oldest day's reaction.
             elseif type(d.items) == "table" then
-                for _, it in pairs(d.items) do
-                    if type(it) == "table" then CacheItemName(it.name, it.id) end
+                local old = dayKey < zeroCutoff
+                for itemKey, it in pairs(d.items) do
+                    if type(it) == "table" then
+                        if old and (it.v or 0) == 0 and (it.vv or 0) == 0 then
+                            d.items[itemKey] = nil
+                        else
+                            CacheItemName(it.name, it.id)
+                        end
+                    end
                 end
             end
         end

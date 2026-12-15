@@ -332,6 +332,7 @@ local function FillMobTooltip(m, opts)
             )
         end
     end
+    if opts.items and m.itemsTrimmed then GameTooltip:AddLine(L.trackerItemsTrimmed, 0.60, 0.60, 0.60, true) end
     if opts.hint then
         GameTooltip:AddLine(" ")
         GameTooltip:AddLine(opts.hint, 0.60, 0.60, 0.60)

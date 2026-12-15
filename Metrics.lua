@@ -432,7 +432,8 @@ function Metrics.RecordGlobalItem(category, id, link, name, quality, qty, value,
         if count >= GLOBAL_ITEM_CAP and minKey ~= nil then g.items[category][minKey] = nil end
         entry = {
             id = id,
-            link = link,
+            -- The full link is only kept for rows without an id; with an id it can be rebuilt from id and name.
+            link = (id == nil) and link or nil,
             name = name or (type(link) == "string" and link:match("%[(.-)%]")) or "?",
             quality = quality,
             count = 0,
@@ -1206,6 +1207,18 @@ function Metrics.Init(database)
     db = database
     db.global = db.global or {}
     db.global.chars = db.global.chars or {}
+    -- Item links are redundant next to id/name (storage): older versions stored one per row.
+    for _, g in pairs(db.global.chars) do
+        if type(g) == "table" and type(g.items) == "table" then
+            for _, rows in pairs(g.items) do
+                if type(rows) == "table" then
+                    for _, row in pairs(rows) do
+                        if type(row) == "table" and row.id ~= nil and row.link ~= nil then row.link = nil end
+                    end
+                end
+            end
+        end
+    end
     globalRunning = false
     globalStartedAt = 0
     globalPaused = 0
