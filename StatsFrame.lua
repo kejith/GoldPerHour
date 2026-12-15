@@ -108,10 +108,28 @@ end
 ---------------------------------------------------------------------------
 -- Data Aggregation
 ---------------------------------------------------------------------------
--- Local midnight of the day containing `ts`. Built from the clock time only, so it works with whatever `date` returns.
-local function LocalMidnight(ts)
+-- Local midnight of the day containing `ts`, and a check that a timestamp really is a local midnight.
+local function IsLocalMidnight(ts) return type(ts) == "number" and date("%H:%M:%S", ts) == "00:00:00" end
+
+-- Preferred way: let the C library normalise the calendar date, which also copes with a daylight-saving change.
+-- If that does not produce a midnight (a day without 00:00, or a client that lacks date("*t")), fall back to
+-- subtracting the clock time from `ts`, which is only exact on days without a clock change.
+local function LocalMidnight(ts, daysBack)
+    daysBack = daysBack or 0
+    local t = date("*t", ts)
+    if type(t) == "table" and t.year and t.month and t.day then
+        local mid = time({ year = t.year, month = t.month, day = t.day - daysBack, hour = 0, min = 0, sec = 0 })
+        if IsLocalMidnight(mid) then return mid end
+    end
     local h, m, sec = (date("%H:%M:%S", ts) or "00:00:00"):match("(%d+):(%d+):(%d+)")
-    return ts - ((tonumber(h) or 0) * 3600 + (tonumber(m) or 0) * 60 + (tonumber(sec) or 0))
+    local mid = ts - ((tonumber(h) or 0) * 3600 + (tonumber(m) or 0) * 60 + (tonumber(sec) or 0))
+    if daysBack > 0 then
+        -- Step back from the middle of the previous days so a 23 or 25 hour day cannot land on the wrong date.
+        local noon = mid - daysBack * 86400 + 43200
+        local h2, m2, s2 = (date("%H:%M:%S", noon) or "12:00:00"):match("(%d+):(%d+):(%d+)")
+        mid = noon - ((tonumber(h2) or 0) * 3600 + (tonumber(m2) or 0) * 60 + (tonumber(s2) or 0))
+    end
+    return mid
 end
 
 local PERIOD_DAYS_BACK = { today = 0, ["7d"] = 6, ["30d"] = 29 }
@@ -119,9 +137,7 @@ local PERIOD_DAYS_BACK = { today = 0, ["7d"] = 6, ["30d"] = 29 }
 local function PeriodCutoffs(periodKey)
     local back = PERIOD_DAYS_BACK[periodKey]
     if not back then return nil, 0 end
-    -- Step back in whole days from the middle of the day, then snap to that day's midnight. A fixed 86400 s step alone
-    -- lands an hour off across a daylight-saving change and would pick the wrong day.
-    local startTs = LocalMidnight(LocalMidnight(time()) - back * 86400 + 43200)
+    local startTs = LocalMidnight(time(), back)
     return ns.Ledger.DayKey(startTs), startTs
 end
 
@@ -242,6 +258,7 @@ local function SetKpi(idx, title, value, sub)
     end
     card.titleText = title
     card.subText = sub or ""
+    card.valueText = value or ""
     card.title:SetText(title)
     card.value:SetText(value or "")
     card.sub:SetText(sub or "")
@@ -277,6 +294,7 @@ local MAX_SUBS = 6
 local runsBar, runsBarBtn, exportModal
 local tableSearchBox, tableFilterText = nil, ""
 local sortCol, sortDesc = nil, true
+local tableHasSections = false -- grouped tables (Overview) keep their order: header clicks do nothing
 local rawTableRows = {}
 local currentTableSig, currentEmptyText = nil, nil
 local suppressSearchEvent = false
@@ -290,21 +308,46 @@ local function StripCodes(s)
     return (s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", ""):gsub("|H.-|h(.-)|h", "%1"))
 end
 
+-- "12g 34s 56c", "12.3g", "-5s" or a bare coin letter chain, as produced by ns.Money / ShortMoney after StripCodes.
+-- Anything else (item names such as "12 grunts") is not money, so its digits are not read as coins.
+local COIN_MULT = { g = 10000, s = 100, c = 1 }
+
+local function ParseMoneyText(clean)
+    if clean == "" then return nil end
+    local rest = clean:gsub("%-?%d+%.?%d*%s*[gsc]", "")
+    if not rest:match("^[%s]*$") then return nil end
+    local total = 0
+    for num, unit in clean:gmatch("%-?(%d+%.?%d*)%s*([gsc])") do
+        total = total + (tonumber(num) or 0) * COIN_MULT[unit]
+    end
+    return clean:sub(1, 1) == "-" and -total or total
+end
+
 local function SortKeyOfCell(text)
     local clean = StripCodes(text):gsub(",", ""):match("^%s*(.-)%s*$")
-    -- Parse copper value from "12g 34s 56c" or "1.2k" or plain numbers
+    clean = clean:gsub("^%+", "")
+    -- Day and date cells: "2026-12-14", "2026-12-14 09:30" and "12-14 09:30" order chronologically.
+    local y, mo, d = clean:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)")
+    if y then
+        local hh, mm = clean:match("(%d%d):(%d%d)")
+        return 1,
+            ((tonumber(y) * 100 + tonumber(mo)) * 100 + tonumber(d)) * 10000
+                + (tonumber(hh) or 0) * 100
+                + (tonumber(mm) or 0)
+    end
+    local hh, mm
+    mo, d, hh, mm = clean:match("^(%d%d)%-(%d%d)%s+(%d%d):(%d%d)$")
+    if mo then return 1, (tonumber(mo) * 100 + tonumber(d)) * 10000 + tonumber(hh) * 100 + tonumber(mm) end
     -- Durations ("2h 05m", "12m") rank in seconds x100 so they also order correctly against "45s", which
-    -- shares the silver parse below (45 x 100). Money cells never contain h or m.
+    -- shares the silver parse below (45 x 100).
     local dh, dm = clean:match("^(%d+)h%s*(%d+)m$")
     if not dh then dm = clean:match("^(%d+)m$") end
     if dh or dm then return 1, ((tonumber(dh) or 0) * 3600 + (tonumber(dm) or 0) * 60) * 100 end
-    local g = tonumber(clean:match("(%-?%d+)%s*g"))
-    local s = tonumber(clean:match("(%d+)%s*s"))
-    local c = tonumber(clean:match("(%d+)%s*c"))
-    if g or s or c then
-        local sign = clean:sub(1, 1) == "-" and -1 or 1
-        return 1, sign * (math.abs(g or 0) * 10000 + (s or 0) * 100 + (c or 0))
-    end
+    local money = ParseMoneyText(clean)
+    if money then return 1, money end
+    -- FormatCompact: "950", "1.2k", "250k", "2.50M"
+    local cnum, csuffix = clean:match("^(%-?%d+%.?%d*)([kM])$")
+    if cnum then return 1, tonumber(cnum) * (csuffix == "k" and 1000 or 1000000) end
     local numVal = tonumber(clean:match("^(%-?%d+%.?%d*)"))
     if numVal then return 1, numVal end
     return 0, clean:lower()
@@ -332,6 +375,18 @@ local function RowSortKey(row, col)
     return k[1], k[2]
 end
 
+-- Lua 5.1 lower() only folds ASCII. Fold the Latin-1 letters (A-umlaut, O-umlaut, accents, ...) of UTF-8 text too, so a
+-- filter typed in upper case still matches German and French names.
+local function FoldCase(s)
+    s = s:lower()
+    return (
+        s:gsub("\195([\128-\158])", function(c)
+            if c == "\151" then return nil end -- the multiplication sign has no lower-case form
+            return "\195" .. string.char(c:byte() + 32)
+        end)
+    )
+end
+
 local function RowSearchText(row)
     local text = row._text
     if not text then
@@ -339,14 +394,14 @@ local function RowSearchText(row)
         for _, cell in ipairs(row.cells or {}) do
             parts[#parts + 1] = StripCodes(cell)
         end
-        text = table.concat(parts, "\t"):lower()
+        text = FoldCase(table.concat(parts, "\t"))
         row._text = text
     end
     return text
 end
 
 local function ApplyTableFilterAndSort()
-    local needle = (tableFilterText or ""):lower():match("^%s*(.-)%s*$")
+    local needle = FoldCase(tableFilterText or ""):match("^%s*(.-)%s*$")
     local filtered = {}
     local hasSections = false
     for _, row in ipairs(rawTableRows or {}) do
@@ -372,6 +427,7 @@ local function ApplyTableFilterAndSort()
             end
         end)
     end
+    tableHasSections = hasSections
     currentRows = filtered
 end
 
@@ -432,6 +488,23 @@ function Stats.ShowExportModal(titleText, csvText)
         if eb.SetAutoFocus then eb:SetAutoFocus(true) end
         if eb.SetFontObject then eb:SetFontObject("GameFontHighlightSmall") end
         eb:SetScript("OnEscapePressed", function() m:Hide() end)
+        -- No letter limit (a long CSV must not be cut), and the view follows the caret so keyboard navigation scrolls.
+        if eb.SetMaxLetters then eb:SetMaxLetters(0) end
+        if eb.SetHeight then eb:SetHeight(300) end
+        eb:SetScript("OnCursorChanged", function(_, _, y, _, h)
+            local sf = m.scroll
+            if not (sf and sf.GetVerticalScroll and sf.SetVerticalScroll and sf.GetHeight) then return end
+            local cur, viewH = sf:GetVerticalScroll(), sf:GetHeight()
+            if type(y) ~= "number" or type(h) ~= "number" or type(cur) ~= "number" or type(viewH) ~= "number" then
+                return
+            end
+            local top = -y
+            if top < cur then
+                sf:SetVerticalScroll(top)
+            elseif top + h > cur + viewH then
+                sf:SetVerticalScroll(top + h - viewH)
+            end
+        end)
         m.eb = eb
 
         local hint = m:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
@@ -476,6 +549,19 @@ function Stats.ExportCurrentCSV()
     return csv
 end
 
+-- The version text in the bottom-right corner is hidden while the session bar would run into it (an archived session
+-- shows seven buttons, which at the minimum window width reach under the text).
+local FOOT_RIGHT_W = 130
+local function SyncFooterRight()
+    if not footRight then return end
+    local clash = false
+    if sessionBar and sessionBar:IsShown() then
+        local barW = sessionBar.GetWidth and sessionBar:GetWidth() or 0
+        clash = type(barW) == "number" and (PAD + barW + FOOT_RIGHT_W + 26 > curW)
+    end
+    footRight:SetShown(not clash)
+end
+
 local function RenderTableView()
     if not currentTableTop or not currentTableCols then return end
     local topY, cols = currentTableTop, currentTableCols
@@ -505,7 +591,7 @@ local function RenderTableView()
             h:SetPoint("LEFT", headerBar, "LEFT", x, 0)
             h:SetWidth(math.max(16, w - 8))
             local lbl = def.label or ""
-            if sortCol == c then lbl = lbl .. (sortDesc and " v" or " ^") end
+            if sortCol == c and not tableHasSections then lbl = lbl .. (sortDesc and " v" or " ^") end
             if h.fs then
                 h.fs:SetJustifyH(def.align or "LEFT")
                 h.fs:SetText(lbl)
@@ -566,13 +652,13 @@ local function RenderTableView()
                 rf.cols[1]:SetPoint("LEFT", rf, "LEFT", 10, 0)
                 rf.cols[1]:SetWidth(innerW)
                 rf.cols[1]:SetJustifyH("LEFT")
-                local empty
+                local msg
                 if tableFilterText ~= "" and #rawTableRows > 0 then
-                    empty = ns.L.noMatches
+                    msg = ns.L.noMatches
                 else
-                    empty = currentEmptyText or ns.L.emptyLootHint
+                    msg = ns.L.nothing .. " - " .. (currentEmptyText or ns.L.emptyLootHint)
                 end
-                rf.cols[1]:SetText(ColorText("8f8272", ns.L.nothing .. " - " .. empty))
+                rf.cols[1]:SetText(ColorText("8f8272", msg))
                 rf.cols[1]:Show()
                 for c = 2, MAX_COLS do
                     if rf.cols[c] then rf.cols[c]:Hide() end
@@ -604,7 +690,7 @@ local function RenderTableView()
 
     UpdateScrollbar(visibleCount, #currentRows)
     local ownExport = (sessionBar and sessionBar:IsShown()) or (runsBar and runsBar:IsShown())
-    if footExport then footExport:SetShown(not ownExport and #rawTableRows > 0) end
+    if footExport then footExport:SetShown(not ownExport and #currentRows > 0) end
     local footerBarActive = (sessionBar and sessionBar:IsShown())
         or (mobBar and mobBar:IsShown())
         or (runsBar and runsBar:IsShown())
@@ -615,16 +701,15 @@ local function RenderTableView()
     else
         footLeft:SetText("")
     end
+    SyncFooterRight()
 end
 
--- A table is identified by its column labels. Switching to another table starts with a clean sort and filter; a
--- refresh of the same table keeps them.
+-- A table is identified by the tab, its sub-view and the number of columns, not by the translated column labels, so a
+-- language switch keeps the sort and filter while two tabs with similar columns never share them. Switching to
+-- another table starts with a clean sort and filter; a refresh of the same table keeps them.
 local function TableSignature(cols)
-    local parts = {}
-    for _, def in ipairs(cols or {}) do
-        parts[#parts + 1] = def.label or ""
-    end
-    return table.concat(parts, "|")
+    local detail = (activeTab == "loot" and selectedMobKey) and "detail" or ""
+    return table.concat({ activeTab or "", subView[activeTab] or "", detail, tostring(#(cols or {})) }, "|")
 end
 
 local function ResetTableState()
@@ -638,6 +723,20 @@ local function ResetTableState()
             suppressSearchEvent = false
         end
     end
+end
+
+-- Header click: the first click sorts descending, a second one reverses. Grouped tables (Overview) ignore it.
+local function SortByColumn(c)
+    if tableHasSections then return end
+    if sortCol == c then
+        sortDesc = not sortDesc
+    else
+        sortCol = c
+        sortDesc = true
+    end
+    scrollOffset = 0
+    ApplyTableFilterAndSort()
+    RenderTableView()
 end
 
 local function ConfigureTable(topY, cols, dataRows, emptyText)
@@ -1943,6 +2042,7 @@ local function RenderLoot()
             end
             list[#list + 1] = {
                 onTooltip = BuildRunTooltip(r),
+                sort = { [1] = r.started or 0, [3] = r.elapsed or 0 },
                 cells = {
                     ColorText("a8998a", date("%m-%d %H:%M", r.started or 0)),
                     instName,
@@ -1968,6 +2068,7 @@ local function RenderLoot()
             local qty = (dr.count and dr.count > 1) and ColorText("a8998a", " x" .. tostring(dr.count)) or ""
             list[#list + 1] = {
                 itemID = dr.id,
+                sort = { [1] = dr.t or 0, [5] = dr.value or 0 },
                 cells = {
                     ColorText("a8998a", date("%m-%d %H:%M", dr.t or 0)),
                     ItemText(dr.id, dr.name, dr.quality) .. qty,
@@ -2088,6 +2189,7 @@ local function RenderLoot()
                         GameTooltip:AddLine(" ")
                         GameTooltip:AddLine(L.sessionHint, 0.6, 0.6, 0.6)
                     end,
+                    sort = { [1] = ts, [3] = h.elapsed or 0 },
                     cells = {
                         ColorText("a8998a", date("%m-%d %H:%M", ts)),
                         namePart,
@@ -2160,6 +2262,7 @@ local function RenderAH()
                 local q = ItemQualityByID(e.itemID)
                 list[#list + 1] = {
                     itemID = e.itemID,
+                    sort = { [1] = e.t or 0, [4] = e.cut or 0, [5] = SaleNet(e) },
                     cells = {
                         ColorText("a8998a", date("%m-%d %H:%M", e.t or 0)),
                         ItemText(e.itemID, e.item or L.cfAh, q) .. ColorText("a8998a", qty),
@@ -2206,6 +2309,7 @@ local function RenderAH()
             local q = ItemQualityByID(it.itemID)
             list[#list + 1] = {
                 itemID = it.itemID,
+                sort = { [3] = avg, [4] = it.cut or 0, [5] = it.net or 0 },
                 cells = {
                     ItemText(it.itemID, it.name, q),
                     tostring(it.count),
@@ -2365,6 +2469,7 @@ local function RenderCashflow()
             end
             local ahNet = (d.ah and d.ah.net) or 0
             list[#list + 1] = {
+                sort = { [4] = inc, [5] = inc - exp },
                 cells = {
                     item.key,
                     ns.Money(lootV),
@@ -3401,6 +3506,23 @@ local function BuildFrame()
         card.sub = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         card.sub:Hide()
 
+        -- At the minimum window width a long value (account gold with coin icons) is cut short; hovering the cell then
+        -- shows it in full.
+        card:EnableMouse(true)
+        card:SetScript("OnEnter", function(self)
+            local fs = self.value
+            local need = fs.GetStringWidth and fs:GetStringWidth()
+            local have = fs.GetWidth and fs:GetWidth()
+            if type(need) ~= "number" or type(have) ~= "number" or need <= have + 1 then return end
+            GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+            GameTooltip:SetText(self.titleText or "", 1, 0.82, 0)
+            GameTooltip:AddLine(self.valueText or "", 1, 1, 1)
+            GameTooltip:Show()
+        end)
+        card:SetScript("OnLeave", function(self)
+            if GameTooltip.IsOwned and GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+        end)
+
         card.help = UI.HelpIcon(card, function() return card.titleText end, function() return card.subText end)
         card.help:SetPoint("TOPRIGHT", -5, -4)
         card.help:Hide()
@@ -3434,17 +3556,7 @@ local function BuildFrame()
         fs:SetTextColor(THEME.gold[1], THEME.gold[2], THEME.gold[3])
         fs:SetWordWrap(false)
         hb.fs = fs
-        hb:SetScript("OnClick", function()
-            if sortCol == c then
-                sortDesc = not sortDesc
-            else
-                sortCol = c
-                sortDesc = true
-            end
-            scrollOffset = 0
-            ApplyTableFilterAndSort()
-            RenderTableView()
-        end)
+        hb:SetScript("OnClick", function() SortByColumn(c) end)
         headerCols[c] = hb
     end
 
@@ -3653,6 +3765,7 @@ local function BuildFrame()
         tabs = tabButtons,
         kpis = kpiCards,
         rows = rowFrames,
+        headers = headerCols,
         chart = chartBox,
         settings = settingsBox,
         sessionBar = sessionBar,
@@ -3783,5 +3896,7 @@ end
 function Stats.IsShown() return frame ~= nil and frame:IsShown() or false end
 
 function Stats.ActiveTab() return activeTab end
+Stats.PeriodCutoffs = PeriodCutoffs
+Stats.SortKeyOfCell = SortKeyOfCell -- exposed for the tests
 
 function Stats.GetFrame() return frame end

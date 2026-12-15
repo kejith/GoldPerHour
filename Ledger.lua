@@ -38,7 +38,7 @@ local pendingSendMail = nil
 local pendingQuest = nil
 local claimedChatMoneys = {}
 local recentLootMoney = nil
-local recentOtherIncome = nil -- unclassified positive PLAYER_MONEY that a late CHAT_MSG_MONEY may claim
+local otherIncomeQueue = {} -- unclassified positive PLAYER_MONEY events that late CHAT_MSG_MONEY lines may claim (a burst can hold several)
 local ahSeq = 0 -- orders post/buy actions that happen within the same clock tick
 local ahPostSeq, ahPostUntil = 0, 0
 local ahBuySeq, ahBuyUntil = 0, 0
@@ -107,13 +107,7 @@ local function PruneOldDailyItems()
                         if type(zb) == "table" and (zb.v or 0) == 0 and (zb.t or 0) < 300 then d.zones[zone] = nil end
                     end
                 end
-                if type(d.repFactions) == "table" then
-                    for _, f in pairs(d.repFactions) do
-                        if type(f) == "table" then
-                            f.reaction, f.standing, f.current, f.threshold, f.nextThreshold = nil, nil, nil, nil, nil
-                        end
-                    end
-                end
+                -- repFactions keep their standing fields: the desktop app reads the oldest day's reaction.
             elseif type(d.items) == "table" then
                 for _, it in pairs(d.items) do
                     if type(it) == "table" then CacheItemName(it.name, it.id) end
@@ -436,7 +430,7 @@ local function HasRecentLockout(instanceID, difficulty, charKey, nowTs)
             and lo.instanceID == (instanceID or 0)
             and (lo.difficulty or "") == (difficulty or "")
             and lo.entered
-            and lo.entered >= resetAt
+            and lo.entered > resetAt
             and (nowTs - lo.entered) < LOCKOUT_HOUR
         then
             return true
@@ -623,6 +617,15 @@ local function PruneQueue(queue, now, maxAge)
     end
 end
 
+-- Remember a positive money change that was booked under a window (vendor, mailbox, trade, fallback) so a late
+-- "Your share of the loot" chat line of the same amount can take it back and book the coin as loot instead.
+local function QueueLateClaim(kind, delta, now)
+    if delta <= 0 or not ns.Setting("trackAlways") then return end
+    PruneQueue(otherIncomeQueue, now, CLAIM_WINDOW)
+    otherIncomeQueue[#otherIncomeQueue + 1] =
+        { amount = delta, at = now, day = Ledger.DayKey(), dir = "in", kind = kind }
+end
+
 local function ConsumeClaimedChatMoney(delta, now)
     PruneQueue(claimedChatMoneys, now, CLAIM_WINDOW)
     for i = 1, #claimedChatMoneys do
@@ -733,10 +736,16 @@ function Ledger.OnChatMsgMoney(text, lootState, onSessionMoney)
 
     -- PLAYER_MONEY can arrive before the chat line (shared gold in a group): it was then booked as "other"
     -- income. Take that back so the coin is counted exactly once, as loot.
-    local lateClaim = recentOtherIncome
-    recentOtherIncome = nil
-    if lateClaim and lateClaim.amount == copper and (now - lateClaim.at) <= CLAIM_WINDOW then
-        UnbookCashflow("in", "other", copper, lateClaim.day)
+    PruneQueue(otherIncomeQueue, now, CLAIM_WINDOW)
+    local lateClaim
+    for i = 1, #otherIncomeQueue do
+        if otherIncomeQueue[i].amount == copper then
+            lateClaim = table.remove(otherIncomeQueue, i)
+            break
+        end
+    end
+    if lateClaim then
+        UnbookCashflow(lateClaim.dir or "in", lateClaim.kind or "other", copper, lateClaim.day)
     else
         PruneQueue(claimedChatMoneys, now, CLAIM_WINDOW)
         claimedChatMoneys[#claimedChatMoneys + 1] = { amount = copper, at = now, cat = cat }
@@ -990,6 +999,7 @@ function Ledger.OnPlayerMoney(delta, lootState, onSessionMoney)
     if delta > 0 and ui.mail then
         if ns.Wealth and ns.Wealth.OnMailReceived(nil, delta) then return false end
         Ledger.RecordCashflow("in", "mail", delta)
+        QueueLateClaim("mail", delta, now)
         return false
     end
 
@@ -1039,6 +1049,7 @@ function Ledger.OnPlayerMoney(delta, lootState, onSessionMoney)
             Ledger.RecordCashflow("out", "repair", -delta)
         elseif delta > 0 then
             Ledger.RecordCashflow("in", "vendor", delta)
+            QueueLateClaim("vendor", delta, now)
         else
             Ledger.RecordCashflow("out", "vendor", -delta)
         end
@@ -1059,6 +1070,7 @@ function Ledger.OnPlayerMoney(delta, lootState, onSessionMoney)
     end
     if ui.trade then
         Ledger.RecordCashflow(delta > 0 and "in" or "out", "trade", math.abs(delta))
+        QueueLateClaim("trade", delta, now)
         return false
     end
 
@@ -1069,9 +1081,9 @@ function Ledger.OnPlayerMoney(delta, lootState, onSessionMoney)
         math.abs(delta),
         ui.guildBank and { note = "guildBank" } or nil
     )
-    if delta > 0 and not ui.guildBank and ns.Setting("trackAlways") then
+    if not ui.guildBank then
         -- A group coin split can fire PLAYER_MONEY before its chat line; OnChatMsgMoney may still claim it.
-        recentOtherIncome = { amount = delta, at = now, day = Ledger.DayKey() }
+        QueueLateClaim("other", delta, now)
     end
     return false
 end
@@ -1079,6 +1091,13 @@ end
 local function InstallHooks()
     if hooksInstalled or type(hooksecurefunc) ~= "function" then return end
     hooksInstalled = true
+
+    -- Resets from the portrait menu, a group leader or another addon also end the lockout of every earlier entry.
+    if type(_G.ResetInstances) == "function" then
+        hooksecurefunc("ResetInstances", function()
+            if db then db.lastInstanceReset = time() end
+        end)
+    end
 
     if type(_G.TakeInboxMoney) == "function" then
         hooksecurefunc("TakeInboxMoney", function(index) CaptureInboxMail(index) end)
@@ -1124,6 +1143,15 @@ local function InstallHooks()
     if type(_G.PlaceAuctionBid) == "function" then hooksecurefunc("PlaceAuctionBid", MarkAHBuy) end
 end
 
+-- "<instance> has been reset." (INSTANCE_RESET_SUCCESS) reaches every group member when the leader resets, so the
+-- lockout bookkeeping learns about resets it did not trigger itself (called from the CHAT_MSG_SYSTEM handler).
+local resetPat
+function Ledger.OnSystemMessage(text)
+    if not db or type(text) ~= "string" or ns.IsSecret(text) then return end
+    if resetPat == nil then resetPat = ns.FormatToPattern(_G.INSTANCE_RESET_SUCCESS) or false end
+    if resetPat and text:find(resetPat) then db.lastInstanceReset = time() end
+end
+
 function Ledger.Init(database)
     db = database
     db.daily = db.daily or {}
@@ -1145,7 +1173,7 @@ end
 -- Exposed for tests to clear transient windows between reloads if needed.
 function Ledger.ResetTransient()
     pendingMails, pendingSendMail, pendingQuest = {}, nil, nil
-    claimedChatMoneys, recentLootMoney, recentOtherIncome = {}, nil, nil
+    claimedChatMoneys, recentLootMoney, otherIncomeQueue = {}, nil, {}
     ahPostSeq, ahPostUntil, ahBuySeq, ahBuyUntil, repairUntil = 0, 0, 0, 0, 0
     for k in pairs(ui) do
         ui[k] = false

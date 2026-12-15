@@ -291,8 +291,15 @@ def test_wealth_find_own_char_other_realm_and_apostrophe():
       GoldPerHourDB.wealth.chars["Zed-Pozzo dell'Eternita"] = { name = "Zed", realm = "Pozzo dell'Eternita", money = 1, history = {} }
     """)
     find = lua.eval("function(ns, r) return ns.Wealth.FindOwnChar(r) end")
-    assert find(ns, "Zed") == "Zed-Pozzo dell'Eternita"
+    # A bare name on another realm is NOT an alt unless the realm is connected or a transfer is open.
+    assert find(ns, "Zed") is None
     assert find(ns, "Zed-PozzodellEternita") == "Zed-Pozzo dell'Eternita"
+    lua.execute("C_AutoComplete = { GetAutoCompleteRealms = function() return { \"Pozzo dell'Eternita\" } end }")
+    assert find(ns, "Zed") == "Zed-Pozzo dell'Eternita"
+    lua.execute("C_AutoComplete = nil")
+    assert find(ns, "Zed") is None
+    lua.execute("GoldPerHourDB.wealth.transit[1] = { id = 5, from = \"Tester-Everlook\", to = \"Zed-Pozzo dell'Eternita\", amount = 1, sentAt = time() }")
+    assert find(ns, "Zed") == "Zed-Pozzo dell'Eternita"
     print("ok test_wealth_find_own_char_other_realm_and_apostrophe")
 
 

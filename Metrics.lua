@@ -1014,9 +1014,9 @@ function Metrics.OnChatMsgFaction(text)
         end
     end
     if fid == PVP_RANK_FACTION_ID then return end
-    -- If the API already reflects this gain, advancing the baseline consumes
-    -- the match. A pending claim would swallow the next identical gain.
-    if fid and cur ~= nil and (repSnap[fid] == nil or cur - repSnap[fid] == delta) then
+    -- If the API already reflects this gain (compared on what is left to credit: an API diff may have taken part
+    -- of the chat delta), advancing the baseline consumes the match. A pending claim would swallow the next identical gain.
+    if fid and cur ~= nil and (repSnap[fid] == nil or cur - repSnap[fid] == credit) then
         repSnap[fid] = cur
     else
         AddPending(chatRepPending, factionName, credit, now)

@@ -106,6 +106,7 @@ def test_archive_thinning_and_pruning():
     lua.execute("""
       GoldPerHourDB.settings.bogusKey = 1
       GoldPerHourDB.captureManifest = { finishedEpoch = 1 }
+      GoldPerHourDB.schemaVersion = 1 -- a save of the older layout
     """)
     lua.execute('fire("PLAYER_LOGOUT")')
     lua2 = lua  # same runtime keeps the DB table: simulate the next login
@@ -117,6 +118,9 @@ def test_archive_thinning_and_pruning():
     assert lua.eval("GoldPerHourDB.settings.bogusKey == nil"), "unknown settings are pruned"
     assert lua.eval("GoldPerHourDB.captureManifest == nil"), "a stale capture manifest is dropped"
     assert lua.eval("GoldPerHourDB.schemaVersion") >= 2
+    # A save that is already on the current layout (or newer) keeps keys this version does not know.
+    lua.execute('GoldPerHourDB.settings.futureKey = 7; fire("ADDON_LOADED", "GoldPerHour")')
+    assert lua.eval("GoldPerHourDB.settings.futureKey") == 7, "newer keys survive a load"
     print("ok test_archive_thinning_and_pruning")
 
 

@@ -198,14 +198,14 @@ local baseSpellNamesComplete = false
 
 local baseSpellAttempts, baseSpellNextTry = 0, 0
 
--- Spell names can be unavailable for a moment after login. A few quick retries, then at most one pass every two
+-- Spell names can be unavailable for a moment after login. Quick retries spaced in time, then at most one pass every two
 -- minutes, so an ID this client does not know no longer costs a full lookup pass on every cast.
 local function BaseSpellNameMap()
     if baseSpellNamesComplete then return baseSpellNames end
     if not C_Spell or not C_Spell.GetSpellName then return nil end
     baseSpellNames = baseSpellNames or {}
     local now = GetTime and GetTime() or 0
-    if baseSpellAttempts >= 5 and now < baseSpellNextTry then return baseSpellNames end
+    if now < baseSpellNextTry then return baseSpellNames end
     local allFound = true
     for _, pair in ipairs(BASE_SPELL_KINDS) do
         local name = C_Spell.GetSpellName(pair[1])
@@ -217,7 +217,9 @@ local function BaseSpellNameMap()
     end
     baseSpellNamesComplete = allFound
     baseSpellAttempts = baseSpellAttempts + 1
-    baseSpellNextTry = now + 120
+    -- The retry budget is time-based: a login burst of casts cannot use it up. Quick retries (5 s) for the first
+    -- dozen passes, then every two minutes.
+    baseSpellNextTry = now + (baseSpellAttempts < 12 and 5 or 120)
     return baseSpellNames
 end
 

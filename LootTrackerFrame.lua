@@ -243,9 +243,9 @@ local function AcquireHeader(idx)
         local m = self.mobData
         local lt = ns.LootTracker and ns.LootTracker.GetState()
         if not m or not lt then return end
-        if mouseBtn == "RightButton" then
-            -- Removing a card is permanent for the live tracker, so it asks first. Other scopes are history.
-            if lt.scope ~= "live" then return end
+        if mouseBtn == "RightButton" and lt.scope == "live" then
+            -- Removing a card is permanent for the live tracker, so it asks first. On the history scopes a right-click
+            -- just expands or collapses the card like a left-click.
             ns.StatsUI.Confirm(ns.L.trackerRemoveConfirm:format(ns.StatsUI.MobTitle(m)), function()
                 if m.isSmartGroup then
                     for _, key in ipairs(m.memberKeys or {}) do
@@ -648,6 +648,16 @@ local function BuildGrip(parent)
             TrackerUI.Refresh()
         end
     end)
+    -- A lost mouse-up (alt-tab, window hidden mid-drag) must not leave the tracker stuck in sizing mode, where every
+    -- refresh is skipped.
+    local function endSizing()
+        if frame.sizing then
+            frame.sizing = false
+            if frame.StopMovingOrSizing then frame:StopMovingOrSizing() end
+        end
+    end
+    grip:SetScript("OnHide", endSizing)
+    frame:SetScript("OnHide", endSizing)
 end
 
 local function BuildFrame()
@@ -1227,6 +1237,7 @@ function TrackerUI.Show()
     BuildFrame()
     local lt = ns.LootTracker and ns.LootTracker.GetState()
     if lt then lt.shown = true end
+    frame.sizing = false
     frame:Show()
     TrackerUI.Refresh()
     if ns.RefreshHUD then ns.RefreshHUD() end

@@ -10,7 +10,9 @@ local ARCHIVE_SAMPLES = 96 -- points of the gold curve kept per archived session
 local ARCHIVE_ITEMS = 50 -- items kept per category of an archived session (highest value first)
 local SCHEMA_VERSION = 2 -- bumped when the saved layout changes; see the pruning pass in ADDON_LOADED
 local REFRESH_MIN_GAP = 0.15 -- seconds between two event-driven HUD refreshes (the ticker refreshes at 2 Hz)
-local PENDING_LOOT_RECHECK = { 0.5, 1.5 } -- group loot: seconds until the bag is checked for a cleared slot
+local PENDING_LOOT_RECHECK = { 0.4, 1, 2, 3.5, 5.2 } -- group loot: seconds after a cleared slot until the bags are checked again
+local PENDING_LOOT_TIMEOUT = 5 -- group loot: a cleared slot that never reaches the bags within this time was taken by someone else
+local ROLL_DEDUPE_WINDOW = 6 -- a slot and a won roll of the same item and quantity within this time are one item
 
 ns.SESSION_CATEGORIES = {
     "farming",
@@ -76,8 +78,6 @@ local loot = {
     slots = {},
     moneySlots = {},
     windowSources = {},
-    bagBase = {},
-    bagTaken = {},
 }
 local lastToggleRunning = nil
 local lastBarKey = nil
@@ -1969,6 +1969,11 @@ local function EnsureDropToast()
         self.hovered = false
         if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
     end)
+    -- A toast hidden under the cursor (right-click, timeout) never gets its OnLeave.
+    f:SetScript("OnHide", function(self)
+        self.hovered = false
+        if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+    end)
 
     if S and S.frameBox and T then
         S.frameBox(f, T.bg, T.gold, 2)
@@ -2006,7 +2011,12 @@ local function EnsureDropToast()
     f:SetScript("OnUpdate", function(self)
         if dropToastHideAt <= 0 then return end
         local now = GetTime()
-        if self.hovered then dropToastHideAt = math.max(dropToastHideAt, now + TOAST_FADE) end
+        if self.hovered then
+            -- Hovering keeps the toast fully visible instead of letting it fade out under the cursor.
+            dropToastHideAt = math.max(dropToastHideAt, now + TOAST_FADE * 2)
+            self:SetAlpha(1)
+            return
+        end
         local left = dropToastHideAt - now
         if left <= 0 then
             dropToastHideAt = 0
@@ -2052,6 +2062,7 @@ local function ShowToastEntry(entry)
         or (drop.id and ("item:" .. drop.id))
         or nil
     toast:SetAlpha(1)
+    toast.hovered = toast.IsMouseOver and toast:IsMouseOver() or false
     dropToastHideAt = GetTime() + TOAST_SECONDS
     toast:Show()
 end
@@ -2265,7 +2276,13 @@ local function Archive()
             entry.gold[category] = math.floor((db.gold[category] or 0) + 0.5)
             entry.coin[category] = db.coin[category] or 0
             local list = {}
-            for index, item in ipairs(SortedItems(category)) do
+            local sorted = SortedItems(category)
+            if #sorted > ARCHIVE_ITEMS then
+                -- Totals above stay complete; this tells readers that the item list is only the top of it.
+                entry.itemsTrimmed = entry.itemsTrimmed or {}
+                entry.itemsTrimmed[category] = #sorted - ARCHIVE_ITEMS
+            end
+            for index, item in ipairs(sorted) do
                 if index > ARCHIVE_ITEMS then break end
                 local itemName = (type(item.link) == "string" and item.link:match("%[(.-)%]")) or item.name or "?"
                 list[#list + 1] = {
@@ -2349,6 +2366,16 @@ function ns.ResumeArchivedSession(sessionId)
     db.session.expenses = tonumber(entry.expenses) or 0
     db.session.expenseByKind = ShallowCopyMap(entry.expenseByKind) or {}
 
+    -- Archive() keeps the live tables, so wipe every live category first: one that only the current session had
+    -- would otherwise merge into the resumed session.
+    for _, category in ipairs(AllKnownCategories()) do
+        db.gold[category], db.coin[category] = 0, 0
+        if db.items[category] then
+            wipe(db.items[category])
+        else
+            db.items[category] = {}
+        end
+    end
     -- Categories that exist only in the archived entry (added by the app or by an older version) must come back too.
     for _, category in ipairs(AllKnownCategories(entry.gold, entry.coin, entry.items)) do
         db.gold[category] = (entry.gold and entry.gold[category]) or 0
@@ -2485,7 +2512,7 @@ local function CreditSessionItem(category, id, link, quality, quantity, value, v
         entry = { id = id, link = link, count = 0, value = 0, vendorValue = 0, source = source }
         db.items[category][id] = entry
     end
-    entry.quality = quality
+    entry.quality = quality or entry.quality
     entry.count = entry.count + quantity
     entry.value = entry.value + value
     entry.vendorValue = (entry.vendorValue or 0) + vendorValue
@@ -2495,15 +2522,16 @@ local function CreditSessionItem(category, id, link, quality, quantity, value, v
     Refresh()
 end
 
--- An item reaches the session through two doors: the loot window (LOOT_SLOT_CLEARED) and a won roll
--- (LOOT_ITEM_ROLL_WON). A roll the player wins while the corpse is still open can arrive through both, so the
--- second claim of the same item and quantity within two seconds is dropped.
+-- An item reaches the books through two doors: the loot window (LOOT_SLOT_CLEARED) and a won roll
+-- (LOOT_ITEM_ROLL_WON). A roll the player wins while the corpse is still open can arrive through both. The first
+-- door books the item (ledger and session); the second one only adds what the first does not know: the tracker
+-- attribution (slot door) or the won-roll counter (roll door).
 local recentCredits = {}
 local function ClaimItemCredit(kind, id, qty)
     if not id then return false end
     local now = GetTime()
     local c = recentCredits[id]
-    if c and c.kind ~= kind and c.qty == qty and now >= c.at and now - c.at <= 2 then
+    if c and c.kind ~= kind and c.qty == qty and now >= c.at and now - c.at <= ROLL_DEDUPE_WINDOW then
         recentCredits[id] = nil
         return true
     end
@@ -2518,26 +2546,106 @@ local function BagCount(id)
     return nil
 end
 
--- In a group a loot slot also clears when another player takes the item from the shared window. The slot only
--- counts once the item shows up in the bags (checked at once, then again after PENDING_LOOT_RECHECK seconds).
-local function ConfirmInBags(id, need, onConfirmed)
-    local function check(attempt)
-        local have = BagCount(id)
-        if not have or have >= need then
-            onConfirmed()
-            return
-        end
-        local delay = PENDING_LOOT_RECHECK[attempt]
-        if delay then C_Timer.After(delay, function() check(attempt + 1) end) end
-    end
-    check(1)
+-- Quest items and keys are not always part of the bag count, so they cannot be verified that way.
+local function IsUncountable(id)
+    if not GetItemInfoInstant then return false end
+    local ok, _, _, _, _, _, classID = pcall(GetItemInfoInstant, id)
+    return ok and (classID == 12 or classID == 13)
 end
 
-local function HandleLootItem(category, link, quantity, creditSession, sources, isFromItem, bagId, bagNeed)
+-- In a group a loot slot also clears when another player takes the item from the shared window. A cleared slot only
+-- counts once the item shows up in the bags. Per item id the watch keeps the bag count when the loot opened (base),
+-- what was already confirmed since, and the slots still waiting; a slot another player took expires by itself
+-- without holding back the slots after it (a later stack of the same item is matched by size).
+local bagWatch = {}
+
+function ns.ResetBagWatch()
+    for id, w in pairs(bagWatch) do
+        if #w.pending == 0 then bagWatch[id] = nil end
+    end
+end
+
+function ns.WatchBagItem(id)
+    if not id or not IsInGroup() then return end
+    local w = bagWatch[id]
+    if w and #w.pending > 0 then return end
+    local have = BagCount(id)
+    if have and not IsUncountable(id) then bagWatch[id] = { base = have, confirmed = 0, pending = {} } end
+end
+
+local function ProcessBagWatch(id, final)
+    local w = bagWatch[id]
+    if not w or #w.pending == 0 then return end
+    local have = BagCount(id)
+    local pending = w.pending
+    if not have then
+        -- Cannot verify: better booked than lost.
+        w.pending = {}
+        for _, p in ipairs(pending) do
+            p.fn()
+        end
+        return
+    end
+    -- Something left the bags (a potion drunk, a sale): the baseline follows, it can never be loot.
+    if have < w.base + w.confirmed then w.base = have - w.confirmed end
+    local avail = have - (w.base + w.confirmed)
+    local now = GetTime()
+    while avail > 0 do
+        local pick
+        for i, p in ipairs(pending) do
+            if p.qty == avail then
+                pick = i
+                break
+            end
+        end
+        if not pick then
+            for i, p in ipairs(pending) do
+                if p.qty <= avail then
+                    pick = i
+                    break
+                end
+            end
+        end
+        if not pick then break end
+        local p = table.remove(pending, pick)
+        w.confirmed = w.confirmed + p.qty
+        avail = avail - p.qty
+        p.fn()
+    end
+    for i = #pending, 1, -1 do
+        if final or now >= pending[i].deadline then
+            if debug then Print("loot: slot not in the bags, taken by someone else:", pending[i].link) end
+            table.remove(pending, i)
+        end
+    end
+end
+
+function ns.ProcessBagWatches()
+    for id in pairs(bagWatch) do
+        ProcessBagWatch(id)
+    end
+end
+
+local function ConfirmInBags(id, qty, link, onConfirmed)
+    local w = bagWatch[id]
+    if not w then
+        onConfirmed()
+        return
+    end
+    local pendingEntry = { qty = qty, link = link, fn = onConfirmed, deadline = GetTime() + PENDING_LOOT_TIMEOUT }
+    w.pending[#w.pending + 1] = pendingEntry
+    ProcessBagWatch(id)
+    for _, delay in ipairs(PENDING_LOOT_RECHECK) do
+        C_Timer.After(delay, function() ProcessBagWatch(id) end)
+    end
+end
+
+local function HandleLootItem(category, link, quantity, creditSession, sources, isFromItem, watchId)
     local capturedGen = sessionGen
     local function record()
         local id0 = ns.ItemIDFromLink(link)
-        if ClaimItemCredit("slot", id0, quantity) then return end
+        -- A won roll already booked this item: only the tracker attribution is still missing.
+        local alreadyBooked = ClaimItemCredit("slot", id0, quantity)
         local item = Item:CreateFromItemLink(link)
         if item:IsItemEmpty() then return end
         local zone = Where()
@@ -2550,21 +2658,28 @@ local function HandleLootItem(category, link, quantity, creditSession, sources, 
             local name = link:match("%[(.-)%]")
             local unit, vendorUnit, quality, source = ns.ItemValue(link)
             unit, vendorUnit = unit or 0, vendorUnit or 0
+            if quality == nil and id and C_Item and C_Item.GetItemQualityByID then
+                -- The 5 s fallback may run before the item is cached: the quality is known from its id alone.
+                local okQ, q = pcall(C_Item.GetItemQualityByID, id)
+                if okQ and type(q) == "number" then quality = q end
+            end
             local value = unit * quantity
             local vendorValue = vendorUnit * quantity
-            ns.Ledger.RecordLootItem(
-                category,
-                id,
-                link,
-                name,
-                quality,
-                quantity,
-                value,
-                vendorValue,
-                source,
-                zone,
-                charKey
-            )
+            if not alreadyBooked then
+                ns.Ledger.RecordLootItem(
+                    category,
+                    id,
+                    link,
+                    name,
+                    quality,
+                    quantity,
+                    value,
+                    vendorValue,
+                    source,
+                    zone,
+                    charKey
+                )
+            end
             if ns.LootTracker and sources and #sources > 0 then
                 ns.LootTracker.RecordItemSources(
                     sources,
@@ -2579,7 +2694,9 @@ local function HandleLootItem(category, link, quantity, creditSession, sources, 
                     zone
                 )
             end
-            if creditSession and capturedGen == sessionGen then
+            if alreadyBooked then
+                QueueRefresh()
+            elseif creditSession and capturedGen == sessionGen then
                 CreditSessionItem(category, id, link, quality, quantity, value, vendorValue, source, zone, true)
             else
                 QueueRefresh()
@@ -2589,8 +2706,8 @@ local function HandleLootItem(category, link, quantity, creditSession, sources, 
         -- An item the client never loads must not vanish from the books: after 5 s it is booked from its link alone.
         C_Timer.After(5, credit)
     end
-    if bagId and bagNeed then
-        ConfirmInBags(bagId, bagNeed, record)
+    if watchId then
+        ConfirmInBags(watchId, quantity, link, record)
     else
         record()
     end
@@ -2615,8 +2732,7 @@ local function SnapshotLoot(isFromItem)
         wipe(loot.slots)
         wipe(loot.moneySlots)
         wipe(loot.windowSources)
-        wipe(loot.bagBase)
-        wipe(loot.bagTaken)
+        ns.ResetBagWatch()
         if not running and Setting("autoStart") then Start() end
         loot.category = ns.ClassifyLoot(slotCount, isFromItem)
         if debug then
@@ -2650,10 +2766,7 @@ local function SnapshotLoot(isFromItem)
             if link and not IsSecret(link) then
                 local qty = (not IsSecret(quantity) and type(quantity) == "number" and quantity > 0) and quantity or 1
                 loot.slots[slot] = { link = link, quantity = qty, sources = sources }
-                if IsInGroup() then
-                    local id = ns.ItemIDFromLink(link)
-                    if id and loot.bagBase[id] == nil then loot.bagBase[id] = BagCount(id) or false end
-                end
+                ns.WatchBagItem(ns.ItemIDFromLink(link))
             end
         elseif not loot.moneySlots[slot] and slotType == SLOT_MONEY then
             local _, coinText = GetLootSlotInfo(slot)
@@ -2687,8 +2800,11 @@ function handlers.ADDON_LOADED(name)
     end
     db.settings = db.settings or {}
     -- Settings that no version knows (renamed or dropped keys) would otherwise stay in the file for good.
-    for key in pairs(db.settings) do
-        if DEFAULTS[key] == nil and key ~= "hiddenHudCats" then db.settings[key] = nil end
+    -- Only a save of an older layout is cleaned: a newer file (downgrade, or a newer desktop app) keeps its keys.
+    if (tonumber(db.schemaVersion) or 0) < SCHEMA_VERSION then
+        for key in pairs(db.settings) do
+            if DEFAULTS[key] == nil and key ~= "hiddenHudCats" then db.settings[key] = nil end
+        end
     end
     -- The screenshot manifest is only for the desktop app right after a capture run.
     local manifest = db.captureManifest
@@ -2715,7 +2831,7 @@ function handlers.ADDON_LOADED(name)
     db.session.expenses = db.session.expenses or 0
     db.session.expenseByKind = db.session.expenseByKind or {}
     db.version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version") or nil
-    db.schemaVersion = SCHEMA_VERSION
+    db.schemaVersion = math.max(tonumber(db.schemaVersion) or 0, SCHEMA_VERSION)
 
     ns.Wealth.Init(db)
     ns.Ledger.Init(db)
@@ -2935,12 +3051,7 @@ function handlers.LOOT_SLOT_CLEARED(slot)
     if entry then
         loot.slots[slot] = nil
         loot.anyCleared = true
-        local bagId, bagNeed
         local id = ns.ItemIDFromLink(entry.link)
-        if id and loot.bagBase[id] then
-            loot.bagTaken[id] = (loot.bagTaken[id] or 0) + entry.quantity
-            bagId, bagNeed = id, loot.bagBase[id] + loot.bagTaken[id]
-        end
         HandleLootItem(
             loot.category or ns.WorldCategory(),
             entry.link,
@@ -2948,8 +3059,7 @@ function handlers.LOOT_SLOT_CLEARED(slot)
             running,
             entry.sources,
             loot.isFromItem,
-            bagId,
-            bagNeed
+            id
         )
         return
     end
@@ -2990,11 +3100,11 @@ function handlers.PLAYER_SOFT_INTERACT_CHANGED()
 end
 
 function handlers.PARTY_KILL(attackerGUID, targetGUID)
-    if ns.LootTracker then ns.LootTracker.OnUnitEventGuid(targetGUID, attackerGUID) end
+    if Observing() then ns.LootTracker.OnUnitEventGuid(targetGUID, attackerGUID) end
 end
 
 function handlers.UNIT_DIED(unitGUID)
-    if ns.LootTracker then ns.LootTracker.OnUnitEventGuid(unitGUID) end
+    if Observing() then ns.LootTracker.OnUnitEventGuid(unitGUID) end
 end
 
 function handlers.LOOT_CLOSED()
@@ -3006,9 +3116,15 @@ end
 
 function handlers.LOOT_ITEM_ROLL_WON(itemLink, rollQuantity)
     local qty = (type(rollQuantity) == "number" and rollQuantity > 0) and rollQuantity or 1
-    if not IsSecret(itemLink) and ClaimItemCredit("roll", ns.ItemIDFromLink(itemLink), qty) then return end
+    if not IsSecret(itemLink) and ClaimItemCredit("roll", ns.ItemIDFromLink(itemLink), qty) then
+        -- The loot window already booked this item; the run still needs to know it was a won roll.
+        if db and db.activeRun then db.activeRun.rollsWon = (db.activeRun.rollsWon or 0) + 1 end
+        return
+    end
     ns.Ledger.OnLootRollWon(itemLink, rollQuantity, CreditSessionItem)
 end
+
+function handlers.BAG_UPDATE_DELAYED() ns.ProcessBagWatches() end
 
 function handlers.CHAT_MSG_MONEY(text) ns.Ledger.OnChatMsgMoney(text, loot, CreditSessionMoney) end
 
@@ -3020,7 +3136,8 @@ function handlers.PLAYER_MONEY()
     if delta ~= 0 then
         ns.Ledger.OnPlayerMoney(delta, loot, CreditSessionMoney)
         ns.Wealth.OnMoneyChanged()
-        MarkActivity()
+        -- Passive gold (mail, a split from a group member) is no sign of the player being back: vendor, mail and
+        -- auction house use are marked by their own events.
         QueueRefresh()
     end
 end
@@ -3068,6 +3185,10 @@ function handlers.MAJOR_FACTION_RENOWN_LEVEL_CHANGED()
 end
 function handlers.CHAT_MSG_COMBAT_FACTION_CHANGE(text)
     if ns.Metrics then ns.Metrics.OnChatMsgFaction(text) end
+end
+
+function handlers.CHAT_MSG_SYSTEM(text)
+    if ns.Ledger and ns.Ledger.OnSystemMessage then ns.Ledger.OnSystemMessage(text) end
 end
 
 function handlers.MERCHANT_SHOW()

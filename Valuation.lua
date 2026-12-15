@@ -859,14 +859,10 @@ function ns.AuctionPrice(link, forcedSource)
     return best.price, best.source, best.age, #quotes
 end
 
--- itemLocation (optional ItemLocationMixin of a bag/equipment slot) lets an already soulbound or equipped
--- BoE item be recognized: the item template alone cannot tell.
-function ns.IsAuctionable(link, quality, classID, bindType, itemLocation)
+-- Items are valued when they are looted, so the item template decides: a BoE item that was just looted is
+-- unbound and tradeable. (Already bound or equipped copies are never valued by this addon.)
+function ns.IsAuctionable(link, quality, classID, bindType)
     if quality == 0 then return false end
-    if itemLocation and C_Item and C_Item.IsBound then
-        local ok, bound = pcall(C_Item.IsBound, itemLocation)
-        if ok and bound == true then return false end
-    end
     if bindType and NON_AUCTIONABLE_BIND[bindType] then return false end
     if classID and NON_AUCTIONABLE_CLASS[classID] then return false end
     if C_Item then
@@ -884,7 +880,7 @@ end
 
 -- Only call once the item data is loaded.
 -- Returns: value (copper), vendorPrice (copper), quality, source ("auctionator"|"tsm"|...|"custom"|"ignored"|"vendor").
-function ns.ItemValue(link, itemLocation)
+function ns.ItemValue(link)
     local name, _, quality, _, _, _, _, _, _, _, sellPrice, classID, _, bindType = C_Item.GetItemInfo(link)
     if not name then return 0, 0, nil, "vendor" end
     sellPrice = sellPrice or 0
@@ -901,9 +897,7 @@ function ns.ItemValue(link, itemLocation)
         end
     end
 
-    if
-        ns.Setting("priceSource") == "vendor" or not ns.IsAuctionable(link, quality, classID, bindType, itemLocation)
-    then
+    if ns.Setting("priceSource") == "vendor" or not ns.IsAuctionable(link, quality, classID, bindType) then
         return sellPrice, sellPrice, quality, "vendor"
     end
     local ah, src = ns.AuctionPrice(link)

@@ -136,7 +136,11 @@ local function flatButton(parent, kind)
     btn.kind = kind or "ghost"
     btn.box = frameBox(btn, THEME.ghost, THEME.ghostBorder)
     local label = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    label:SetPoint("CENTER", btn, "CENTER", 0, 0)
+    -- Anchored to both edges (with word wrap off) so a long translated label is clipped to the button instead of
+    -- spilling over its neighbours.
+    label:SetPoint("LEFT", btn, "LEFT", 4, 0)
+    label:SetPoint("RIGHT", btn, "RIGHT", -4, 0)
+    label:SetJustifyH("CENTER")
     label:SetWordWrap(false)
     btn.label = label
 
@@ -338,10 +342,16 @@ local function HelpIcon(parent, title, text)
         if body and body ~= "" then GameTooltip:AddLine(body, 0.85, 0.85, 0.85, true) end
         GameTooltip:Show()
     end)
-    btn:SetScript("OnLeave", function()
+    -- Hide the tooltip only while it still belongs to this icon: another widget may have taken it over.
+    local function release(self)
         fs:SetTextColor(THEME.goldSoft[1], THEME.goldSoft[2], THEME.goldSoft[3])
-        GameTooltip:Hide()
-    end)
+        if not (GameTooltip.IsOwned and GameTooltip.GetOwner) or GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+    end
+    btn:SetScript("OnLeave", release)
+    -- An icon hidden while hovered never gets OnLeave, which would leave its tooltip stuck.
+    btn:SetScript("OnHide", release)
+    -- A 12 px glyph is hard to hit: make the clickable area a little larger than what is drawn.
+    if btn.SetHitRectInsets then btn:SetHitRectInsets(-4, -4, -4, -4) end
     return btn
 end
 

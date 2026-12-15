@@ -4,6 +4,34 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-15
+
+Second audit pass over the 0.11.0 changes (independent review, then fixes).
+
+### Groups and loot
+- Group loot confirmation is now per slot: a slot another player takes no longer blocks the confirmation of later slots of the same item (stacks of 3 and 4 of the same item), confirmation waits for `BAG_UPDATE_DELAYED` up to about 5 seconds, drifting bag counts (potions, selling) no longer block a slot, and discarded slots are reported in debug mode.
+- A roll won and its loot slot are deduplicated for the session and ledger only; the mob tracker attribution and the "rolls won" counter of the run are kept from whichever path arrives second.
+- Resuming an archived session no longer merges categories left over from the current session.
+- Items booked after the 5-second fallback keep their quality; archived item lists carry an `itemsTrimmed` marker.
+- Passive gold no longer ends an AFK or idle pause; `PARTY_KILL` and `UNIT_DIED` are ignored while tracking is off.
+- Mob Loot Tracker: kill-only cards are no longer the first to be pruned (oldest first, the 50 most valuable are protected) and the seen-kill ring is four times larger.
+- Settings with unknown keys are only pruned when the saved schema is older, so a newer desktop app's keys survive.
+
+### Gold, lockouts and reputation
+- Wealth history: rapid money changes no longer collapse into a straight line (the collapsed point kept sliding forward); forced points are never overwritten.
+- Split gold: several split payouts in a row no longer double count when the chat lines arrive after the money events, also while a vendor, mail, AH or trade window is open.
+- Instance lockouts: resets via the game's own menu, a group leader or other addons are detected (`ResetInstances` hook and the reset system message), so re-entering after an external reset counts as a new instance.
+- Reputation: a chat gain after an API gain no longer leaves a stale pending amount that swallowed the next genuine gain.
+- Alt matching of bare names only trusts connected realms or open transfers; deleted day rows keep the faction standing fields the desktop app reads.
+- Base-spell name lookup retries by time, not by cast count.
+
+### Dashboard
+- "Today", 7d and 30d periods are correct on daylight-saving change days.
+- Sorting: When, ISO day, compact (`1.2k`, `2.50M`) and decimal money columns sort numerically; sort and filter state no longer leaks between tabs; header clicks on the Overview do nothing.
+- Filter folds upper-case umlauts; an empty filter result shows only "no matches" and hides Export.
+- Forget character names everything it deletes; long button labels are clipped; the footer version hides when the window is too narrow; clipped KPI values get a tooltip; help icons clean up their tooltip.
+- Export box follows the caret and has no letter limit; the tracker no longer gets stuck in resize mode and right-click on non-live cards toggles collapse again.
+
 ## [0.11.0] - 2026-12-15
 
 Full code audit: reliability fixes (especially for dungeon groups), double-counting fixes, performance work and a more compact dashboard.

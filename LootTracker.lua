@@ -8,7 +8,7 @@ local LootTracker = {}
 ns.LootTracker = LootTracker
 
 local MAX_RECENT = 100
-local MAX_SEEN_GUIDS = 500
+local MAX_SEEN_GUIDS = 2000 -- recent corpses remembered; a 40-man raid or battleground kills hundreds
 local MAX_DAILY_MOBS = 150
 local DAILY_RETENTION_DAYS = 90
 local SLOT_COIN_WINDOW = 1.5
@@ -525,8 +525,11 @@ local function AddItemToRecent(ev, id, name, quality, qty, value, vendorValue)
     }
 end
 
--- Drops the least valuable cards of a day once the cap is exceeded. `keepKey` (the card that was just credited) is
--- never evicted, otherwise a new low-value mob would vanish immediately and its kill would be lost for good.
+-- Trims a day to the cap. The most valuable cards stay; of the rest the one seen longest ago goes first, so a card
+-- that only holds kills (nothing looted, value 0) is not the first to be lost just because it is worth nothing.
+-- `keepKey` (the card that was just credited) is never evicted, otherwise a new low-value mob would vanish
+-- immediately and its kill would be lost for good.
+local KEEP_TOP_VALUE = 50
 local function PruneDailyMobs(mobs, keepKey)
     local count = 0
     for _ in pairs(mobs) do
@@ -538,11 +541,19 @@ local function PruneDailyMobs(mobs, keepKey)
         if k ~= keepKey then list[#list + 1] = { key = k, val = m.val or 0, last = m.last or 0 } end
     end
     table.sort(list, function(a, b)
-        if a.val ~= b.val then return a.val < b.val end
-        return a.last < b.last
+        if a.val ~= b.val then return a.val > b.val end
+        return a.last > b.last
     end)
-    for i = 1, math.min(count - MAX_DAILY_MOBS, #list) do
-        mobs[list[i].key] = nil
+    local candidates = {}
+    for i = KEEP_TOP_VALUE + 1, #list do
+        candidates[#candidates + 1] = list[i]
+    end
+    table.sort(candidates, function(a, b)
+        if a.last ~= b.last then return a.last < b.last end
+        return a.val < b.val
+    end)
+    for i = 1, math.min(count - MAX_DAILY_MOBS, #candidates) do
+        mobs[candidates[i].key] = nil
     end
 end
 

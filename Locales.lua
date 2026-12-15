@@ -428,7 +428,7 @@ local L = {
     -- UI fixes (fork C)
     trackerNpcFmt = "NPC #%d",
     trackerRateFmt = "%s/h",
-    trackerKillsHelp = "Kills are counted per looted corpse; kills of mobs you did not loot (or that had nothing) are not included, so drop rates per kill can look higher than in-game. Skinning counts separately.",
+    trackerKillsHelp = "A kill counts when you or a group member kill a mob (even if nothing is looted) and for every corpse you loot, once per corpse. Kills by players outside your group are not seen, so drop rates per kill can still look a little high. Skinning counts separately.",
     trackerRemoveConfirm = 'Remove "%s" from the live tracker?',
     overrideFutureHint = "A new price applies to loot from now on; recorded values stay as they were.",
     -- Data layer (fork B)
@@ -463,7 +463,7 @@ local L = {
     forgetCharBtn = "Forget: %s",
     forgetCharNone = "No other characters",
     forgetCharTip = "Removes a deleted or transferred character from the account totals and history. Left-click forgets the shown character, right-click picks the next one.",
-    forgetCharConfirm = "Forget %s? Its gold is removed from the account totals and history.",
+    forgetCharConfirm = "Forget %s? Its gold, wealth history, pending AH payouts and lifetime per-hour data are deleted and removed from the account totals. This cannot be undone.",
     forgetCharDone = "Forgot %s.",
     blizzOptionsDesc = "Open the full GoldPerHour dashboard and settings (/gph settings).",
     blizzOptionsBtn = "Open GoldPerHour settings",
@@ -901,7 +901,7 @@ local translations = {
         -- UI fixes (fork C)
         trackerNpcFmt = "NPC #%d",
         trackerRateFmt = "%s/h",
-        trackerKillsHelp = "Kills werden pro gelootetem Körper gezählt. Kills ohne Loot (oder von Mobs, die du nicht geplündert hast) fehlen, daher können Droprate pro Kill höher wirken als im Spiel. Kürschnern zählt getrennt.",
+        trackerKillsHelp = "Ein Kill zählt, wenn du oder ein Gruppenmitglied einen Mob tötet (auch ohne Loot) und für jeden von dir geplünderten Körper, je Körper einmal. Kills von Spielern außerhalb deiner Gruppe sind nicht sichtbar, daher kann die Droprate pro Kill etwas höher wirken. Kürschnern zählt getrennt.",
         trackerRemoveConfirm = '"%s" aus dem Live-Tracker entfernen?',
         overrideFutureHint = "Ein neuer Preis gilt für künftigen Loot; bereits erfasste Werte bleiben.",
         -- Data layer (fork B)
@@ -936,7 +936,7 @@ local translations = {
         forgetCharBtn = "Vergessen: %s",
         forgetCharNone = "Keine anderen Charaktere",
         forgetCharTip = "Entfernt einen gelöschten oder transferierten Charakter aus Kontosumme und Verlauf. Linksklick vergisst den angezeigten Charakter, Rechtsklick wählt den nächsten.",
-        forgetCharConfirm = "%s vergessen? Sein Gold wird aus Kontosumme und Verlauf entfernt.",
+        forgetCharConfirm = "%s vergessen? Gold, Vermögensverlauf, ausstehende AH-Auszahlungen und die Pro-Stunde-Daten dieses Charakters werden gelöscht und aus der Kontosumme entfernt. Das kann nicht rückgängig gemacht werden.",
         forgetCharDone = "%s vergessen.",
         blizzOptionsDesc = "Öffne das komplette GoldPerHour-Dashboard samt Einstellungen (/gph settings).",
         blizzOptionsBtn = "GoldPerHour-Einstellungen öffnen",

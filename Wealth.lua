@@ -87,6 +87,9 @@ function Wealth.CompactHistory(list, nowTs)
     return out
 end
 
+-- Points added with `force` (login, forgetting a character) are never collapsed into by later rapid changes.
+local forcedPoints = setmetatable({}, { __mode = "k" })
+
 local function AppendPoint(list, ts, money, force)
     local last = list[#list]
     if last then
@@ -95,13 +98,25 @@ local function AppendPoint(list, ts, money, force)
             return false
         end
         if not force and last[2] == money and (ts - last[1]) < HEARTBEAT_IDLE_SECONDS then return false end
-        -- Rapid changes (vendor runs, loot splits) collapse into one point; the first point stays as the baseline.
-        if not force and #list > 1 and (ts - last[1]) < MIN_POINT_GAP and ts > last[1] then
-            last[1], last[2] = ts, money
+        -- Rapid changes (vendor runs, loot splits) collapse into one point. The gap is measured against the point
+        -- BEFORE the last one: the collapsed point keeps its own timestamp (it must not slide forward, or steady
+        -- farming with gaps under MIN_POINT_GAP would never emit a new point). The first point stays the baseline.
+        local prev = list[#list - 1]
+        if
+            not force
+            and prev
+            and #list > 1
+            and not forcedPoints[last]
+            and (ts - prev[1]) < MIN_POINT_GAP
+            and ts > last[1]
+        then
+            last[2] = money
             return false
         end
     end
-    list[#list + 1] = { ts, money }
+    local pt = { ts, money }
+    if force then forcedPoints[pt] = true end
+    list[#list + 1] = pt
     return true
 end
 
@@ -324,6 +339,20 @@ function Wealth.FlushPending()
     lastIntervalAt = nowTs
 end
 
+-- True when `realm` is connected to the current realm (connected realms share chat, mail and the auction house).
+local function IsConnectedRealm(realm)
+    if not realm or realm == "" then return false end
+    local fn = (C_AutoComplete and C_AutoComplete.GetAutoCompleteRealms) or GetAutoCompleteRealms
+    if type(fn) ~= "function" then return false end
+    local ok, realms = pcall(fn)
+    if not ok or type(realms) ~= "table" then return false end
+    local want = NormalizeName(realm)
+    for _, r in ipairs(realms) do
+        if NormalizeName(r) == want then return true end
+    end
+    return false
+end
+
 function Wealth.FindOwnChar(recipient)
     if not db or not db.wealth or not recipient or recipient == "" then return nil end
     local _, _, myRealm = ns.CharKey()
@@ -338,8 +367,16 @@ function Wealth.FindOwnChar(recipient)
             sameName, sameNameCount = key, sameNameCount + 1
         end
     end
-    -- A bare name that exists only on one other (connected) realm of this account is that character.
-    if sameNameCount == 1 then return sameName end
+    -- A bare name that exists only on one other realm of this account is that character, but only when that realm
+    -- is connected to this one or the character has an open transfer in transit (a stranger sharing the name on
+    -- this realm must not be taken for an alt).
+    if sameNameCount == 1 then
+        local c = db.wealth.chars[sameName]
+        if c and IsConnectedRealm(c.realm) then return sameName end
+        for _, t in ipairs(db.wealth.transit or {}) do
+            if t.to == sameName or t.from == sameName then return sameName end
+        end
+    end
     return nil
 end
 
