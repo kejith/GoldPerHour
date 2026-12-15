@@ -1098,7 +1098,7 @@ local function AddCategory(category, goldTbl, coinTbl, itemsTbl, limit)
     if limit and limit < shown then shown = limit end
     for i = 1, math.min(#items, shown) do
         local entry = items[i]
-        local icon = entry.id and C_Item.GetItemIconByID(entry.id)
+        local icon = entry.id and C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(entry.id)
         local tag = entry.source == "vendor" and (" " .. GREY:format(L.vendorTag)) or ""
         local label = entry.link or entry.name or ("#" .. tostring(entry.id or "?"))
         GameTooltip:AddDoubleLine(

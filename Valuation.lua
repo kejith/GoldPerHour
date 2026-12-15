@@ -899,7 +899,11 @@ local function PriceDebug(link, fmt, ...)
 end
 
 function ns.ItemValue(link)
-    local name, _, quality, _, _, _, _, _, _, _, sellPrice, classID, _, bindType = C_Item.GetItemInfo(link)
+    local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    local name, _, quality, _, _, _, _, _, _, _, sellPrice, classID, _, bindType
+    if getInfo then
+        name, _, quality, _, _, _, _, _, _, _, sellPrice, classID, _, bindType = getInfo(link)
+    end
     if not name then
         PriceDebug(link, "item data not loaded yet, valued at 0")
         return 0, 0, nil, "vendor"

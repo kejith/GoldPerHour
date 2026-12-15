@@ -4830,7 +4830,12 @@ end
 -- `now` so the window answers immediately. A redraw during a resize drag would be thrown away by the next frame.
 local throttledRefresh = UI.Throttle(function()
     if frame and frame:IsShown() and not rawget(frame, "sizing") then Stats.Refresh() end
-end, 0.2)
+end, function()
+    -- The period of the shown tab: "all" aggregates every stored day (and the mob table the whole mob history).
+    if activeTab == "settings" then return UI.EventRefreshDelay(nil) end
+    local period = (activeTab == "wealth" and wealthPeriod) or (activeTab == "rates" and ratesPeriod) or activePeriod
+    return UI.EventRefreshDelay(period)
+end)
 
 function Stats.RefreshIfShown(now)
     if not frame or not frame:IsShown() then return end

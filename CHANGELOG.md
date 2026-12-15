@@ -4,6 +4,16 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.20.1] - 2026-12-15
+
+### Changed
+- Faster login with a long history: old daily mob cards that already hold no more than the stored item limit are no longer sorted and rebuilt on every login.
+- The tracker window redraws at most about once a second while kills arrive and it shows many items (over 500 tiles) or the scope "All"; the dashboard does the same while its period is "All". Clicks, scrolling and scope changes still redraw at once, and the normal views keep their quick refresh.
+- The loot tracker's mob aggregate cache now drops stale entries when the data or the day changes, so memory no longer grows over long sessions.
+
+### Fixed
+- The item valuation and the HUD tooltip no longer raise an error when the client does not provide `C_Item` (the valuation falls back to the legacy `GetItemInfo`).
+
 ## [0.20.0] - 2026-12-15
 
 ### Added

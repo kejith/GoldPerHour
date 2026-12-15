@@ -898,7 +898,7 @@ end
 
 -- Aggregate mobs from either "live", "today", "all", or daily cutoff ("YYYY-MM-DD").
 -- filterKind: "mob" (only killed & looted mobs) or "all" (mobs + skinning/pickpocket/objects/containers).
-local aggCache = {}
+local aggCache = { map = {}, rev = nil, day = nil }
 
 local function CopySummary(t)
     return {
@@ -919,11 +919,16 @@ function LootTracker.Aggregate(scope, filterKind, cutoffDay)
     local lang = ns.L and ns.L.trackerContainer or ""
     local day = (scope ~= "live" and ns.Ledger and ns.Ledger.DayKey and ns.Ledger.DayKey()) or ""
     local ck = tostring(scope) .. "|" .. tostring(filterKind) .. "|" .. tostring(cutoffDay) .. "|" .. day .. "|" .. lang
-    local c = aggCache[ck]
+    -- Entries of an older revision or day can never be hit again (the revision is part of the validity, the day of
+    -- the key), so drop them all instead of letting every (scope, cutoff, day) key stay in memory.
+    if aggCache.rev ~= rev or (day ~= "" and aggCache.day and aggCache.day ~= day) then aggCache.map = {} end
+    aggCache.rev = rev
+    if day ~= "" then aggCache.day = day end
+    local c = aggCache.map[ck]
     if not c or c.rev ~= rev then
         local list, summary = AggregateUncached(scope, filterKind, cutoffDay)
         c = { rev = rev, list = list, summary = summary }
-        aggCache[ck] = c
+        aggCache.map[ck] = c
     end
     local out = {}
     for i, m in ipairs(c.list) do
@@ -1401,8 +1406,16 @@ function LootTracker.TrimOldDaily(nowTs)
         if type(dayKey) == "string" and dayKey < cutoff and type(d) == "table" and type(d.mobs) == "table" then
             for _, m in pairs(d.mobs) do
                 if type(m) == "table" and type(m.items) == "table" then
-                    local keepList, extra = TopItems(m.items, DAILY_TRIMMED_ITEMS)
-                    if extra > 0 then
+                    -- Count first: most old mobs hold no more than the limit, and sorting them would only allocate.
+                    local count = 0
+                    for _, it in pairs(m.items) do
+                        if type(it) == "table" then count = count + 1 end
+                    end
+                    local keepList, extra
+                    if count > DAILY_TRIMMED_ITEMS then
+                        keepList, extra = TopItems(m.items, DAILY_TRIMMED_ITEMS)
+                    end
+                    if extra and extra > 0 then
                         local kept = {}
                         for _, e in ipairs(keepList) do
                             kept[e.k] = e.it

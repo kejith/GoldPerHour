@@ -432,31 +432,45 @@ local function Confirm(message, onAccept)
 end
 
 -- Coalesces a burst of refresh requests: the first one runs at once, the others within `delay` collapse into a single
--- trailing call. `now` bypasses the wait (a click must feel instant).
+-- trailing call. `now` bypasses the wait (a click must feel instant). `delay` may be a function returning the wait,
+-- asked at every request (a heavy view waits longer than a light one).
 local function Throttle(fn, delay)
-    local last, pending = nil, false
+    local last, pending, gen = nil, false, 0
     return function(now)
         local t = GetTime and GetTime() or 0
-        if now or not last or (t - last) >= delay then
+        local wait = tonumber(type(delay) == "function" and delay() or delay) or 0.2
+        if now or not last or (t - last) >= wait then
             last = t
             pending = false
+            gen = gen + 1
             fn()
             return
         end
         if pending then return end
         pending = true
+        -- A call that ran in the meantime outdates this trailing call (it must not pose as the answer to a newer request).
+        local mine = gen
         local run = function()
-            if not pending then return end
+            if not pending or gen ~= mine then return end
             pending = false
+            gen = gen + 1
             last = GetTime and GetTime() or 0
             fn()
         end
         if C_Timer and C_Timer.After then
-            C_Timer.After(delay, run)
+            C_Timer.After(wait, run)
         else
             run()
         end
     end
+end
+
+-- Wait between event-driven redraws (a kill, a loot window; clicks bypass it). A view over every day ("all" period or
+-- scope) or with hundreds of tiles costs tens of milliseconds per redraw, so it redraws at most about once a second.
+local HEAVY_TILES = 500
+local function EventRefreshDelay(period, scope, tiles)
+    if period == "all" or scope == "all" or (tiles or 0) > HEAVY_TILES then return 1 end
+    return 0.2
 end
 
 ---------------------------------------------------------------------------
@@ -1132,6 +1146,7 @@ ns.StatsUI = {
     FillMobTooltip = FillMobTooltip,
     HelpIcon = HelpIcon,
     Throttle = Throttle,
+    EventRefreshDelay = EventRefreshDelay,
     Confirm = Confirm,
     ButtonTip = ButtonTip,
     CycleItemOverride = CycleItemOverride,

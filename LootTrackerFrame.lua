@@ -709,6 +709,7 @@ local function RenderGrouped(lt, mobs, innerW)
         y = y + cardH + CARD_GAP
     end
 
+    TrackerUI.lastTiles = tileIdx
     return y
 end
 
@@ -1395,6 +1396,7 @@ function TrackerUI.Refresh()
     local lt = ns.LootTracker.GetState()
     local L = ns.L
     HidePools()
+    TrackerUI.lastTiles = 0
 
     local mobs, summary = GetCards(lt)
     SetSummary(summary)
@@ -1484,7 +1486,13 @@ function TrackerUI.RefreshIfShown(now)
     if not (frame and frame:IsShown()) then return end
     -- A resize drag refreshes once on mouse-up instead of on every frame.
     if frame.sizing then return end
-    throttledRefresh = throttledRefresh or ns.StatsUI.Throttle(TrackerUI.Refresh, 0.2)
+    -- Kills arrive several times a second; a view over all days or with hundreds of tiles redraws about once a second.
+    throttledRefresh = throttledRefresh
+        or ns.StatsUI.Throttle(TrackerUI.Refresh, function()
+            local lt = ns.LootTracker and ns.LootTracker.GetState()
+            local scope = lt and lt.view ~= "recent" and lt.scope or nil
+            return ns.StatsUI.EventRefreshDelay(nil, scope, TrackerUI.lastTiles)
+        end)
     throttledRefresh(now)
 end
 
