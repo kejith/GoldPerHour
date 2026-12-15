@@ -2596,7 +2596,7 @@ end
 -- tracker attribution (slot door) or the won-roll counter (roll door).
 local recentCredits = {}
 local claimCalls = 0
-local function ClaimItemCredit(kind, id, qty)
+local function ClaimItemCredit(kind, id, qty, lone)
     if not id then return false end
     local now = GetTime()
     claimCalls = claimCalls + 1
@@ -2615,7 +2615,15 @@ local function ClaimItemCredit(kind, id, qty)
         recentCredits[id] = list
     end
     for _, c in ipairs(list) do
-        if c.qty == qty and not c.kinds[kind] and now >= c.at and now - c.at <= ROLL_DEDUPE_WINDOW then
+        -- A chat line no window slot stood behind (master loot, personal loot, bonus roll) is a lone entry: a slot that
+        -- clears later is another item, not the one the line announced.
+        if
+            c.qty == qty
+            and not c.kinds[kind]
+            and not (c.lone and kind == "slot")
+            and now >= c.at
+            and now - c.at <= ROLL_DEDUPE_WINDOW
+        then
             c.kinds[kind] = true
             ns.Debug("credit", "door %s item %s x%s: joined an existing entry", kind, id, qty)
             return true
@@ -2626,7 +2634,7 @@ local function ClaimItemCredit(kind, id, qty)
         local c = list[i]
         if not (now >= c.at and now - c.at <= ROLL_DEDUPE_WINDOW) then table.remove(list, i) end
     end
-    list[#list + 1] = { qty = qty, at = now, kinds = { [kind] = true } }
+    list[#list + 1] = { qty = qty, at = now, kinds = { [kind] = true }, lone = lone or nil }
     ns.Debug("credit", "door %s item %s x%s: new entry", kind, id, qty)
     return false
 end
@@ -2679,10 +2687,21 @@ function ns.ResetBagWatch()
     end
 end
 
+-- A watch still holds something when a slot waits for the bags or an own chat line has not been settled yet: a new
+-- loot window of the same item must not replace it (the bag count it keeps is what those entries are measured by).
+local function WatchIsBusy(w)
+    if #w.pending > 0 then return true end
+    local now = GetTime()
+    for _, c in ipairs(w.chat or {}) do
+        if now < c.deadline then return true end
+    end
+    return false
+end
+
 function ns.WatchBagItem(id)
     if not id or not IsInGroup() then return end
     local w = bagWatch[id]
-    if w and #w.pending > 0 then return end
+    if w and WatchIsBusy(w) then return end
     local have = BagCount(id)
     if have and not IsUncountable(id) then
         bagWatch[id] = { base = have, confirmed = 0, pending = {} }
@@ -3462,8 +3481,10 @@ function handlers.LOOT_ITEM_ROLL_WON(itemLink, rollQuantity)
 end
 
 -- A loot window slot of this item and size that has not been cleared yet: the slot door will book it.
-local function SlotStillWaiting(id, qty)
-    if not loot.open then return false end
+-- With `orClosed` a window closed within the last 10 s counts too: closing keeps the uncleared slots, and a late
+-- LOOT_SLOT_CLEARED still books them.
+local function SlotStillWaiting(id, qty, orClosed)
+    if not (loot.open or (orClosed and loot.closedAt and GetTime() - loot.closedAt <= 10)) then return false end
     for _, entry in pairs(loot.slots) do
         if entry.quantity == qty and ns.ItemIDFromLink(entry.link) == id then return true end
     end
@@ -3507,7 +3528,7 @@ local function SettleOwnLoot(link, id, qty, attempt)
             SettleOwnLoot(link, id, qty, attempt + 1)
             return
         end
-        if ClaimItemCredit("chat", id, qty) then
+        if ClaimItemCredit("chat", id, qty, not SlotStillWaiting(id, qty, true)) then
             ns.Debug("chat", "settle item %s x%s: joined an entry of another door", id, qty)
             return
         end
@@ -3796,6 +3817,17 @@ C_Timer.NewTicker(5, function()
         if Setting("afkAutoPause") then
             local isAfk = UnitIsAFK and UnitIsAFK("player")
             local idleMins = tonumber(Setting("idlePauseMinutes")) or 0
+            -- Flying, riding and fighting without pressing a key or opening a window are activity too.
+            if idleMins > 0 then
+                local speed = GetUnitSpeed and GetUnitSpeed("player")
+                local fighting = UnitAffectingCombat and UnitAffectingCombat("player")
+                if
+                    (type(speed) == "number" and not ns.IsSecret(speed) and speed > 0)
+                    or (not ns.IsSecret(fighting) and fighting)
+                then
+                    MarkActivity()
+                end
+            end
             local idleExceeded = idleMins > 0
                 and lastActivityAt > 0
                 and ((GetTime() - lastActivityAt) >= (idleMins * 60))

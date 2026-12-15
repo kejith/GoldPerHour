@@ -37,7 +37,7 @@ local pendingMails = {}
 local pendingSendMail = nil
 local pendingQuest = nil
 local claimedChatMoneys = {}
-local recentLootMoney = nil
+local recentLootMoney = {} -- loot coin booked from PLAYER_MONEY that its chat lines (one or several) may still follow
 local otherIncomeQueue = {} -- unclassified positive PLAYER_MONEY events that late CHAT_MSG_MONEY lines may claim (a burst can hold several)
 local ahSeq = 0 -- orders post/buy actions that happen within the same clock tick
 local ahPostSeq, ahPostUntil = 0, 0
@@ -708,6 +708,36 @@ local function ConsumeClaimedChatMoney(delta, now)
     return false
 end
 
+-- Matches a chat line against the loot coin PLAYER_MONEY already booked a moment ago. Returns true when the line
+-- is covered (nothing may be booked for it).
+local function ConsumeRecentLootMoney(copper, now)
+    PruneQueue(recentLootMoney, now, CLAIM_WINDOW)
+    for i = 1, #recentLootMoney do
+        if recentLootMoney[i].amount == copper then
+            table.remove(recentLootMoney, i)
+            return true
+        end
+    end
+    for i = 1, #recentLootMoney do
+        local e = recentLootMoney[i]
+        if e.amount > copper then
+            e.amount = e.amount - copper
+            return true
+        end
+    end
+    local sum = 0
+    for i = 1, #recentLootMoney do
+        sum = sum + recentLootMoney[i].amount
+        if sum == copper and i >= 2 then
+            for _ = 1, i do
+                table.remove(recentLootMoney, 1)
+            end
+            return true
+        end
+    end
+    return false
+end
+
 local function MailAmount(m)
     if (m.money or 0) > 0 then return m.money end
     if m.invoiceType == "seller" then return math.max(0, (m.bid or 0) + (m.deposit or 0) - (m.consignment or 0)) end
@@ -775,22 +805,48 @@ local function ProcessMailMoney(m, amount)
     end
 end
 
+-- CHAT_MSG_MONEY also carries the loot lines of other group members ("Name loots 5 Silver."). Only the player's own
+-- lines (YOU_LOOT_MONEY, LOOT_MONEY_SPLIT and their guild-bank variants) are income; a line that fits the other-player
+-- format (LOOT_MONEY) and none of the own formats is ignored. Unknown formats stay accepted.
+local OWN_MONEY_KEYS = { "YOU_LOOT_MONEY", "YOU_LOOT_MONEY_GUILD", "LOOT_MONEY_SPLIT", "LOOT_MONEY_SPLIT_GUILD" }
+local ownMoneyPats, otherMoneyPat
+
+local function IsOtherPlayersMoneyLine(text)
+    if ownMoneyPats == nil then
+        ownMoneyPats = {}
+        for _, key in ipairs(OWN_MONEY_KEYS) do
+            local pat = ns.FormatToPattern(_G[key])
+            if pat then ownMoneyPats[#ownMoneyPats + 1] = pat end
+        end
+        otherMoneyPat = ns.FormatToPattern(_G.LOOT_MONEY) or false
+    end
+    if not otherMoneyPat then return false end
+    for _, pat in ipairs(ownMoneyPats) do
+        if text:find(pat) then return false end
+    end
+    return text:find(otherMoneyPat) ~= nil
+end
+Ledger.IsOtherPlayersMoneyLine = IsOtherPlayersMoneyLine
+
 -- Handle CHAT_MSG_MONEY (covers both solo loot coins and shared party/dungeon/raid gold).
 function Ledger.OnChatMsgMoney(text, lootState, onSessionMoney)
     if not db then return end
     local copper = Ledger.ParseMoneyText(text)
     if copper <= 0 then return end
+    if IsOtherPlayersMoneyLine(text) then
+        ns.Debug("ledger", "money line of another player ignored")
+        return
+    end
 
     local now = GetTime()
     local inLootWindow = lootState.open or now <= (lootState.moneyUntil or 0)
     local worldCat = ns.WorldCategory and ns.WorldCategory() or "loot"
     local cat = (inLootWindow and lootState.category) or worldCat
 
-    -- Deduplicate if PLAYER_MONEY already fired a split-second earlier for the exact same loot window coin.
-    if recentLootMoney and (now - recentLootMoney.at) <= CLAIM_WINDOW and recentLootMoney.amount == copper then
-        recentLootMoney = nil
-        return
-    end
+    -- Deduplicate if PLAYER_MONEY already fired a split-second earlier for this coin. One PLAYER_MONEY can carry the
+    -- sum of several chat lines (and several PLAYER_MONEY events can precede their lines), so the booked amounts
+    -- are a short queue: a line takes an exact entry, a part of a larger one, or a run of entries it adds up to.
+    if ConsumeRecentLootMoney(copper, now) then return end
 
     -- PLAYER_MONEY can arrive before the chat line (shared gold in a group): it was then booked as "other"
     -- income. Take that back so the coin is counted exactly once, as loot.
@@ -1149,7 +1205,8 @@ function Ledger.OnPlayerMoney(delta, lootState, onSessionMoney)
         and lootState.category
         and (lootState.open or (now <= (lootState.moneyUntil or 0) and not ui.mail and #pendingMails == 0))
     then
-        recentLootMoney = { amount = delta, at = now }
+        PruneQueue(recentLootMoney, now, CLAIM_WINDOW)
+        recentLootMoney[#recentLootMoney + 1] = { amount = delta, at = now }
         local zone = ns.Where()
         local charKey = ns.CharKey()
         Ledger.RecordLootMoney(lootState.category, delta, zone, charKey)
@@ -1605,7 +1662,7 @@ end
 -- Exposed for tests to clear transient windows between reloads if needed.
 function Ledger.ResetTransient()
     pendingMails, pendingSendMail, pendingQuest = {}, nil, nil
-    claimedChatMoneys, recentLootMoney, otherIncomeQueue = {}, nil, {}
+    claimedChatMoneys, recentLootMoney, otherIncomeQueue = {}, {}, {}
     respecPending = nil
     ahPostSeq, ahPostUntil, ahBuySeq, ahBuyUntil, repairUntil = 0, 0, 0, 0, 0
     for k in pairs(ui) do

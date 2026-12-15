@@ -10,6 +10,7 @@ ns.LootTracker = LootTracker
 local MAX_RECENT = 50
 local MAX_SEEN_GUIDS = 2000 -- recent corpses remembered; a 40-man raid or battleground kills hundreds
 local MAX_DAILY_MOBS = 150
+local MAX_LIVE_MOBS = 300 -- cards of the live tracker; a long session in many zones would otherwise grow without bound
 local DAILY_RETENTION_DAYS = 90
 -- Daily mob cards older than this keep only their best items (storage); the card totals stay exact.
 local DAILY_FULL_ITEM_DAYS = 7
@@ -38,6 +39,7 @@ local dailySeen = NewSeen()
 local liveRecentByGuid = {}
 local liveSeen = NewSeen(function(token) liveRecentByGuid[token] = nil end)
 local claimedSlotCoins = {}
+local fallbackCoins = {} -- coin credited from a money event before its slot cleared: { amount, at }
 
 local function NowClock() return (GetTime and GetTime()) or 0 end
 
@@ -538,12 +540,13 @@ end
 -- `keepKey` (the card that was just credited) is never evicted, otherwise a new low-value mob would vanish
 -- immediately and its kill would be lost for good.
 local KEEP_TOP_VALUE = 50
-local function PruneDailyMobs(mobs, keepKey)
+local function PruneDailyMobs(mobs, keepKey, cap)
+    cap = cap or MAX_DAILY_MOBS
     local count = 0
     for _ in pairs(mobs) do
         count = count + 1
     end
-    if count <= MAX_DAILY_MOBS then return end
+    if count <= cap then return nil end
     local list = {}
     for k, m in pairs(mobs) do
         if k ~= keepKey then list[#list + 1] = { key = k, val = m.val or 0, last = m.last or 0 } end
@@ -560,9 +563,12 @@ local function PruneDailyMobs(mobs, keepKey)
         if a.last ~= b.last then return a.last < b.last end
         return a.val < b.val
     end)
-    for i = 1, math.min(count - MAX_DAILY_MOBS, #candidates) do
+    local evicted = {}
+    for i = 1, math.min(count - cap, #candidates) do
         mobs[candidates[i].key] = nil
+        evicted[#evicted + 1] = candidates[i].key
     end
+    return evicted
 end
 
 local function EnsureState()
@@ -636,6 +642,17 @@ local function DailyEntry(src, zone, nowTs)
     return EnsureMobEntry(d.mobs, src, zone, nowTs), d.mobs
 end
 
+-- Keeps the live tracker at MAX_LIVE_MOBS cards (the daily history has its own cap): the most valuable cards stay,
+-- of the rest the one seen longest ago goes first; `keepKey` (the card just credited) is never evicted.
+local function PruneLiveMobs(lt, keepKey)
+    local evicted = PruneDailyMobs(lt.live.mobs, keepKey, MAX_LIVE_MOBS)
+    if evicted and lt.collapsed then
+        for _, key in ipairs(evicted) do
+            lt.collapsed[key] = nil
+        end
+    end
+end
+
 local function CreditSourceItem(guid, category, isFromItem, id, name, quality, qty, value, vendorValue, zone)
     if not db or not ns.Setting("trackAlways") then return end
     if not guid or qty <= 0 then return end
@@ -657,6 +674,7 @@ local function CreditSourceItem(guid, category, isFromItem, id, name, quality, q
         PruneDailyMobs(dmobs, src.key)
     end
     AddItemToMob(lm, id, name, quality, qty, value, vendorValue)
+    PruneLiveMobs(lt, src.key)
     local ev = EnsureLiveRecent(token, src, zone, nowTs)
     AddItemToRecent(ev, id, name, quality, qty, value, vendorValue)
     LootTracker.revision = (LootTracker.revision or 0) + 1
@@ -685,6 +703,7 @@ local function CreditSourceMoney(guid, category, isFromItem, copper, zone)
     lm.coin = (lm.coin or 0) + copper
     lm.val = (lm.val or 0) + copper
     lm.vval = (lm.vval or 0) + copper
+    PruneLiveMobs(lt, src.key)
     local ev = EnsureLiveRecent(token, src, zone, nowTs)
     ev.coin = (ev.coin or 0) + copper
     ev.val = (ev.val or 0) + copper
@@ -712,6 +731,7 @@ function LootTracker.OnPartyKill(attackerGUID, targetGUID)
     local lm = EnsureMobEntry(lt.live.mobs, src, zone, nowTs)
     CountKill(dm, lm, token, src)
     if dm then PruneDailyMobs(dmobs, src.key) end
+    PruneLiveMobs(lt, src.key)
     LootTracker.revision = (LootTracker.revision or 0) + 1
     LootTracker.NotifyChanged()
 end
@@ -792,15 +812,66 @@ local function ConsumeClaimedCoin(copper, now)
     return false
 end
 
+-- In a group the coin slot shows the whole corpse coin while the money event carries only the player's share. The
+-- slot was already credited in full, so a smaller amount is taken off the claimed slot instead of being credited
+-- again (otherwise the card would show slot + share).
+local function AbsorbShareIntoSlotCoin(copper, now)
+    if not (IsInGroup and IsInGroup()) then return false end
+    PruneClaimedCoins(now)
+    for i = 1, #claimedSlotCoins do
+        local c = claimedSlotCoins[i]
+        if c.amount >= copper then
+            c.amount = c.amount - copper
+            if c.amount <= 0 then table.remove(claimedSlotCoins, i) end
+            return true
+        end
+    end
+    return false
+end
+
+-- The opposite order (money event first, slot clears after): the slot only adds what the event did not credit yet.
+local function TakeFallbackCoin(copper, now)
+    local i = 1
+    while i <= #fallbackCoins do
+        if (now - (fallbackCoins[i].at or 0)) > SLOT_COIN_WINDOW then
+            table.remove(fallbackCoins, i)
+        else
+            i = i + 1
+        end
+    end
+    for j = 1, #fallbackCoins do
+        if fallbackCoins[j].amount == copper then
+            table.remove(fallbackCoins, j)
+            return 0, true
+        end
+    end
+    -- Only in a group can the event carry less than the slot (the player's share); the largest such entry is the
+    -- closest match. Alone, a different amount belongs to another corpse.
+    if IsInGroup and IsInGroup() then
+        local best
+        for j = 1, #fallbackCoins do
+            local a = fallbackCoins[j].amount
+            if a < copper and (not best or a > fallbackCoins[best].amount) then best = j end
+        end
+        if best then
+            local took = table.remove(fallbackCoins, best).amount
+            return copper - took, true
+        end
+    end
+    return copper, false
+end
+
 function LootTracker.RecordSlotMoney(sources, copper, category, isFromItem, zone)
     if not db or not ns.Setting("trackAlways") or not sources or #sources == 0 then return end
     copper = math.floor((copper or 0) + 0.5)
     if copper <= 0 then return end
     local now = NowClock()
     PruneClaimedCoins(now)
-    claimedSlotCoins[#claimedSlotCoins + 1] = { amount = copper, at = now }
+    local credit, absorbed = TakeFallbackCoin(copper, now)
+    if not absorbed then claimedSlotCoins[#claimedSlotCoins + 1] = { amount = copper, at = now } end
+    if credit <= 0 then return end
 
-    local splits = DistributeAmount(sources, copper, true)
+    local splits = DistributeAmount(sources, credit, true)
     for _, sp in ipairs(splits) do
         if sp.amount > 0 then CreditSourceMoney(sp.guid, category, isFromItem, sp.amount, zone) end
     end
@@ -813,8 +884,11 @@ function LootTracker.OnFallbackLootMoney(category, copper, windowSources, isFrom
     if not db or not ns.Setting("trackAlways") then return end
     copper = math.floor((copper or 0) + 0.5)
     if copper <= 0 then return end
-    if ConsumeClaimedCoin(copper, NowClock()) then return end
+    local now = NowClock()
+    if ConsumeClaimedCoin(copper, now) then return end
+    if AbsorbShareIntoSlotCoin(copper, now) then return end
     if not windowSources or #windowSources == 0 then return end
+    fallbackCoins[#fallbackCoins + 1] = { amount = copper, at = now }
     local splits = DistributeAmount(windowSources, copper, true)
     for _, sp in ipairs(splits) do
         if sp.amount > 0 then CreditSourceMoney(sp.guid, category, isFromItem, sp.amount, zone) end
@@ -1411,5 +1485,6 @@ function LootTracker.Init(database)
     while #lt.live.recent > MAX_RECENT do
         table.remove(lt.live.recent, 1)
     end
+    PruneLiveMobs(lt, nil)
     LootTracker.TrimOldRecent()
 end

@@ -842,6 +842,12 @@ function Metrics.OnXPUpdate()
         if lvl > xpSnap.level then
             levelsGained = lvl - xpSnap.level
             delta = math.max(0, xpSnap.max - xpSnap.cur) + cur
+            -- A level that is read before its XP (UnitLevel runs ahead) must not credit more than the levels left.
+            if mx == xpSnap.max and cur >= xpSnap.cur then
+                delta = cur - xpSnap.cur -- the XP values still belong to the old level
+            elseif xpSnap.max > 0 then
+                delta = math.min(delta, xpSnap.max * levelsGained)
+            end
         elseif lvl == xpSnap.level and cur > xpSnap.cur then
             delta = cur - xpSnap.cur
         end

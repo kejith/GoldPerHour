@@ -4,6 +4,20 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-15
+
+### Fixed
+- Mob tracker in a group: a coin slot shows the whole corpse coin while the chat line and the money event carry only your share; the card no longer adds the share on top of the slot (it showed 60 instead of 50), in either event order. A share that arrives before its slot is cleared no longer doubles either (solo too).
+- Loot coin of several chat lines that arrive with one batched money change, or of several money changes followed by their lines, is booked once (it was booked up to twice).
+- A chat line of another player's coin loot ("Name loots 5 Silver.") is no longer booked as your income.
+- A loot window of an item you already hold a pending chat line for no longer replaces the bag watch that vouches for that line.
+- An item booked only from your own chat line (master loot, personal loot, bonus roll) no longer absorbs a later real loot slot of the same item and size.
+- A level-up read before its XP can no longer credit more than the XP of the level that was left.
+- The idle auto-pause no longer stops a session during a long flight, ride or fight without key presses.
+
+### Changed
+- The live tracker keeps at most 300 mob cards (the most valuable stay, then the most recent; the card just credited is never dropped); an oversized save is trimmed at login. Cards that are dropped no longer count in the live-scope totals.
+
 ## [0.18.0] - 2026-12-15
 
 ### Added
