@@ -465,7 +465,7 @@ local function UpdateScrollbar(visibleCount, totalRows)
 end
 
 local MAX_COLS = 6
-local MAX_SUBS = 6
+local MAX_SUBS = 7
 local runsBar, runsBarBtn, exportModal
 local tableSearchBox, tableFilterText = nil, ""
 local sortCol, sortDesc = nil, true
@@ -2258,6 +2258,100 @@ end
 
 Stats.Cmp = Cmp
 
+-- Loot > Daytime: weighted gold/h per 3-hour block of the day or per weekday (ns.TimeOfDay), as a table with the
+-- usual export, sort and star convention of the Sessions view. The Weekday / Daytime toggle sits in the runs bar.
+function Cmp.RenderTimeOfDay(list, tableTop, cutoffTs)
+    local L, TOD = ns.L, ns.TimeOfDay
+    local weekday = Cmp.todMode == "weekday"
+    local visible = {}
+    for _, h in ipairs(db.history or {}) do
+        if type(h) == "table" and (tonumber(h.started) or tonumber(h.archived) or 0) >= cutoffTs then
+            visible[#visible + 1] = h
+        end
+    end
+    local res = TOD.Build(visible)
+    local dash = ColorText("8f8272", "--")
+    local function perHour(v) return v and ns.Money(v) or dash end
+
+    local bestB, bestD = res.bestBlock and res.blocks[res.bestBlock], res.bestWeekday and res.weekdays[res.bestWeekday]
+    SetKpi(
+        1,
+        L.sessionsKpi,
+        tostring(res.qualifying),
+        L.todCounted:format(res.qualifying, res.qualifying + res.skipped) .. "\n" .. L.todHelp
+    )
+    SetKpi(
+        2,
+        L.todBestBlock,
+        (res.ok and bestB) and TOD.BlockLabel(bestB.index, res.blockHours) or dash,
+        (res.ok and bestB) and (StripCodes(ns.Money(bestB.gph)) .. "/h") or ""
+    )
+    SetKpi(
+        3,
+        L.todBestDay,
+        (res.ok and bestD) and L["todDay" .. bestD.index] or dash,
+        (res.ok and bestD) and (StripCodes(ns.Money(bestD.gph)) .. "/h") or ""
+    )
+    SetKpi(4, L.todAverage, res.ok and perHour(res.gph) or dash, "")
+
+    if res.ok then
+        local rows, order = res.blocks, nil
+        if weekday then
+            rows, order = res.weekdays, TOD.WEEKDAY_ORDER
+        end
+        local bestIndex = weekday and res.bestWeekday or res.bestBlock
+        for pos = 1, #rows do
+            local r = rows[order and order[pos] or pos]
+            local label = weekday and L["todDay" .. r.index] or TOD.BlockLabel(r.index, res.blockHours)
+            local has = r.sessions > 0
+            local gph = has and perHour(r.gph) or dash
+            if has and r.index == bestIndex then gph = Cmp.STAR .. gph end
+            list[#list + 1] = {
+                sort = {
+                    [1] = pos,
+                    [2] = r.sessions,
+                    [3] = r.elapsed,
+                    [4] = r.gold,
+                    [5] = r.gph or -1,
+                    [6] = r.bestGph or -1,
+                },
+                raw = {
+                    [1] = false,
+                    [2] = r.sessions,
+                    [3] = r.elapsed,
+                    [4] = r.gold,
+                    [5] = has and math.floor(r.gph + 0.5) or false,
+                    [6] = has and math.floor(r.bestGph + 0.5) or false,
+                },
+                cells = {
+                    label,
+                    has and tostring(r.sessions) or dash,
+                    has and Duration(r.elapsed) or dash,
+                    has and ns.Money(r.gold) or dash,
+                    gph,
+                    has and ns.Money(r.bestGph) or dash,
+                },
+            }
+        end
+    end
+    if runsBar then
+        runsBarBtn:Hide()
+        runsBar.exportBtn:ClearAllPoints()
+        runsBar.exportBtn:SetPoint("LEFT", runsBar, "LEFT", 0, 0)
+        runsBar.aggBtn.label:SetText(weekday and L.todBlock or L.todWeekday)
+        runsBar.aggBtn:setActive(false)
+        runsBar:Show()
+    end
+    ConfigureTable(tableTop, {
+        { label = weekday and L.todWeekday or L.todBlock, w = 0.22, align = "LEFT" },
+        { label = L.sessionsKpi, w = 0.12, align = "RIGHT" },
+        { label = L.statsTime, w = 0.15, align = "RIGHT" },
+        { label = L.statsGold, w = 0.17, align = "RIGHT" },
+        { label = L.statsPerHour, w = 0.17, align = "RIGHT" },
+        { label = L.todBestSession, w = 0.17, align = "RIGHT" },
+    }, list, L.todEmpty)
+end
+
 local function RenderLoot()
     local L = ns.L
     chartBox:Hide()
@@ -2276,6 +2370,7 @@ local function RenderLoot()
             { key = "runs", label = L.subRuns },
             { key = "drops", label = L.subDrops },
             { key = "sessions", label = L.subSessions },
+            { key = "tod", label = L.subTod },
         },
         view,
         function(k)
@@ -2610,6 +2705,9 @@ local function RenderLoot()
             }
         end
         if runsBar then
+            runsBarBtn:Show()
+            runsBar.exportBtn:ClearAllPoints()
+            runsBar.exportBtn:SetPoint("LEFT", runsBarBtn, "RIGHT", 6, 0)
             runsBarBtn.label:SetText(L.lockoutsResetBtn)
             runsBar.aggBtn.label:SetText(aggMode and L.runsAllRuns or L.runsPerInstance)
             runsBar.aggBtn:setActive(aggMode and true or false)
@@ -2655,6 +2753,8 @@ local function RenderLoot()
             { label = L.statsCharacter, w = 0.15, align = "LEFT" },
             { label = L.statsValue, w = 0.17, align = "RIGHT" },
         }, list)
+    elseif view == "tod" then
+        Cmp.RenderTimeOfDay(list, tableTop, cutoffTs)
     else
         local fmt = ns.Metrics and ns.Metrics.FormatCompact
             or function(v) return tostring(math.floor((v or 0) + 0.5)) end
@@ -4112,7 +4212,11 @@ local function BuildSessionBar()
     aggBtn:SetSize(110, 20)
     aggBtn:SetPoint("LEFT", runsExportBtn, "RIGHT", 6, 0)
     aggBtn:SetScript("OnClick", function()
-        Cmp.runsByInstance = not Cmp.runsByInstance
+        if subView.loot == "tod" then
+            Cmp.todMode = (Cmp.todMode == "weekday") and "block" or "weekday"
+        else
+            Cmp.runsByInstance = not Cmp.runsByInstance
+        end
         scrollOffset = 0
         Stats.Refresh()
     end)
@@ -4631,6 +4735,7 @@ local function BuildFrame()
         sessionBtns = sessionBarBtns,
         mobBar = mobBar,
         mobBtns = mobBarBtns,
+        runsBar = runsBar,
     }
 end
 

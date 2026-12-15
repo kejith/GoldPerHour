@@ -4,6 +4,11 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-15
+
+### Added
+- Time of day and weekday analysis: the new "Daytime" view on the Loot tab of the dashboard (also `/gph tod`) shows when your gold comes in fastest, from the archived sessions of the selected period. One table row per 3-hour block of the day or per weekday (the Weekday / Time of day button at the bottom switches) with the number of sessions, time, gold, gold/h and the best single-session gold/h; the best row is marked with the same star as in the Sessions view. Gold/h is all gold divided by all hours, not an average of rates. Only sessions of at least 5 minutes count, a session belongs to the block and weekday it started in, times follow the computer's time zone, and the view asks for at least 3 qualifying sessions before it shows rows. The table sorts by every column and exports as CSV like the other tables; the "?" tooltip on the first card explains the rules. The best row (star, best time, best weekday) needs at least 2 sessions, and sessions with long pauses (for example resumed days later, so their start no longer matches the played time) are not counted.
+
 ## [0.19.1] - 2026-12-15
 
 ### Changed

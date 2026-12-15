@@ -4471,6 +4471,8 @@ SlashCmdList.GOLDPERHOUR = function(msg)
         end
     elseif cmd == "history" or cmd == "sessions" then
         ns.Stats.Show("loot", "sessions")
+    elseif cmd == "tod" or cmd == "timeofday" then
+        ns.Stats.Show("loot", "tod")
     elseif cmd == "cashflow" then
         ns.Stats.Show("cashflow")
     elseif cmd == "settings" then
