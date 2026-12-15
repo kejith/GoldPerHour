@@ -1581,6 +1581,8 @@ local function RenderOverview()
     SetPeriodBar("daily")
     SetSubButtons(nil)
     LayoutKpis(4)
+    Cmp.ShowOverviewToggle()
+    if Cmp.overviewMode == "chars" then return Cmp.RenderCharacters(CONTENT_TOP - KPI_H - 10) end
 
     local p = AggregatePeriod(activePeriod)
     local accTotal = ns.Wealth.Total()
@@ -2350,6 +2352,100 @@ function Cmp.RenderTimeOfDay(list, tableTop, cutoffTs)
         { label = L.statsPerHour, w = 0.17, align = "RIGHT" },
         { label = L.todBestSession, w = 0.17, align = "RIGHT" },
     }, list, L.todEmpty)
+end
+
+-- Overview > Characters: the characters side by side (ns.CharCompare): wallet gold, the loot of the selected period, and
+-- the time and gold/h of the always-on tracker. The played time is not saved per day, so time and gold/h are totals.
+function Cmp.RenderCharacters(tableTop)
+    local L, CC = ns.L, ns.CharCompare
+    local fromDay = PeriodCutoffs(activePeriod)
+    local res = CC.Build({
+        wealth = db.wealth and db.wealth.chars,
+        global = db.global and db.global.chars,
+        daily = db.daily,
+    }, {
+        fromDay = fromDay,
+        current = ns.CharKey and ns.CharKey(),
+        elapsed = ns.Metrics and ns.Metrics.GlobalElapsed,
+    })
+    local dash = ColorText("8f8272", "--")
+    local best = res.bestRow
+
+    if not res.ok then
+        for i = 1, 4 do
+            SetKpi(i, nil)
+        end
+        ConfigureTable(tableTop, {
+            { label = L.statsCharacter, w = 0.28, align = "LEFT" },
+            { label = L.statsGold, w = 0.18, align = "RIGHT" },
+            { label = L.cmpCharLoot, w = 0.18, align = "RIGHT" },
+            { label = L.cmpCharTime, w = 0.16, align = "RIGHT" },
+            { label = L.cmpCharRate, w = 0.20, align = "RIGHT" },
+        }, {}, L.cmpCharsEmpty)
+        return
+    end
+
+    SetKpi(1, L.cmpCharsKpi, tostring(res.count), L.cmpCharsHelp)
+    SetKpi(
+        2,
+        L.cmpCharBestRate,
+        best and ColorText(CLASS_COLORS[best.class] or "f1eadd", best.name) or dash,
+        best and (StripCodes(ns.Money(best.gph)) .. "/h") or ""
+    )
+    SetKpi(3, L.cmpCharLoot, ns.Money(res.loot), "")
+    SetKpi(4, L.statsGold, ns.Money(res.money), "")
+
+    local list = {}
+    for _, r in ipairs(res.rows) do
+        local hex = CLASS_COLORS[r.class] or "f1eadd"
+        local nameTxt = ColorText(hex, r.name) .. (r.realm ~= "" and ColorText("a8998a", " - " .. r.realm) or "")
+        local gph = r.gph and ns.Money(r.gph) or dash
+        if r.gph and r.key == res.best then gph = Cmp.STAR .. gph end
+        list[#list + 1] = {
+            barShare = res.loot > 0 and (r.loot / res.loot) or 0,
+            sort = {
+                [2] = r.money,
+                [3] = r.loot,
+                [4] = r.elapsed,
+                [5] = r.gph or -1,
+            },
+            raw = {
+                [1] = false,
+                [2] = r.money,
+                [3] = r.loot,
+                [4] = r.elapsed,
+                [5] = r.gph and math.floor(r.gph + 0.5) or false,
+            },
+            cells = {
+                nameTxt,
+                ns.Money(r.money),
+                r.loot > 0 and ns.Money(r.loot) or dash,
+                r.elapsed > 0 and Duration(r.elapsed) or dash,
+                gph,
+            },
+        }
+    end
+    ConfigureTable(tableTop, {
+        { label = L.statsCharacter, w = 0.28, align = "LEFT" },
+        { label = L.statsGold, w = 0.18, align = "RIGHT" },
+        { label = L.cmpCharLoot, w = 0.18, align = "RIGHT" },
+        { label = L.cmpCharTime, w = 0.16, align = "RIGHT" },
+        { label = L.cmpCharRate, w = 0.20, align = "RIGHT" },
+    }, list, L.cmpCharsEmpty)
+end
+
+-- Bottom bar of the Overview: export plus the Sources / Characters switch.
+function Cmp.ShowOverviewToggle()
+    if not runsBar then return end
+    local L = ns.L
+    local chars = Cmp.overviewMode == "chars"
+    runsBarBtn:Hide()
+    runsBar.exportBtn:ClearAllPoints()
+    runsBar.exportBtn:SetPoint("LEFT", runsBar, "LEFT", 0, 0)
+    runsBar.aggBtn.label:SetText(chars and L.cmpViewSources or L.cmpViewChars)
+    runsBar.aggBtn:setActive(false)
+    runsBar.toggleFn = function() Cmp.overviewMode = chars and "sources" or "chars" end
+    runsBar:Show()
 end
 
 local function RenderLoot()
@@ -3807,6 +3903,11 @@ local function BuildSettingsBox(parent)
         "tipDropAlert"
     )
 
+    AddCycler("setBagWarn", ns.Bags.WARN_CHOICES, function() return ns.Setting("bagWarnSlots") or 0 end, function(v)
+        db.settings.bagWarnSlots = v
+        if ns.Bags and ns.Bags.ResetWarn then ns.Bags.ResetWarn() end
+    end, function(v) return v == 0 and ns.L.optOff or ns.L.optBagSlots:format(v) end, "tipBagWarn", nil, true)
+
     ry = AddSection("secSystem", true, ry - 4)
     AddCycler("setLanguage", { "auto", "en", "de" }, function() return ns.Setting("language") end, function(v)
         db.settings.language = v
@@ -4212,7 +4313,10 @@ local function BuildSessionBar()
     aggBtn:SetSize(110, 20)
     aggBtn:SetPoint("LEFT", runsExportBtn, "RIGHT", 6, 0)
     aggBtn:SetScript("OnClick", function()
-        if subView.loot == "tod" then
+        local toggle = rawget(runsBar, "toggleFn")
+        if toggle then
+            toggle()
+        elseif subView.loot == "tod" then
             Cmp.todMode = (Cmp.todMode == "weekday") and "block" or "weekday"
         else
             Cmp.runsByInstance = not Cmp.runsByInstance
@@ -4821,7 +4925,10 @@ function Stats.Refresh()
     )
     footRight:SetText(ns.L.statsFooterFmt:format(tostring(db.version or "")))
     UpdateMobBar(false)
-    if runsBar then runsBar:Hide() end
+    if runsBar then
+        runsBar:Hide()
+        runsBar.toggleFn = nil
+    end
 
     RENDERERS[activeTab]()
 end

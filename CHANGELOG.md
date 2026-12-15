@@ -4,6 +4,13 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-15
+
+### Added
+- Bag space warning: the new setting "Bag space warning" (off, 2, 3, 5 or 10 free slots; off for existing saves, 3 for a new install) prints one chat line such as "Bags almost full: 2 free slots, gray items worth 3g 20s" when your free bag slots fall to that number, and plays the drop alert sound if it is enabled. It warns once per drop below the threshold, at most once a minute, and is armed again when the free slots rise above the threshold plus one or when you close a merchant window. It works while the session is paused and only counts free slots on bag events.
+- Character comparison: the button at the bottom of the Overview tab switches the table to a Characters view with one row per known character: wallet gold, the loot of the selected period, and the total time and total gold/h of its always-on tracker. All columns sort and export as CSV; the star marks the best gold/h. The time played is saved only as a total per character, so time and gold/h do not follow the period filter (the first card's "?" tooltip says so). With a single known character the view shows a hint instead.
+- `/gph report [day|week|month]` (default week): a chat summary of the daily data with the gold, active time and gold/h of the period, the best day, the number of active days, and the change against the period before (for example "gold +23%, gold/h +12%").
+
 ## [0.20.1] - 2026-12-15
 
 ### Changed

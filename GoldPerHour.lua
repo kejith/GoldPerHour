@@ -31,6 +31,7 @@ ns.SESSION_CATEGORIES = {
 -- Settings the desktop app can change through AppRequest.lua (window visibility and custom spells live in
 -- db.hidden, db.herbSpells and db.miningSpells).
 ns.NEW_INSTALL_MIN_DROP_VALUE = 250000 -- 25g: a new install is not flooded by cheap stacks (existing saves keep 5g)
+ns.NEW_INSTALL_BAG_WARN_SLOTS = 3 -- a new install gets the "bags almost full" warning at 3 free slots (existing saves: off)
 
 local DEFAULTS = {
     scale = 1, -- window scale
@@ -64,6 +65,7 @@ local DEFAULTS = {
     language = "auto", -- "auto" (game client), "en" or "de"; applied live
     goalGoldPerHour = 0, -- gold per hour target of the session in gold (0 = off); the HUD tooltip shows the progress
     goalDailyGold = 0, -- gold per day goal in gold (0 = off); announced once when today's loot reaches it
+    bagWarnSlots = 0, -- chat line (and drop alert sound) when the free bag slots fall to this number (0 = off)
     debugLog = false, -- record a debug log in a separate SavedVariables file (written on /reload and logout)
 }
 
@@ -79,6 +81,7 @@ ns.SETTING_RANGES = {
     ahMinValue = { 0, 1e12 },
     goalGoldPerHour = { 0, 100000 },
     goalDailyGold = { 0, 10000000 },
+    bagWarnSlots = { 0, 30 },
 }
 
 local ADDON_ICON = "Interface\\Icons\\INV_Misc_Coin_01"
@@ -3108,6 +3111,7 @@ function handlers.ADDON_LOADED(name)
     if freshInstall then
         db.settings.autoStart = true
         db.settings.minDropValue = ns.NEW_INSTALL_MIN_DROP_VALUE
+        db.settings.bagWarnSlots = ns.NEW_INSTALL_BAG_WARN_SLOTS
         db.welcomed = false
     elseif db.welcomed == nil then
         db.welcomed = true
@@ -3196,6 +3200,7 @@ local function ApplySettings(s)
     for key, range in pairs({
         goalGoldPerHour = ns.SETTING_RANGES.goalGoldPerHour,
         goalDailyGold = ns.SETTING_RANGES.goalDailyGold,
+        bagWarnSlots = ns.SETTING_RANGES.bagWarnSlots,
     }) do
         if db.settings[key] ~= nil then
             db.settings[key] = math.min(range[2], math.max(range[1], math.floor(db.settings[key])))
@@ -3559,6 +3564,7 @@ end
 
 function handlers.BAG_UPDATE_DELAYED()
     ns.Bags.Invalidate() -- the bag summary of the HUD tooltip and dashboard is rescanned on its next use
+    ns.Bags.CheckWarn()
     ns.ProcessBagWatches()
 end
 
@@ -3637,7 +3643,11 @@ function handlers.MERCHANT_SHOW()
     MarkActivity()
     ns.Ledger.SetContext("merchant", true)
 end
-function handlers.MERCHANT_CLOSED() ns.Ledger.SetContext("merchant", false) end
+function handlers.MERCHANT_CLOSED()
+    ns.Ledger.SetContext("merchant", false)
+    ns.Bags.Invalidate()
+    ns.Bags.CheckWarn(true) -- re-arms the "bags almost full" warning after selling
+end
 function handlers.MAIL_SHOW()
     MarkActivity()
     ns.Ledger.SetContext("mail", true)
@@ -4473,6 +4483,8 @@ SlashCmdList.GOLDPERHOUR = function(msg)
         ns.Stats.Show("loot", "sessions")
     elseif cmd == "tod" or cmd == "timeofday" then
         ns.Stats.Show("loot", "tod")
+    elseif cmd == "report" then
+        ns.Report.Run(arg)
     elseif cmd == "cashflow" then
         ns.Stats.Show("cashflow")
     elseif cmd == "settings" then

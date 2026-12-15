@@ -1,5 +1,6 @@
--- Bag summary: free slots in the general bags and the vendor value of gray (poor quality) items. Read-only: nothing
--- here touches the loot crediting or the bag growth watches. The scan is cached; BAG_UPDATE_DELAYED invalidates it.
+-- Bag summary: free slots in the general bags, the vendor value of gray (poor quality) items and the optional "bags
+-- almost full" warning. Read-only: nothing here touches the loot crediting or the bag growth watches. The scan is
+-- cached; BAG_UPDATE_DELAYED invalidates it.
 local _, ns = ...
 
 local Bags = {}
@@ -8,6 +9,9 @@ ns.Bags = Bags
 Bags.TTL = 10 -- seconds a scan stays valid without a bag event
 Bags.TTL_PENDING = 3 -- shorter while item data of a gray item is still loading
 Bags.LOW_FREE = 5 -- fewer free slots than this count as "low" (the HUD tooltip row appears)
+Bags.WARN_COOLDOWN = 60 -- seconds between two "bags almost full" chat lines
+Bags.WARN_HYSTERESIS = 1 -- free slots above the threshold needed to re-arm the warning (stops flapping at the edge)
+Bags.WARN_CHOICES = { 0, 2, 3, 5, 10 } -- values of the setting bagWarnSlots (0 = off)
 
 local cache, cachedAt = nil, nil
 
@@ -96,4 +100,88 @@ function Bags.TooltipLine()
     local text = L.ttBagsFree:format(s.free, s.total)
     if s.junkValue > 0 then text = text .. " · " .. L.ttBagsJunk:format(ns.Money(s.junkValue), s.junkItems) end
     return L.ttBags, text, s.free < Bags.LOW_FREE
+end
+
+---------------------------------------------------------------------------
+-- "Bags almost full" warning (setting bagWarnSlots, 0 = off)
+---------------------------------------------------------------------------
+-- Free and total slots of the general bags without looking at any item: the cheap check that runs on every bag event.
+function Bags.FreeCount()
+    local free, total = 0, 0
+    local C = C_Container
+    if not (C and C.GetContainerNumSlots and C.GetContainerNumFreeSlots) then return 0, 0 end
+    for bag = 0, LastBag() do
+        local okN, slots = pcall(C.GetContainerNumSlots, bag)
+        if okN and Plain(slots) and slots > 0 then
+            local okF, f, family = pcall(C.GetContainerNumFreeSlots, bag)
+            if okF and Plain(f) and (family == nil or family == 0) then
+                free = free + f
+                total = total + slots
+            end
+        end
+    end
+    return free, total
+end
+
+-- armed: the last check was above the threshold, so the next drop to it is a new edge. nil = no check yet: the first
+-- check only records the state (a login with nearly full bags is no news). lastWarnAt: time of the last chat line.
+local warnArmed, lastWarnAt = nil, nil
+
+-- Text of the chat line: "Bags almost full: 2 free slots, gray items worth 3g 20s" (gray part only when there is any).
+function Bags.WarnText(free, junkValue)
+    local L = ns.L
+    local text
+    if free <= 0 then
+        text = L.bagWarnFull
+    elseif free == 1 then
+        text = L.bagWarnOne
+    else
+        text = L.bagWarnLow:format(free)
+    end
+    if junkValue and junkValue > 0 then text = text .. L.bagWarnJunk:format(ns.Money(junkValue)) end
+    return text
+end
+
+local function CheckWarn(afterVendor)
+    local threshold = tonumber(ns.Setting and ns.Setting("bagWarnSlots")) or 0
+    if threshold <= 0 then
+        warnArmed = nil -- off: forget the state, so switching it on starts with a fresh baseline
+        return false
+    end
+    local free, total = Bags.FreeCount()
+    if total <= 0 then return false end -- bags not loaded yet (login)
+    local low = free <= threshold
+    if warnArmed == nil then
+        warnArmed = not low
+        return false
+    end
+    if not warnArmed then
+        -- Re-arm above the threshold plus a margin, or at once after a vendor visit (selling one stack is enough).
+        if not low and (afterVendor or free > threshold + Bags.WARN_HYSTERESIS) then warnArmed = true end
+        return false
+    end
+    if not low or afterVendor then return false end
+    if MerchantFrame and MerchantFrame.IsShown and MerchantFrame:IsShown() then return false end -- shopping: report after closing
+    local now = ns.GameTime()
+    if lastWarnAt and now >= lastWarnAt and now - lastWarnAt < Bags.WARN_COOLDOWN then
+        return false -- still armed: the next bag event after the cooldown reports it
+    end
+    warnArmed, lastWarnAt = false, now
+    local junk = Bags.Get().junkValue
+    ns.Print(Bags.WarnText(free, junk))
+    if ns.PlayDropSound then ns.PlayDropSound() end -- honours the existing sound setting and its throttle
+    return true
+end
+
+-- Called from BAG_UPDATE_DELAYED (after Invalidate) and, with afterVendor, when a merchant window closes. Cheap
+-- (a handful of container calls, no item scan) and does nothing while the setting is off. Returns true when it warned.
+function Bags.CheckWarn(afterVendor)
+    local ok, warned = pcall(CheckWarn, afterVendor)
+    if not ok and ns.Debug then ns.Debug("bag", "warn check failed: %s", tostring(warned)) end
+    return ok and warned or false
+end
+
+-- Test helper: forget the edge state and the cooldown.
+function Bags.ResetWarn()
+    warnArmed, lastWarnAt = nil, nil
 end
