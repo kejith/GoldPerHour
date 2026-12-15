@@ -77,7 +77,7 @@ local L = {
     captureIdle = "no screenshot capture is running.",
     captureUnavailable = "Screenshot() API is not available in this client.",
     captureInvalidView = "unknown view(s): %s (valid: %s)",
-    usage = "/gph [start | stop | reset | resume [<id>] | list | status | help | name <text> | cat <cat> | resetglobal | show | hide | lock | stats | tracker [show|hide|clear] | rates | xp | honor | rep | wealth | loot | mobs | history | ah | cashflow | settings | metric <gold|xp|honor|rep> | price <item> [<gold>|vendor|ignore|reset] | ignore <item> | overrides [clear] | sources | lockouts | export | testalert | toast reset | capture | debug [on|off|status|clear|flush|report] | herbid <id|-id|list> | miningid <id|-id|list>]",
+    usage = "/gph [start | stop | reset | resume [<id>] | list | status | help | name <text> | cat <cat> | resetglobal | show | hide | lock | stats | tracker [show|hide|clear] | rates | xp | honor | rep | wealth | loot | mobs | history | ah | cashflow | settings | metric <gold|xp|honor|rep> | price <item> [<gold>|vendor|ignore|reset] | ignore <item> | overrides [show|clear] | sources | lockouts | export | testalert | toast reset | capture | debug [on|off|status|clear|flush|report] | herbid <id|-id|list> | miningid <id|-id|list>]",
     -- Session history naming & categories
     renameSession = "Rename",
     renameSessionPrompt = "Optional name for this session (leave empty to clear):",
@@ -491,7 +491,7 @@ local L = {
     requestFailed = "desktop app request failed: %s",
     helpSession = "Session: start | stop | reset | resume [<id>] | list | status | name <text> | cat [<cat>|list|clear]",
     helpWindows = "Windows: show | hide | lock | stats | tracker [show|hide|clear] | rates | xp | honor | rep | wealth | loot | mobs | history | ah | cashflow | settings",
-    helpPrices = "Prices: price <item> [<gold>|vendor|ignore|reset] | ignore <item> | overrides [clear] | sources | metric <gold|xp|honor|rep>",
+    helpPrices = "Prices: price <item> [<gold>|vendor|ignore|reset] | ignore <item> | overrides [show|clear] | sources | metric <gold|xp|honor|rep>",
     helpMisc = "Other: lockouts | export | resetglobal | testalert | toast reset | capture | debug [on|off|status|clear|flush|report] | herbid <id|-id|list> | miningid <id|-id|list>",
     hkShort = "HK",
     ahCutShort = "-5% AH",
@@ -591,6 +591,20 @@ local L = {
     emptyAhProfit = "no auction house sales or purchases in this period",
     ahCutLabel = "-5%",
     trackerItemsTrimmed = "Older days keep only their most valuable items; the totals stay complete.",
+    -- Price override browser (0.19.0)
+    ovBrowserTitle = "Price overrides",
+    ovBrowserEmpty = "No price overrides.",
+    ovBrowserHelp = "Items with their own price: ignored (0g), vendor price or a custom price. The AH quote is what your price source says now, for comparison; hover a row for the difference. Click the x (or Alt+right-click a row) to remove its override, Shift-click inserts the item link. A removed override applies to loot from now on; recorded values stay as they were.",
+    ovColItem = "Item",
+    ovColOverride = "Override",
+    ovColQuote = "AH quote",
+    ovVendorValue = "Vendor: %s",
+    ovVsQuote = "Override vs. quote",
+    ovRowHint = "Alt+right-click: remove override",
+    ovRemoveTip = "Remove override",
+    ovPage = "%d / %d",
+    ovManageBtn = "Manage Overrides (%d)",
+    tipManageOverrides = "Opens a list of all items with their own price override, with the current AH quote next to it. Single overrides can be removed there.",
 }
 
 local translations = {
@@ -669,7 +683,7 @@ local translations = {
         captureIdle = "es läuft keine Screenshot-Aufnahme.",
         captureUnavailable = "Screenshot()-API ist in diesem Client nicht verfügbar.",
         captureInvalidView = "unbekannte Ansicht(en): %s (gültig: %s)",
-        usage = "/gph [start | stop | reset | resume [<ID>] | list | status | help | name <Text> | cat <Kat> | resetglobal | show | hide | lock | stats | tracker [show|hide|clear] | rates | xp | honor | rep | wealth | loot | mobs | history | ah | cashflow | settings | metric <gold|xp|honor|rep> | price <Item> [<Gold>|vendor|ignore|reset] | ignore <Item> | overrides [clear] | sources | lockouts | export | testalert | toast reset | capture | debug [on|off|status|clear|flush|report] | herbid <ID|-ID|list> | miningid <ID|-ID|list>]",
+        usage = "/gph [start | stop | reset | resume [<ID>] | list | status | help | name <Text> | cat <Kat> | resetglobal | show | hide | lock | stats | tracker [show|hide|clear] | rates | xp | honor | rep | wealth | loot | mobs | history | ah | cashflow | settings | metric <gold|xp|honor|rep> | price <Item> [<Gold>|vendor|ignore|reset] | ignore <Item> | overrides [show|clear] | sources | lockouts | export | testalert | toast reset | capture | debug [on|off|status|clear|flush|report] | herbid <ID|-ID|list> | miningid <ID|-ID|list>]",
         -- Session history naming & categories
         renameSession = "Umbenennen",
         renameSessionPrompt = "Optionaler Name für diese Sitzung (leer lassen zum Löschen):",
@@ -1083,7 +1097,7 @@ local translations = {
         requestFailed = "Anfrage der Desktop-App fehlgeschlagen: %s",
         helpSession = "Sitzung: start | stop | reset | resume [<ID>] | list | status | name <Text> | cat [<Kat>|list|clear]",
         helpWindows = "Fenster: show | hide | lock | stats | tracker [show|hide|clear] | rates | xp | honor | rep | wealth | loot | mobs | history | ah | cashflow | settings",
-        helpPrices = "Preise: price <Item> [<Gold>|vendor|ignore|reset] | ignore <Item> | overrides [clear] | sources | metric <gold|xp|honor|rep>",
+        helpPrices = "Preise: price <Item> [<Gold>|vendor|ignore|reset] | ignore <Item> | overrides [show|clear] | sources | metric <gold|xp|honor|rep>",
         helpMisc = "Sonstiges: lockouts | export | resetglobal | testalert | toast reset | capture | debug [on|off|status|clear|flush|report] | herbid <ID|-ID|list> | miningid <ID|-ID|list>",
         hkShort = "EK",
         ahCutShort = "-5% AH",
@@ -1182,6 +1196,20 @@ local translations = {
         emptyAhProfit = "in diesem Zeitraum gab es keine Auktionshaus-Verkäufe oder -Käufe",
         ahCutLabel = "-5%",
         trackerItemsTrimmed = "Ältere Tage behalten nur ihre wertvollsten Items; die Summen bleiben vollständig.",
+        -- Price override browser (0.19.0)
+        ovBrowserTitle = "Preis-Overrides",
+        ovBrowserEmpty = "Keine Preis-Overrides.",
+        ovBrowserHelp = "Items mit eigenem Preis: ignoriert (0g), Händlerpreis oder eigener Preis. Das AH-Angebot ist, was deine Preisquelle gerade meldet, zum Vergleich; die Differenz steht im Tooltip der Zeile. Klick auf das x (oder Alt+Rechtsklick auf eine Zeile) entfernt das Override, Shift-Klick fügt den Item-Link ein. Ein entferntes Override gilt für Loot ab jetzt; bereits erfasste Werte bleiben.",
+        ovColItem = "Item",
+        ovColOverride = "Override",
+        ovColQuote = "AH-Preis",
+        ovVendorValue = "Händler: %s",
+        ovVsQuote = "Override gegen Preis",
+        ovRowHint = "Alt+Rechtsklick: Override entfernen",
+        ovRemoveTip = "Override entfernen",
+        ovPage = "%d / %d",
+        ovManageBtn = "Overrides verwalten (%d)",
+        tipManageOverrides = "Öffnet eine Liste aller Items mit eigenem Preis-Override, daneben der aktuelle AH-Preis. Einzelne Overrides lassen sich dort entfernen.",
     },
 }
 

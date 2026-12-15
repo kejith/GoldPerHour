@@ -4,6 +4,14 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-15
+
+### Added
+- Price override browser: a compact popup that lists every item price override (ignore, vendor price, custom price) sorted by name, with the item in quality colour (or `item:<id>` while it is not cached), the override and the current quote of your price source. Remove a single override with the `x` button or Alt+right-click on its row; Shift-click inserts the item link. 12 rows per page with prev/next buttons and mouse wheel paging. Opened by the new "Manage Overrides (N)" button on the settings page or by `/gph overrides show`; it closes with Escape and with the dashboard.
+
+### Changed
+- `/gph overrides` still lists the overrides in chat; the usage and help texts now show `overrides [show|clear]`.
+
 ## [0.18.1] - 2026-12-15
 
 ### Fixed

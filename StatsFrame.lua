@@ -3497,6 +3497,7 @@ local function BuildSettingsBox(parent)
             if db then db.itemOverrides = {} end
             ns.Print(ns.L.overridesCleared)
             Stats.RefreshIfShown(true)
+            if ns.OverrideBrowser then ns.OverrideBrowser.Refresh() end
         end)
     end)
     AttachTip(clearOvBtn, "tipClearOverrides")
@@ -3554,7 +3555,16 @@ local function BuildSettingsBox(parent)
     end)
     AttachTip(forgetBtn, "forgetCharTip")
     updaters[#updaters + 1] = SyncForget
-    y = y - 32
+
+    -- Opens the price override browser (the label carries the number of overrides).
+    local manageOvBtn = flatButton(sc, "ghost")
+    manageOvBtn:SetPoint("TOPLEFT", 14, y - 60)
+    manageOvBtn:SetSize(190, 22)
+    manageOvBtn:SetScript("OnClick", function()
+        if ns.OverrideBrowser then ns.OverrideBrowser.Show() end
+    end)
+    AttachTip(manageOvBtn, "tipManageOverrides")
+    y = y - 60
 
     local ry = -10
     local function AddCycler(labelKey, valuesList, getFn, setFn, fmtFn, tipKey, asMenu, ordered)
@@ -3813,6 +3823,7 @@ local function BuildSettingsBox(parent)
             syncTxt = ns.L.syncStatusNone
         end
         statusSync:SetText(ColorText("a8998a", syncTxt .. "  ·  " .. ns.L.overridesCount:format(ovCount)))
+        manageOvBtn.label:SetText(ns.L.ovManageBtn:format(ovCount))
         if clearOvBtn.SetEnabled then clearOvBtn:SetEnabled(ovCount > 0) end
         if clearOvBtn.SetAlpha then clearOvBtn:SetAlpha(ovCount > 0 and 1 or 0.45) end
     end
@@ -3844,6 +3855,7 @@ local function BuildSettingsBox(parent)
 
     box.cyclerItems = cyclerItems
     box.debugFlushBtn = debugFlushBtn
+    box.manageOvBtn = manageOvBtn
 
     box.applyLanguage = function()
         for _, item in ipairs(checkItems) do
@@ -3858,6 +3870,7 @@ local function BuildSettingsBox(parent)
         resetGlobalBtn.label:SetText(ns.L.resetGlobal)
         testAlertBtn.label:SetText(ns.L.dropToastTest)
         clearOvBtn.label:SetText(ns.L.clearOverridesBtn)
+        manageOvBtn.label:SetText(ns.L.ovManageBtn:format(ns.ListItemOverrides and #ns.ListItemOverrides() or 0))
         debugFlushBtn.label:SetText(ns.L.debugFlushBtn)
     end
 
@@ -4191,6 +4204,7 @@ local function BuildFrame()
     frame:Hide()
     frame:SetScript("OnHide", function()
         if ns.StatsUI and ns.StatsUI.PopupMenu then ns.StatsUI.PopupMenu.Close() end
+        if ns.OverrideBrowser then ns.OverrideBrowser.Hide() end
     end)
 
     if type(UISpecialFrames) == "table" then table.insert(UISpecialFrames, "GoldPerHourStatsFrame") end

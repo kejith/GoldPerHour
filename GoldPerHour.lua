@@ -1916,6 +1916,7 @@ function ns.ApplyLanguage()
     end
     if filterMenu then filterMenu:ApplyLanguage() end
     if ns.Stats and ns.Stats.ApplyLanguage then ns.Stats.ApplyLanguage() end
+    if ns.OverrideBrowser then ns.OverrideBrowser.Refresh() end
     if ns.LootTrackerUI and ns.LootTrackerUI.ApplyLanguage then ns.LootTrackerUI.ApplyLanguage() end
     Refresh()
 end
@@ -4338,10 +4339,14 @@ SlashCmdList.GOLDPERHOUR = function(msg)
             Print(L.priceSourcesActive:format(table.concat(names, ", ")))
         end
     elseif cmd == "overrides" then
-        if (arg or ""):lower() == "clear" then
+        local sub = (arg or ""):lower()
+        if sub == "clear" then
             db.itemOverrides = {}
             Print(L.overridesCleared)
             if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown() end
+            if ns.OverrideBrowser then ns.OverrideBrowser.Refresh() end
+        elseif sub == "show" then
+            if ns.OverrideBrowser then ns.OverrideBrowser.Show() end
         else
             local list = ns.ListItemOverrides and ns.ListItemOverrides() or {}
             Print(L.overridesCount:format(#list))
