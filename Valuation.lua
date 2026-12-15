@@ -90,16 +90,30 @@ local Now = ns.Epoch
 
 -- Turns a localized GlobalString format ("%s increased by %d", "%1$s ...") into a Lua pattern.
 -- loose = true leaves the pattern unanchored (for searching inside a longer text).
+-- Memoized: the formats are a handful of GlobalStrings that never change at runtime, and the chat handlers
+-- (honor, reputation, loot, system) ask for them on every line. The table is cleared if it ever grows past a
+-- small bound, so unexpected input cannot grow it without limit.
+local patternCache, patternCount = { [true] = {}, [false] = {} }, 0
+
 function ns.FormatToPattern(fmt, loose)
     if type(fmt) ~= "string" or fmt == "" then return nil end
+    local bucket = patternCache[loose and true or false]
+    local cached = bucket[fmt]
+    if cached then return cached end
     local esc = fmt:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
     -- Positional specifiers ("%1$s") are escaped to "%%1%$s" above.
     esc = esc:gsub("%%%%%d+%%%$s", "(.+)")
     esc = esc:gsub("%%%%%d+%%%$d", "(%%d+)")
     esc = esc:gsub("%%%%s", "(.+)")
     esc = esc:gsub("%%%%d", "(%%d+)")
-    if loose then return esc end
-    return "^" .. esc .. "$"
+    if not loose then esc = "^" .. esc .. "$" end
+    if patternCount >= 64 then
+        patternCache, patternCount = { [true] = {}, [false] = {} }, 0
+        bucket = patternCache[loose and true or false]
+    end
+    bucket[fmt] = esc
+    patternCount = patternCount + 1
+    return esc
 end
 
 function ns.ItemIDFromLink(link)

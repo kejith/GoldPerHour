@@ -87,13 +87,28 @@ local scrollTrack, scrollThumb, footExport, footLeft, footRight, titleFS, titleS
 local sessionBar, sessionBarBtns
 local mobBar, mobBarBtns
 
-local function ClampSize(w, h)
-    -- A saved size from a larger screen must still fit this one: at most 95% of the UI, never below the minimum.
-    local maxW, maxH = MAX_W, MAX_H
+-- The dashboard scale setting (0.8 - 1.4); anything else falls back to 1.
+function Stats.GetScale()
+    local v = ns.Setting and ns.Setting("statsScale")
+    if type(v) ~= "number" or v ~= v then return 1 end
+    local cap = 1.4
+    -- The 740x500 minimum must still fit 95% of a small screen: the effective scale is capped for it.
     local uw = UIParent and UIParent.GetWidth and UIParent:GetWidth()
     local uh = UIParent and UIParent.GetHeight and UIParent:GetHeight()
-    if type(uw) == "number" and uw > 0 then maxW = math.max(MIN_W, math.min(maxW, math.floor(uw * 0.95))) end
-    if type(uh) == "number" and uh > 0 then maxH = math.max(MIN_H, math.min(maxH, math.floor(uh * 0.95))) end
+    if type(uw) == "number" and uw > 0 then cap = math.min(cap, uw * 0.95 / MIN_W) end
+    if type(uh) == "number" and uh > 0 then cap = math.min(cap, uh * 0.95 / MIN_H) end
+    return math.max(0.8, math.min(cap, math.max(0.8, v)))
+end
+
+local function ClampSize(w, h)
+    -- A saved size from a larger screen must still fit this one: at most 95% of the UI, never below the minimum.
+    -- The window is scaled, so its size in its own units shrinks by the scale.
+    local maxW, maxH = MAX_W, MAX_H
+    local sc = Stats.GetScale()
+    local uw = UIParent and UIParent.GetWidth and UIParent:GetWidth()
+    local uh = UIParent and UIParent.GetHeight and UIParent:GetHeight()
+    if type(uw) == "number" and uw > 0 then maxW = math.max(MIN_W, math.min(maxW, math.floor(uw * 0.95 / sc))) end
+    if type(uh) == "number" and uh > 0 then maxH = math.max(MIN_H, math.min(maxH, math.floor(uh * 0.95 / sc))) end
     w = math.max(MIN_W, math.min(maxW, math.floor((w or DEFAULT_W) + 0.5)))
     h = math.max(MIN_H, math.min(maxH, math.floor((h or DEFAULT_H) + 0.5)))
     return w, h
@@ -102,7 +117,8 @@ end
 local function SavePlace()
     if not db or not frame then return end
     local point, _, rel, x, y = frame:GetPoint()
-    if point then db.statsPos = { point, rel or point, x or 0, y or 0 } end
+    -- The 5th field is the scale the offsets are in, so a scale change while the window is not built keeps its place.
+    if point then db.statsPos = { point, rel or point, x or 0, y or 0, frame.GetScale and frame:GetScale() or 1 } end
     local w = frame.GetWidth and frame:GetWidth()
     local h = frame.GetHeight and frame:GetHeight()
     if type(w) == "number" and type(h) == "number" and w > 0 and h > 0 then
@@ -3273,6 +3289,15 @@ local function BuildSettingsBox(parent)
     )
 
     AddCycler(
+        "setStatsScale",
+        { 0.8, 0.9, 1, 1.1, 1.2, 1.3, 1.4 },
+        function() return Stats.GetScale() end,
+        function(v) db.settings.statsScale = v end,
+        function(v) return ("%d%%"):format(math.floor(v * 100 + 0.5)) end,
+        "tipStatsScale"
+    )
+
+    AddCycler(
         "setTooltipItems",
         { 4, 6, 10, 15, 20 },
         function() return ns.Setting("tooltipItems") end,
@@ -3434,6 +3459,7 @@ end
 local function BuildGrip()
     local grip = CreateFrame("Button", nil, frame)
     grip:SetSize(16, 16)
+    frame.grip = grip
     grip:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -3, 3)
     local dots = {}
     for _, pos in ipairs({ { 11, 3 }, { 7, 3 }, { 3, 3 }, { 11, 7 }, { 7, 7 }, { 11, 11 } }) do
@@ -3459,10 +3485,11 @@ local function BuildGrip()
         frame.sizing = false
         if frame.StopMovingOrSizing then frame:StopMovingOrSizing() end
         SavePlace()
+        frame:SetSize(curW, curH)
         Stats.Refresh()
     end)
     grip:SetScript("OnClick", function()
-        curW, curH = DEFAULT_W, DEFAULT_H
+        curW, curH = ClampSize(DEFAULT_W, DEFAULT_H)
         frame:SetSize(curW, curH)
         if db then db.statsSize = nil end
         RelayoutOnResize()
@@ -3645,9 +3672,11 @@ local function BuildFrame()
     curW, curH = ClampSize(savedSize[1], savedSize[2])
 
     frame = CreateFrame("Frame", "GoldPerHourStatsFrame", UIParent)
+    if frame.SetScale then frame:SetScale(Stats.GetScale()) end
     frame:SetSize(curW, curH)
     if db and type(db.statsPos) == "table" then
-        frame:SetPoint(db.statsPos[1], UIParent, db.statsPos[2], db.statsPos[3], db.statsPos[4])
+        local k = (tonumber(db.statsPos[5]) or 1) / Stats.GetScale()
+        frame:SetPoint(db.statsPos[1], UIParent, db.statsPos[2], (db.statsPos[3] or 0) * k, (db.statsPos[4] or 0) * k)
     else
         frame:SetPoint("CENTER")
     end
@@ -3655,7 +3684,7 @@ local function BuildFrame()
     frame:SetMovable(true)
     if frame.SetToplevel then frame:SetToplevel(true) end
     if frame.SetResizable then frame:SetResizable(true) end
-    if frame.SetResizeBounds then frame:SetResizeBounds(MIN_W, MIN_H, MAX_W, MAX_H) end
+    if frame.SetResizeBounds then frame:SetResizeBounds(MIN_W, MIN_H, ClampSize(MAX_W, MAX_H)) end
     frame:EnableMouse(true)
     frame:EnableMouseWheel(true)
     frame:RegisterForDrag("LeftButton")
@@ -4144,6 +4173,28 @@ end
 function Stats.Init(database)
     db = database
     RegisterBlizzardSettings()
+end
+
+-- Applies a changed dashboard scale live: the window keeps its place on screen (its anchor offsets are in its own
+-- units) and its size is clamped again for the new scale.
+function Stats.ApplyScale()
+    if not frame or not frame.SetScale then return end
+    local old = (frame.GetScale and frame:GetScale()) or 1
+    local new = Stats.GetScale()
+    if math.abs(old - new) < 0.001 then return end
+    local point, _, rel, x, y = frame:GetPoint()
+    frame:SetScale(new)
+    if point and type(x) == "number" and type(y) == "number" and new > 0 then
+        frame:ClearAllPoints()
+        frame:SetPoint(point, UIParent, rel or point, x * old / new, y * old / new)
+    end
+    local w, h = frame:GetWidth(), frame:GetHeight()
+    if type(w) == "number" and type(h) == "number" then
+        local nw, nh = ClampSize(w, h)
+        if nw ~= w or nh ~= h then frame:SetSize(nw, nh) end
+    end
+    if frame.SetResizeBounds then frame:SetResizeBounds(MIN_W, MIN_H, ClampSize(MAX_W, MAX_H)) end
+    SavePlace()
 end
 
 function Stats.ApplyLanguage()

@@ -205,6 +205,27 @@ local function TrimRing(list, maxLen)
     end
 end
 
+-- The reports and the dashboard tables sort and compare by `t`: an entry without a numeric timestamp (hand-edited
+-- or damaged saves) would raise in every one of them, so it is dropped on load.
+local function DropDamaged(list)
+    local keep = 0
+    local n = #list
+    for i = 1, n do
+        local e = list[i]
+        if type(e) == "table" then
+            -- A numeric string (hand-edited save) is coerced; anything else without a timestamp is dropped.
+            if type(e.t) ~= "number" then e.t = tonumber(e.t) end
+        end
+        if type(e) == "table" and type(e.t) == "number" then
+            keep = keep + 1
+            list[keep] = e
+        end
+    end
+    for i = keep + 1, n do
+        list[i] = nil
+    end
+end
+
 -- Rings may overshoot by a small slack so trimming happens in batches instead of on every insert;
 -- Ledger.Init trims back to the exact size.
 local function PushRing(list, entry, maxLen)
@@ -1498,6 +1519,8 @@ function Ledger.Init(database)
     db.lockouts = db.lockouts or {}
     itemNameToID = {}
     InitPatterns()
+    DropDamaged(db.ledger)
+    DropDamaged(db.drops)
     TrimRing(db.ledger, MAX_LEDGER)
     TrimRing(db.runs, MAX_RUNS)
     TrimRing(db.drops, MAX_DROPS)

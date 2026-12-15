@@ -6,11 +6,11 @@ Addon for World of Warcraft: Forever (interface `16001`). Tracks **Gold, XP, Hon
 
 - **Gold, XP, Honor & Reputation per hour:** Tracks gold/h, XP/h (with mob vs. quest breakdown, rested XP & Time to Level), Honor/h (with Honorable Kills, BG/bonus breakdown & Forever PvP Rank progress), and Reputation/h (all factions automatically, with standing progress & ETA).
 - **Always-on Global + Session dual-tracking:** Global background tracking runs automatically even when no session is started, so rates and graphs are always available in the dashboard (`Per Hour` tab). The compact HUD always tracks your timed session and resets cleanly back to idle.
-- **11 dynamic loot & gathering categories:** Herbalism, Mining, Skinning, Fishing, Enchanting (Disenchant), Engineering, Pickpocket, Treasure, Dungeon, Raid, and Overworld — categories appear automatically once loot is recorded in them.
+- **13 dynamic loot & gathering categories:** Herbalism, Mining, Skinning, Fishing, Enchanting (Disenchant), Engineering, Pickpocket, Lockpicking (Pick Lock outside instances), Treasure, Opening (lockboxes, clams and other containers), Dungeon, Raid, and Overworld — categories appear automatically once loot is recorded in them.
 - **Smart multi-source valuation (`Auto (Freshest)`):** Integrates up to **11 auction house price sources** — Auctionator, TradeSkillMaster (v4 & v3), RECrystallize, Aux, AuctionDB, Auctioneer, WoWToolsForever SyncHistory, Oribos Exchange, The Undermine Journal, AuctionLite, and `GetAuctionBuyout` — with vendor fallback, per-item manual price overrides/blacklisting (`/gph price`, `/gph ignore`), optional -5% AH cut, vendor floor, and minimum BoE gear threshold. In `Auto` mode, conflicts are resolved freshness-first (preferring the most recent scan timestamps and filtering >3× price outliers via median). Poor-quality, quest, soulbound, and account-bound/Warbound items always count at vendor price. Values are locked at pickup time.
 - **Always-on history, expenses & lockouts:** Records daily loot, per-mob drops & kill counts (with smart prefix/suffix mob grouping), XP, honor, reputation, farm zones, dungeon/raid runs, **5/hour & 30/24h instance lockout tracking** (with optional `/resetinstances` party/raid announce), **session expenses & Net Profit/h**, notable drops (with sound + visual toast alerts), AFK/idle auto-pause, auction house sales/purchases/pending payouts, cashflow, and account-wide wealth snapshots even when the live session timer is stopped.
-- **RuneLite-style Mob Loot Tracker:** Optional floating window (`/gph tracker`) with collapsible per-mob cards, item icon grid, coin tile, recent kills feed, name/item search, zone filter, item sorting, adjustable opacity and a lock, and multi-corpse AoE loot attribution, backed by persistent history in the dashboard (`/gph mobs`).
-- **HUD & Integrations:** Supports HUD lock, hover auto-hide buttons, compact 1-line mode, optional Dark Stone HUD theme, Addon Compartment, optional draggable minimap button, LibDataBroker (`LDB`) feed, and Blizzard Settings integration and key bindings (HUD, session start/pause, dashboard, loot tracker).
+- **RuneLite-style Mob Loot Tracker:** Optional floating window (`/gph tracker`) with collapsible per-mob cards, item icon grid, coin tile, recent kills feed, name/item search and a cog menu (lock, opacity, item order, zone filter including a "No zone" entry), plus multi-corpse AoE loot attribution, backed by persistent history in the dashboard (`/gph mobs`).
+- **HUD & Integrations:** Supports HUD lock, hover auto-hide buttons, compact 1-line mode, optional Dark Stone HUD theme, Addon Compartment, optional draggable minimap button, LibDataBroker (`LDB`) feed, and Blizzard Settings integration. Key bindings (Options > Key Bindings > GoldPerHour) toggle the HUD, start/pause the session, and toggle the dashboard and loot tracker.
 - **Bilingual (EN / DE):** Follows the game client locale automatically, or can be switched live between English and German in Settings without `/reload`.
 
 ## Installation
@@ -24,15 +24,15 @@ The desktop app from [wow-tools-forever](https://github.com/kejith/wow-tools-for
 A compact movable meter in the style of Details!:
 
 - **Title bar:** Addon icon (grey while paused), "Gold per hour", plus buttons for Display & Filter (eye icon opening a multi-select menu for headline metric, metrics, and loot categories), Loot Tracker (bag icon), Dashboard, Play/Pause, Reset (with confirmation), and Close.
-- **Single-line header:** Primary per-hour rate (Gold/XP/Honor/Rep) on the left, Session total and running/paused clock on the right. Shows `--` during the first minute so early drops do not spike the rate.
+- **Single-line header:** Primary per-hour rate (Gold/XP/Honor/Rep) on the left, Session total and running/paused clock on the right. Shows `--` during the first minute so early drops do not spike the rate (its tooltip says so).
 - **Dynamic metric & category bars:** Optional XP/h, Honor/h, and Reputation/h bars plus active loot categories sorted by gold value with icon, localized name, amount, and percentage share.
 - **Total rep:** Left-click to expand or collapse all factions with reputation gains this session, sorted by gain. Each row shows standing progress, gain and (after one minute) rate. Right-click a metric to open its session graph.
 - **Footer strip:** Today's loot total on the left and Account wealth on the right.
-- **Tooltips & shortcuts:** Hover the window for top items across all categories, zones, today's loot/cashflow, 7-day AH sales, and wealth delta; hover a bar to filter to that category. Drag anywhere to move, right-click to open the Dashboard, or use the Addon Compartment icon (left-click HUD, right-click Dashboard).
+- **Tooltips & shortcuts:** Hover the window for top items across all categories, zones, today's net cash flow, 7-day AH sales, and wealth delta; hover a bar to filter to that category. Drag anywhere to move, right-click to open the Dashboard, or use the Addon Compartment icon (left-click HUD, right-click Dashboard).
 
 ## In-Game Dashboard (`/gph stats`)
 
-Movable, resizable (`740×500` to `1280×920`, Escape to close, right-click resize grip to reset size) with 7 tabs and consistent period filters (`Today`, `7 days`, `30 days`, `All time` / `24h` for Wealth / `Global`, `Session`, `7d`, `30d` for Per Hour):
+Movable, resizable (`740×500` to `1280×920`, never larger than 95% of the screen; scalable with the `statsScale` setting (the scale is capped so the minimum size fits 95% of the screen, and a scale change re-clamps and saves the size, so going back from 140% keeps the smaller size); Escape to close, right-click resize grip to reset size) with 7 tabs and consistent period filters (`Today`, `7 days`, `30 days`, `All time` / `24h` for Wealth / `Global`, `Session`, `7d`, `30d` for Per Hour):
 
 1. **Overview:** Account wealth, loot & vendor value, net cashflow, AH sales, and combined source breakdown.
 2. **Per Hour:** Dedicated interactive graphs and breakdowns for **Gold**, **XP**, **Honor**, and **Reputation** across Global (always-on), Session, 7 days, and 30 days.
@@ -40,9 +40,9 @@ Movable, resizable (`740×500` to `1280×920`, Escape to close, right-click resi
 4. **Loot & Spots:** Sub-views for Top Items, Loot Tracker (per-mob kill & drop history with click drilldown and drop rates per kill), Farm Zones (with time, gold/h and a rate bar), Dungeon Runs (including active runs, 5/h & 30/24h lockout status & drop tooltips), Top Drops, and archived Sessions (with retroactive naming, categories, **Resume archived session**, Net Profit/h, deletion, CSV export, chat summary report, and per-session 4-metric graphs). All tables support inline search and clickable column sorting.
 5. **Auction House:** Sales log, a Net Profit view (per day and per item, sales minus purchases and lost deposits), and Top Sold items (with average unit price, 5% AH cut, net revenue, and pending mail / active listings).
 6. **Cashflow:** Breakdown by category, full transaction ledger, and daily balance table.
-7. **Settings:** Scrollable settings panel with live toggles and cyclers for HUD visibility, Gold/XP/Honor/Rep HUD bars, HUD headline metric, HUD lock/compact/auto-hide/Dark Stone theme, optional minimap button, `/reload` resume, auto-start, AFK & idle auto-pause, notable drop sound/toast alerts, ResetInstances announce, always-on tracking, Reset Global, -5% AH cut, vendor floor, multi-source price selector, active item overrides summary & reset, language (live switch), HUD scale, tooltip count, wealth interval, top-drop thresholds, and BoE AH floor.
+7. **Settings:** Scrollable settings panel (with a scrollbar) with live toggles, cyclers (right-click steps back) and dropdowns (price source, language) for HUD visibility, Gold/XP/Honor/Rep HUD bars, HUD headline metric, HUD lock/compact/auto-hide/Dark Stone theme, optional minimap button, `/reload` resume, auto-start, AFK & idle auto-pause, notable drop sound/toast alerts, ResetInstances announce, always-on tracking, Reset Global, -5% AH cut, vendor floor, multi-source price selector, active item overrides summary & reset, language (live switch), HUD scale, dashboard scale, tooltip count, wealth interval, top-drop thresholds, and BoE AH floor.
 
-Shift-clicking any item row in the dashboard inserts its item link into chat.
+Shift-clicking any item row in the dashboard or tracker inserts its item link into chat. Alt+right-click on an item row or tracker tile cycles its price override (none, ignore, vendor, none) and prints the old and new state in chat; a plain right-click changes nothing.
 
 ## Commands
 
@@ -81,12 +81,12 @@ Running sessions pause on logout, resume automatically after `/reload` (when `re
 The addon writes to `GoldPerHourDB` (account SavedVariables `GoldPerHour.lua`) on `/reload` or logout:
 
 - `gold`, `coin`, `items`, `elapsed`, `session`: Running session (`started`, `lastActive`, `zones`, `chars`, `samples` with per-category gold curves)
-- `history`: Archived sessions (up to 200; samples are thinned to 96 points and items to the 50 most valuable per category)
+- `history`: Archived sessions (up to 200; samples are thinned to 96 points and items to the 50 most valuable per category; `itemsTrimmed[category]` holds how many items were cut)
 - `daily`: Per-day loot, zones, chars, cashflow, and AH buckets (item detail lists pruned after 90 days and zero-value items after 30 days; mob cards older than 7 days keep their top 10 items per mob and are flagged `itemsTrimmed`; aggregates preserved)
 - `ledger`, `runs`, `drops`, `ahPending`, `activeRun`: Transaction log (about 1,000), dungeon/raid runs (about 200), notable drops (about 200); the rings may overshoot by up to 10% until the next load trims them, and pending AH mail/listings
 - `wealth`: Per-character gold & compacted history (last day full, 1–7d every 10 minutes, 7–30d hourly, older daily), Warband account bank, alt mail in transit, and account history
-- `settings`: every key of the `DEFAULTS` table in `GoldPerHour.lua` (HUD: `scale`, `showHud*`, `hudMetric`, `hudLocked`, `hudAutoHideBar`, `hudCompact`, `hudDarkTheme`, `minimapButton`; tracking: `resumeAfterReload`, `autoStart`, `trackAlways`, `afkAutoPause`, `idlePauseMinutes`, `announceReset`; valuation: `priceSource`, `deductAhCut`, `vendorFloor`, `ahMinValue`; alerts: `minDropQuality`, `minDropValue`, `dropAlertSound`, `dropAlertToast`; other: `tooltipItems`, `wealthInterval`, `language`). Unknown keys are pruned on load. A brand-new install (empty save) starts with `autoStart` on and a 25g drop-alert minimum; existing saves keep their values (`welcomed` marks that the first-run line was shown).
-- `wealth.dedupeVersion` (flat wealth runs are collapsed once), `global` (always-on per-character tracker), `lockouts`, `mobNames`, `lootTracker` (live card state), `itemOverrides`, `herbSpells`, `miningSpells`, `nextSessionId`, `schemaVersion`, `version`, `updated`, `resume`, `lastRequestId`, and UI state (`hidden`, `pos`, `toastPos`, `minimapAngle`)
+- `settings`: every key of the `DEFAULTS` table in `GoldPerHour.lua` (HUD: `scale`, `statsScale`, `showHud*`, `hudMetric`, `hudLocked`, `hudAutoHideBar`, `hudCompact`, `hudDarkTheme`, `minimapButton`; tracking: `resumeAfterReload`, `autoStart`, `trackAlways`, `afkAutoPause`, `idlePauseMinutes`, `announceReset`; valuation: `priceSource`, `deductAhCut`, `vendorFloor`, `ahMinValue`; alerts: `minDropQuality`, `minDropValue`, `dropAlertSound`, `dropAlertToast`; other: `tooltipItems`, `wealthInterval`, `language`). Unknown keys are pruned on load. A brand-new install (empty save) starts with `autoStart` on and a 25g drop-alert minimum; existing saves keep their values (`welcomed` marks that the first-run line was shown).
+- `wealth.dedupeVersion` (flat wealth runs are collapsed once), `global` (always-on per-character tracker), `lockouts`, `mobNames`, `lootTracker` (live card state and view preferences: `alpha`, `itemSort`, `locked`, zone filter), `itemOverrides`, `welcomed`, `herbSpells`, `miningSpells`, `nextSessionId`, `schemaVersion`, `version`, `updated`, `resume`, `lastRequestId`, and UI state (`hidden`, `pos`, `toastPos`, `minimapAngle`)
 - `lastRequest`: Execution status of the latest desktop app request
 
 Requests arrive through `AppRequest.lua` in the addon folder and execute once per monotonic `id` on the next `/reload`:
@@ -97,7 +97,7 @@ GoldPerHour_AppRequest = { id = 1, action = "reset", settings = { scale = 1.2, a
 
 ## Development
 
-`tests/test_*.py` run the addon in Lua against a stubbed WoW API (sessions, dynamic categories, valuation, always-on ledger, AH/cashflow, wealth/transit/compaction, locales, HUD & 7-tab dashboard, capture, and `.toc` validation):
+`tests/test_*.py` run the addon in Lua 5.1 (the client's Lua; `lupa.lua51`, including the 60-upvalue limit) against a stubbed WoW API (sessions, dynamic categories, valuation, always-on ledger, AH/cashflow, wealth/transit/compaction, locales, HUD & 7-tab dashboard, capture, and `.toc` validation):
 
 ```bash
 just check-fast   # all tests/test_*.py

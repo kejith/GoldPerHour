@@ -83,8 +83,10 @@ local FormatToPattern = function(fmt) return ns.FormatToPattern(fmt) end
 
 local function StripNumberFormatting(text)
     if type(text) ~= "string" then return "" end
-    local clean = text:gsub("|T.-|t", ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
-    local changed = 1
+    -- Plain chat lines carry neither escapes nor thousands separators: skip the substitutions for them.
+    local clean = text
+    if text:find("|", 1, true) then clean = text:gsub("|T.-|t", ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") end
+    local changed = clean:find("%d[,%.]%d%d%d") and 1 or 0
     while changed > 0 do
         clean, changed = clean:gsub("(%d)[,%.](%d%d%d)", "%1%2")
     end
@@ -759,14 +761,20 @@ local function ExploreAmount(text)
     if not exploreXpPattern then
         local fmt = _G.ERR_ZONE_EXPLORED_XP
         if type(fmt) ~= "string" or fmt == "" then fmt = EXPLORE_XP_FORMAT end
+        -- The third field is the literal text before the first placeholder: this runs for every system message and
+        -- XP line, and the anchored pattern cannot match a text that does not start with it.
         exploreXpPattern = {
-            { FormatToPattern(fmt), AmountCaptureIndex(fmt) },
-            { FormatToPattern(EXPLORE_XP_FORMAT), AmountCaptureIndex(EXPLORE_XP_FORMAT) },
+            { FormatToPattern(fmt), AmountCaptureIndex(fmt), fmt:match("^([^%%]*)") or "" },
+            {
+                FormatToPattern(EXPLORE_XP_FORMAT),
+                AmountCaptureIndex(EXPLORE_XP_FORMAT),
+                EXPLORE_XP_FORMAT:match("^([^%%]*)") or "",
+            },
         }
     end
     for _, entry in ipairs(exploreXpPattern) do
-        local pat, idx = entry[1], entry[2]
-        if pat and idx then
+        local pat, idx, prefix = entry[1], entry[2], entry[3]
+        if pat and idx and (prefix == "" or text:sub(1, #prefix) == prefix) then
             -- The amount is the capture of the %d, wherever a localized (positional) format puts it.
             local caps = { pcall(string.match, text, pat) }
             if caps[1] and caps[idx + 1] then
@@ -883,10 +891,12 @@ local function ConsumeHKDelta()
     return delta
 end
 
+local HONOR_KEYS = { "COMBATLOG_HONORGAIN", "COMBATLOG_HONORGAIN_NO_RANK" }
+
 function Metrics.ParseHonorText(text)
     if not SafeStr(text) then return 0, false end
     local clean = StripNumberFormatting(text)
-    for _, key in ipairs({ "COMBATLOG_HONORGAIN", "COMBATLOG_HONORGAIN_NO_RANK" }) do
+    for _, key in ipairs(HONOR_KEYS) do
         local pat = FormatToPattern(_G[key])
         if pat then
             local a, b, c = clean:match(pat)
@@ -1040,16 +1050,18 @@ function Metrics.OnFactionUpdate(changedFactionID)
     end
 end
 
+local REP_SPECS = {
+    { key = "FACTION_STANDING_INCREASED", sign = 1 },
+    { key = "FACTION_STANDING_INCREASED_ACCOUNT_WIDE", sign = 1 },
+    { key = "FACTION_STANDING_INCREASED_GENERIC", sign = 1 },
+    { key = "FACTION_STANDING_DECREASED", sign = -1 },
+    { key = "FACTION_STANDING_DECREASED_ACCOUNT_WIDE", sign = -1 },
+}
+
 function Metrics.ParseRepText(text)
     if not SafeStr(text) then return nil, 0 end
     local clean = StripNumberFormatting(text)
-    for _, spec in ipairs({
-        { key = "FACTION_STANDING_INCREASED", sign = 1 },
-        { key = "FACTION_STANDING_INCREASED_ACCOUNT_WIDE", sign = 1 },
-        { key = "FACTION_STANDING_INCREASED_GENERIC", sign = 1 },
-        { key = "FACTION_STANDING_DECREASED", sign = -1 },
-        { key = "FACTION_STANDING_DECREASED_ACCOUNT_WIDE", sign = -1 },
-    }) do
+    for _, spec in ipairs(REP_SPECS) do
         local pat = FormatToPattern(_G[spec.key])
         if pat then
             local a, b = clean:match(pat)

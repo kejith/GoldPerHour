@@ -34,6 +34,7 @@ ns.NEW_INSTALL_MIN_DROP_VALUE = 250000 -- 25g: a new install is not flooded by c
 
 local DEFAULTS = {
     scale = 1, -- window scale
+    statsScale = 1, -- dashboard scale (0.8 - 1.4)
     tooltipItems = 6, -- items listed per category in the tooltip
     priceSource = "auto", -- "auto" (freshest multi-source), specific addon id, or "vendor"
     resumeAfterReload = true, -- a running session keeps running across /reload
@@ -2149,6 +2150,7 @@ end
 function ns.ApplyLiveSettings()
     if not db then return end
     ApplyHudScale(Setting("scale"))
+    if ns.Stats and ns.Stats.ApplyScale then ns.Stats.ApplyScale() end
     ApplyHudTheme()
     frame:SetShown(not db.hidden)
     if db.hidden and filterMenu then filterMenu:Close() end
@@ -3040,6 +3042,7 @@ local function ApplySettings(s)
         if value ~= nil and type(value) == type(default) then db.settings[key] = value end
     end
     db.settings.scale = math.min(2, math.max(0.5, Setting("scale")))
+    db.settings.statsScale = math.min(1.4, math.max(0.8, Setting("statsScale")))
     db.settings.tooltipItems = math.min(30, math.max(1, math.floor(Setting("tooltipItems"))))
     if not (ns.VALID_PRICE_SOURCES and ns.VALID_PRICE_SOURCES[db.settings.priceSource]) then
         db.settings.priceSource = "auto"

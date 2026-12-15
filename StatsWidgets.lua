@@ -984,6 +984,12 @@ do
             end)
             PopupMenu.rows[i] = row
         end
+        -- The menu follows the scale of the window it hangs from (the dashboard has its own scale).
+        local as = anchor and anchor.GetEffectiveScale and anchor:GetEffectiveScale()
+        local us = UIParent and UIParent.GetEffectiveScale and UIParent:GetEffectiveScale()
+        if type(as) == "number" and type(us) == "number" and us > 0 and as > 0 and frame.SetScale then
+            frame:SetScale(as / us)
+        end
         frame:ClearAllPoints()
         if opts.alignRight then
             frame:SetPoint("TOPRIGHT", anchor, "BOTTOMRIGHT", 0, -2)

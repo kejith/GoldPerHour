@@ -4,6 +4,18 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-15
+
+### Added
+- Dashboard scale setting (`statsScale`, 80% to 140%) in the settings page; the window keeps its place and stays within the screen.
+
+### Changed
+- Less work per chat line: localized loot, reputation, honor and exploration patterns are built once and cached, and lines that cannot match skip the pattern engine.
+- README brought in line with the code (categories, bindings, tracker options menu, settings keys, SavedVariables fields); a test now fails when a setting is missing from the README.
+
+### Fixed
+- Saved ledger entries without a valid timestamp are dropped on load instead of breaking the cashflow reconciliation and AH profit reports.
+
 ## [0.14.0] - 2026-12-15
 
 ### Added
