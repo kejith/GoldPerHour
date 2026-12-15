@@ -4,6 +4,19 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-15
+
+### Added
+- Current rate: the HUD tooltip shows the rate of the last 10 active minutes next to the session average (with a marker for above or below average) and a next-hour forecast for gold, XP, honor and reputation; `/gph status` prints both.
+- Goals: optional gold/h target and daily gold goal (settings page), with progress in the HUD tooltip and footer and a one-time chat notice when reached (the gold/h target once per session, also across a /reload; the daily goal once per day).
+- Sessions view: average and best gold/h, a star on the best session (sessions of at least 5 minutes), average of the same category in the tooltip, and a side-by-side compare of two sessions (Ctrl-click the second one).
+- Runs view: "Per instance" table with runs, average duration, average gold, average and best gold/h (per instance and difficulty).
+- Expenses of a session are broken down by kind in the session tooltip and the compare window.
+- The chat report now includes XP, honor and reputation per hour when they are non-zero.
+
+### Changed
+- Drop rates based on fewer than 10 kills are dimmed with a "~" prefix and explain the small sample in the tooltip; the numbers are unchanged.
+
 ## [0.16.0] - 2026-12-15
 
 ### Added

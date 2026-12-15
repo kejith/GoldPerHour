@@ -291,6 +291,11 @@ function ns.RepairSaved(db)
             expenseByKind = counts,
             samples = { list = "table" },
         })
+    -- The running session also keeps its gold-per-hour goal flag (never part of an archived entry).
+    local liveSessionFields = fieldsOf("", "", { goalGphDone = "boolean" })
+    for name, sub in pairs(sessionFields) do
+        liveSessionFields[name] = sub
+    end
     local mobRow = {
         strict = true,
         fields = fieldsOf("coin kills last npcID val vval t", "key kind name zone", { items = tallies }),
@@ -304,6 +309,7 @@ function ns.RepairSaved(db)
         version = "string",
         hidden = "boolean",
         welcomed = "boolean",
+        goalDay = "string",
         herbSpells = "table",
         miningSpells = "table",
         itemOverrides = "table",
@@ -313,7 +319,7 @@ function ns.RepairSaved(db)
         gold = counts,
         coin = counts,
         items = itemsByCategory,
-        session = { fields = sessionFields },
+        session = { fields = liveSessionFields },
         history = { list = { fields = sessionFields } },
         daily = {
             keys = "string",

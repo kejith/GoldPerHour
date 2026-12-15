@@ -251,6 +251,17 @@ local function FormatRate(val)
     return ("%.2f"):format(val)
 end
 
+-- A drop rate seen over fewer kills than this is only a rough estimate: it is shown dimmed with a "~" prefix.
+local LOW_SAMPLE_KILLS = 10
+
+-- Rate text for `n` drops over `kills` kills; a low sample is dimmed and prefixed with "~". The number itself is
+-- the same as FormatRate gives. Second result: whether the sample is low.
+local function FormatRateN(val, kills)
+    local text = FormatRate(val)
+    if (tonumber(kills) or 0) < LOW_SAMPLE_KILLS then return "|cff8f8272~" .. text .. "|r", true end
+    return text, false
+end
+
 -- Label of the special source kinds of a loot tracker card (nil for plain mobs).
 local function KindTag(kind)
     local L = ns.L
@@ -319,7 +330,11 @@ local function FillMobTooltip(m, opts)
         GameTooltip:AddLine(" ")
         for idx = 1, math.min(#items, opts.items) do
             local it = items[idx]
-            local qty = (" x%d (%s/%s)"):format(it.n or 0, FormatRate((it.n or 0) / kills), L.trackerKillUnit)
+            local qty = (" x%d (%s/%s)"):format(
+                it.n or 0,
+                (FormatRateN((it.n or 0) / kills, m.kills)),
+                L.trackerKillUnit
+            )
             GameTooltip:AddDoubleLine(
                 ItemText(it.id, it.name, it.q) .. ColorText("a8998a", qty),
                 ns.Money(it.v or 0),
@@ -331,6 +346,9 @@ local function FillMobTooltip(m, opts)
                 1
             )
         end
+    end
+    if opts.items and #items > 0 and (m.kills or 0) < LOW_SAMPLE_KILLS then
+        GameTooltip:AddLine(L.trackerLowSample:format(m.kills or 0, LOW_SAMPLE_KILLS), 0.60, 0.60, 0.60, true)
     end
     if opts.items and m.itemsTrimmed then GameTooltip:AddLine(L.trackerItemsTrimmed, 0.60, 0.60, 0.60, true) end
     if opts.hint then
@@ -1030,6 +1048,8 @@ ns.StatsUI = {
     ItemText = ItemText,
     QUALITY_RGB = QUALITY_RGB,
     FormatRate = FormatRate,
+    FormatRateN = FormatRateN,
+    LOW_SAMPLE_KILLS = LOW_SAMPLE_KILLS,
     KindTag = KindTag,
     MobTitle = MobTitle,
     ClampWindow = ClampWindow,

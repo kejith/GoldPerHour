@@ -29,7 +29,7 @@ local ICON_COIN = "Interface\\Icons\\INV_Misc_Coin_01"
 local ICON_UNKNOWN = "Interface\\Icons\\INV_Misc_QuestionMark"
 
 local QUALITY_RGB = ns.StatsUI.QUALITY_RGB
-local FormatRate, KindTag = ns.StatsUI.FormatRate, ns.StatsUI.KindTag
+local KindTag = ns.StatsUI.KindTag
 
 local db
 local frame
@@ -129,7 +129,11 @@ local function ShowTileTooltip(owner, tileData)
     GameTooltip:AddLine(" ")
     GameTooltip:AddDoubleLine(
         L.trackerDropped,
-        ("%dx (%s / %s)"):format(it.n or 0, FormatRate((it.n or 0) / kills), L.trackerKillUnit),
+        ("%dx (%s / %s)"):format(
+            it.n or 0,
+            (ns.StatsUI.FormatRateN((it.n or 0) / kills, mob and mob.kills)),
+            L.trackerKillUnit
+        ),
         0.75,
         0.75,
         0.75,
@@ -139,6 +143,10 @@ local function ShowTileTooltip(owner, tileData)
     )
     if (it.n or 0) > 1 then
         GameTooltip:AddDoubleLine(L.trackerUnitVal, ns.Money((it.v or 0) / it.n), 0.75, 0.75, 0.75, 1, 1, 1)
+    end
+    local lowKills = (mob and mob.kills) or 0
+    if lowKills < ns.StatsUI.LOW_SAMPLE_KILLS then
+        GameTooltip:AddLine(L.trackerLowSample:format(lowKills, ns.StatsUI.LOW_SAMPLE_KILLS), 0.60, 0.60, 0.60, true)
     end
     GameTooltip:AddDoubleLine(L.statsTotal, ns.Money(it.v or 0), 0.75, 0.75, 0.75, 1, 0.82, 0)
     if (it.vv or 0) > 0 then

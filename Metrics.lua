@@ -1251,3 +1251,361 @@ function Metrics.Init(database)
     recentHonorClaims = {}
     chatRepPending, apiRepPending, repNameToID = {}, {}, {}
 end
+
+---------------------------------------------------------------------------
+-- Rolling current rate and forecast
+---------------------------------------------------------------------------
+-- The rate of the last ROLL_WINDOW seconds of active time (a paused session does not advance its clock, so pauses
+-- are excluded by construction). It reuses the curve samples that are saved anyway: the value ROLL_WINDOW seconds
+-- ago is interpolated between the two samples around that moment, the current value is exact.
+local ROLL_WINDOW = 600
+local ROLL_MIN = 120
+local AVG_MIN = 60 -- same warm-up as the HUD's gold per hour
+
+Metrics.ROLL_WINDOW, Metrics.ROLL_MIN = ROLL_WINDOW, ROLL_MIN
+
+local function SampleValue(point, metric)
+    if type(point) ~= "table" then return 0 end
+    if metric == "xp" then return point.xp or 0 end
+    if metric == "honor" then return point.h or 0 end
+    if metric == "rep" then return point.r or 0 end
+    if point.g then return point.g end
+    local sum = 0
+    for _, v in pairs(point.c or {}) do
+        sum = sum + (tonumber(v) or 0)
+    end
+    return sum
+end
+
+-- Current total, active seconds and saved curve of a metric: "session" (default) or "global".
+local function MetricSource(metric, scope)
+    if scope == "global" then
+        local g = Metrics.GetGlobal()
+        local value
+        if metric == "xp" then
+            value = g.xp
+        elseif metric == "honor" then
+            value = g.honor
+        elseif metric == "rep" then
+            value = g.rep
+        else
+            value = Metrics.GlobalGoldTotal(g)
+        end
+        return value or 0, Metrics.GlobalElapsed(), g.samples
+    end
+    local s = db.session or {}
+    local value
+    if metric == "xp" then
+        value = s.xp
+    elseif metric == "honor" then
+        value = s.honor
+    elseif metric == "rep" then
+        value = s.rep
+    else
+        value = ns.SessionGoldTotal and ns.SessionGoldTotal() or 0
+    end
+    return value or 0, ns.SessionElapsed and ns.SessionElapsed() or (db.elapsed or 0), s.samples
+end
+
+-- Returns the rate per hour over the last 10 active minutes, the seconds that rate covers, the total in one hour at
+-- that rate, and the average rate of the whole scope. All nil while the scope has under 2 minutes of data.
+-- metric: "gold" (copper/h, the default), "xp", "honor" or "rep".
+function Metrics.RollingRate(metric, scope)
+    if not db then return nil end
+    metric = metric or "gold"
+    local cur, elapsed, samples = MetricSource(metric, scope)
+    if type(elapsed) ~= "number" or elapsed < ROLL_MIN then return nil end
+    local target = elapsed - ROLL_WINDOW
+    local baseT, baseV
+    if target <= 0 then
+        -- The whole scope is shorter than the window. A session starts from zero; a global tracker may not.
+        local first = type(samples) == "table" and samples[1] or nil
+        if scope == "global" and first and (first.t or 0) <= elapsed - ROLL_MIN then
+            baseT, baseV = first.t or 0, SampleValue(first, metric)
+        else
+            baseT, baseV = 0, 0
+        end
+    else
+        local before, after
+        for i = 1, #(samples or {}) do
+            local p = samples[i]
+            local t = type(p) == "table" and tonumber(p.t) or nil
+            if t then
+                if t <= target then
+                    before = p
+                else
+                    after = p
+                    break
+                end
+            end
+        end
+        local beforeT = before and before.t
+        local beforeV = before and SampleValue(before, metric)
+        local afterT, afterV = elapsed, cur
+        if after then
+            afterT, afterV = after.t, SampleValue(after, metric)
+        end
+        if not before then
+            local first = after
+            if not first or elapsed - first.t < ROLL_MIN then return nil end
+            baseT, baseV = first.t, afterV
+        elseif afterT > beforeT then
+            baseT = target
+            baseV = beforeV + (afterV - beforeV) * (target - beforeT) / (afterT - beforeT)
+        else
+            baseT, baseV = beforeT, beforeV
+        end
+    end
+    local span = elapsed - baseT
+    if span < ROLL_MIN then return nil end
+    local rate = math.max(0, cur - baseV) / span * 3600
+    local avg = elapsed >= AVG_MIN and (cur / elapsed * 3600) or nil
+    return rate, span, cur + rate, avg
+end
+
+-- The projected total after one more hour at the current rate (nil without a rate).
+function Metrics.HourForecast(metric, scope)
+    local rate, _, projected = Metrics.RollingRate(metric, scope)
+    if not rate then return nil end
+    return projected, rate
+end
+
+local function GoldShort(copper)
+    copper = math.floor((tonumber(copper) or 0) + 0.5)
+    local gold = copper / 10000
+    if copper > 0 and copper < 10000 then
+        -- Below one gold the g/s/c split reads better than "0g" or "0.5g".
+        local s, c = math.floor(copper / 100), copper % 100
+        if s > 0 and c > 0 then return ("%ds %dc"):format(s, c) end
+        if s > 0 then return ("%ds"):format(s) end
+        return ("%dc"):format(c)
+    end
+    if gold >= 1000 then return Metrics.FormatCompact(gold) .. "g" end
+    if gold >= 100 or math.abs(gold - math.floor(gold + 0.5)) < 0.05 then return ("%.0fg"):format(gold) end
+    return ("%.1fg"):format(gold)
+end
+
+-- "12.3g" for gold (the value is copper), a compact number for XP, honor and rep.
+function Metrics.FormatAmount(metric, value)
+    if metric == nil or metric == "gold" then return GoldShort(value) end
+    return Metrics.FormatCompact(value)
+end
+
+local lastRateDot = {}
+
+-- Tooltip lines of the rolling rate: { text = "Now 12.3g/h · Avg 10.1g/h", dot = "55dd55", forecast = "..." } or nil.
+-- The dot is green above the average, red below it and grey within 3%.
+function Metrics.RateLines(metric, scope)
+    local rate, _, projected, avg = Metrics.RollingRate(metric, scope)
+    if not rate then return nil end
+    local L = ns.L
+    local now = Metrics.FormatAmount(metric, rate) .. "/h"
+    local text = avg and L.ttRateLine:format(now, Metrics.FormatAmount(metric, avg) .. "/h") or L.ttRateNow:format(now)
+    local dot = "9a9a9a"
+    if avg and avg > 0 then
+        if rate > avg * 1.03 then
+            dot = "55dd55"
+        elseif rate < avg * 0.97 then
+            dot = "dd5555"
+        end
+    end
+    -- The tooltip refreshes twice a second: only a change of side is worth a log line.
+    if lastRateDot[metric or "gold"] ~= dot then
+        lastRateDot[metric or "gold"] = dot
+        ns.Debug(
+            "rate",
+            "%s: %.1f/h now, %s/h average, marker %s",
+            metric or "gold",
+            rate,
+            avg and ("%.1f"):format(avg) or "-",
+            dot
+        )
+    end
+    return {
+        text = text,
+        dot = dot,
+        forecast = L.ttForecast:format(Metrics.FormatAmount(metric, rate), Metrics.FormatAmount(metric, projected)),
+    }
+end
+
+-- Adds the rolling-rate rows (marker + "Now x · Avg y", then the one-hour forecast) to a tooltip. Returns whether
+-- anything was added; nothing is added during the first two minutes. spacer puts an empty row above the block.
+function Metrics.AddRateToTooltip(tip, metric, scope, spacer)
+    local lines = Metrics.RateLines(metric, scope)
+    if not lines then return false end
+    if spacer then tip:AddLine(" ") end
+    tip:AddLine(("|cff%s•|r %s"):format(lines.dot, lines.text), 0.9, 0.9, 0.9)
+    tip:AddLine(lines.forecast, 0.6, 0.6, 0.6)
+    return true
+end
+
+-- Plain-text rate readout for /gph status: "Gold Now 12.3g/h · Avg 10.1g/h". Nil while there is no rate.
+function Metrics.RateStatusText(metric)
+    local lines = Metrics.RateLines(metric)
+    ns.Debug("rate", "status readout %s: %s", metric or "gold", lines and lines.text or "no rate yet")
+    if not lines then return nil end
+    local L = ns.L
+    local label = metric == "xp" and L.metricXp
+        or metric == "honor" and L.metricHonor
+        or metric == "rep" and L.metricRep
+        or L.metricGold
+    return label .. " " .. lines.text
+end
+
+---------------------------------------------------------------------------
+-- Goals: gold per hour target and daily gold goal (settings goalGoldPerHour, goalDailyGold; 0 = off)
+---------------------------------------------------------------------------
+-- Choices of the settings page cyclers, in gold.
+ns.GOAL_CHOICES = {
+    gph = { 0, 5, 10, 25, 50, 100, 250, 500 },
+    daily = { 0, 50, 100, 250, 500, 1000, 2500, 5000 },
+}
+
+local GOAL_WARMUP = 60 -- seconds of session time before the gph target can count as reached
+
+local function GoalValue(key) return math.max(0, tonumber(ns.Setting and ns.Setting(key)) or 0) end
+
+-- Gold per hour of the session, or nil during the warm-up (same figure as the HUD headline).
+local function SessionGph()
+    local elapsed = ns.SessionElapsed and ns.SessionElapsed() or 0
+    if elapsed < GOAL_WARMUP then return nil end
+    return (ns.SessionGoldTotal and ns.SessionGoldTotal() or 0) / elapsed * 3600
+end
+
+-- Called from the 5 s ticker. Announces each goal once: the daily goal once per day (db.goalDay is saved so a /reload
+-- does not repeat it), the gold per hour target once per session (db.session.goalGphDone is saved with the session).
+function Metrics.CheckGoals()
+    if not db then return end
+    local gphGoal, dailyGoal = GoalValue("goalGoldPerHour"), GoalValue("goalDailyGold")
+    if gphGoal <= 0 and dailyGoal <= 0 then return end
+    local day = ns.Ledger.DayKey()
+    local L = ns.L
+    if dailyGoal > 0 and db.goalDay ~= day then
+        local today = ns.Ledger.TodayTotals()
+        if today >= dailyGoal * 10000 then
+            db.goalDay = day
+            ns.Debug("goal", "daily goal reached: %d of %d copper", today, dailyGoal * 10000)
+            ns.Print(L.goalDailyReached:format(GoldShort(today), GoldShort(dailyGoal * 10000)))
+        end
+    end
+    if gphGoal > 0 and db.session and not db.session.goalGphDone and ns.IsSessionRunning and ns.IsSessionRunning() then
+        local rate = SessionGph()
+        if rate and rate >= gphGoal * 10000 then
+            db.session.goalGphDone = true
+            ns.Debug("goal", "gph target reached: %.0f of %d copper/h", rate, gphGoal * 10000)
+            ns.Print(L.goalGphReached:format(GoldShort(rate) .. "/h", GoldShort(gphGoal * 10000) .. "/h"))
+        end
+    end
+end
+
+local function GoalLine(label, current, goal, fmt)
+    local pct = goal > 0 and math.floor((current or 0) / goal * 100) or 0
+    local reached = current ~= nil and current >= goal
+    return {
+        label = label,
+        text = ns.L.goalProgress:format(current and fmt(current) or "--", fmt(goal), pct),
+        reached = reached,
+        pct = pct,
+    }
+end
+
+-- Goal progress rows for the HUD tooltip: {} when no goal is set, else { { label, text, reached, pct }, ... }.
+function Metrics.GoalLines()
+    local lines = {}
+    if not db then return lines end
+    local gphGoal, dailyGoal = GoalValue("goalGoldPerHour"), GoalValue("goalDailyGold")
+    if gphGoal > 0 then
+        lines[#lines + 1] = GoalLine(
+            ns.L.goalGphLabel,
+            SessionGph(),
+            gphGoal * 10000,
+            function(c) return GoldShort(c) .. "/h" end
+        )
+    end
+    if dailyGoal > 0 then
+        local today = ns.Ledger.TodayTotals()
+        lines[#lines + 1] = GoalLine(ns.L.goalDailyLabel, today, dailyGoal * 10000, GoldShort)
+    end
+    return lines
+end
+
+-- Adds the goal progress rows to a tooltip (green once reached). Returns whether a goal is set.
+function Metrics.AddGoalsToTooltip(tip, spacer)
+    local lines = Metrics.GoalLines()
+    if spacer and #lines > 0 then tip:AddLine(" ") end
+    for _, row in ipairs(lines) do
+        if row.reached then
+            tip:AddDoubleLine(row.label, row.text, 0.85, 0.85, 0.85, 0.45, 0.95, 0.55)
+        else
+            tip:AddDoubleLine(row.label, row.text, 0.85, 0.85, 0.85, 1, 1, 1)
+        end
+    end
+    return #lines > 0
+end
+
+-- Short suffix for the HUD footer's "Today" figure: " (42%)" of the daily goal, "" when no daily goal is set.
+function Metrics.DailyGoalSuffix(todayCopper)
+    local goal = GoalValue("goalDailyGold")
+    if goal <= 0 then return "" end
+    return (" (%d%%)"):format(math.floor((tonumber(todayCopper) or 0) / (goal * 10000) * 100))
+end
+
+---------------------------------------------------------------------------
+-- Chat report line
+---------------------------------------------------------------------------
+local COIN_LETTERS = { Gold = "g", Silver = "s", Copper = "c" }
+
+local function PlainText(s)
+    if type(s) ~= "string" then return tostring(s or "") end
+    s = s:gsub("|T[^|]-(%a+)Icon[^|]-|t", function(coin) return COIN_LETTERS[coin] end)
+    return (s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", ""):gsub("|H.-|h(.-)|h", "%1"))
+end
+
+local function DurationText(sec)
+    sec = math.max(0, math.floor(sec or 0))
+    if sec > 0 and sec < 60 then return ("%ds"):format(sec) end
+    local h = math.floor(sec / 3600)
+    local m = math.floor((sec % 3600) / 60)
+    if h > 0 then return ("%dh %02dm"):format(h, m) end
+    return ("%dm"):format(m)
+end
+
+-- The one-line chat report of a session: name, total, gold per hour and duration, then XP, honor and reputation per
+-- hour where there are any. t: an archived session entry; nil (or db.session itself) reads the running session.
+function ns.BuildReportLine(t)
+    local L = ns.L
+    local live = (t == nil) or (db ~= nil and t == db.session)
+    local s = (db and db.session) or {}
+    local goldTbl = (t and t.gold) or (db and db.gold) or {}
+    local total = 0
+    for _, v in pairs(goldTbl) do
+        total = total + (tonumber(v) or 0)
+    end
+    -- The live session has no elapsed field; db.elapsed only holds the time banked at the last pause. An archived
+    -- entry without `elapsed` counts as zero seconds: it must not borrow the live session's time.
+    local elapsed = live and (ns.SessionElapsed and ns.SessionElapsed() or (db and db.elapsed) or 0)
+        or tonumber(t.elapsed)
+        or 0
+    local src = t or s
+    local function field(name) return tonumber(src[name]) or (live and tonumber(s[name])) or 0 end
+    local label = (t and t.name and t.name ~= "") and t.name or L.session
+    local perHour = elapsed >= 60 and (total / elapsed * 3600) or 0
+    local line = L.chatReportSummary:format(
+        label,
+        PlainText(ns.Money(total)),
+        PlainText(ns.Money(perHour)),
+        DurationText(elapsed)
+    )
+    if elapsed >= 60 then
+        local parts = {}
+        local xp, honor, rep = field("xp"), field("honor"), field("rep")
+        if xp > 0 then parts[#parts + 1] = L.chatReportXp:format(Metrics.FormatCompact(xp / elapsed * 3600)) end
+        if honor > 0 then
+            parts[#parts + 1] = L.chatReportHonor:format(Metrics.FormatCompact(honor / elapsed * 3600))
+        end
+        if rep > 0 then parts[#parts + 1] = L.chatReportRep:format(Metrics.FormatCompact(rep / elapsed * 3600)) end
+        if #parts > 0 then line = line .. ", " .. table.concat(parts, ", ") end
+    end
+    ns.Debug("rate", "report line built (%s, %ds)", live and "live" or "archived", elapsed)
+    return line
+end

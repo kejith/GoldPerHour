@@ -62,6 +62,8 @@ local DEFAULTS = {
     hudDarkTheme = false, -- use Dark Stone & Bronze border matching Dashboard
     minimapButton = false, -- show optional draggable minimap button
     language = "auto", -- "auto" (game client), "en" or "de"; applied live
+    goalGoldPerHour = 0, -- gold per hour target of the session in gold (0 = off); the HUD tooltip shows the progress
+    goalDailyGold = 0, -- gold per day goal in gold (0 = off); announced once when today's loot reaches it
     debugLog = false, -- record a debug log in a separate SavedVariables file (written on /reload and logout)
 }
 
@@ -75,6 +77,8 @@ ns.SETTING_RANGES = {
     minDropQuality = { 0, 5 },
     minDropValue = { 0, 1e12 },
     ahMinValue = { 0, 1e12 },
+    goalGoldPerHour = { 0, 100000 },
+    goalDailyGold = { 0, 10000000 },
 }
 
 local ADDON_ICON = "Interface\\Icons\\INV_Misc_Coin_01"
@@ -1291,6 +1295,7 @@ local function FillMetricTooltip(metricKey, snap)
             )
         end
     end
+    if M then M.AddRateToTooltip(GameTooltip, metricKey, snap.scope, true) end
     GameTooltip:AddLine(" ")
     local hint = tooltip.owner == headlineButton and L.headlineClickHint
         or tooltip.owner == metricBars.rep and L.repClickHint
@@ -1361,6 +1366,11 @@ local function FillTooltip()
             0.92,
             1
         )
+    end
+
+    if ns.Metrics then
+        ns.Metrics.AddRateToTooltip(GameTooltip, "gold", "session")
+        ns.Metrics.AddGoalsToTooltip(GameTooltip)
     end
 
     if tooltip.category then
@@ -1822,7 +1832,12 @@ Refresh = function()
 
     local todayLoot = ns.Ledger.TodayTotals()
     local accTotal = ns.Wealth.Total()
-    footerLeft:SetText(GREY:format(L.today .. ":") .. " " .. Money(todayLoot))
+    footerLeft:SetText(
+        GREY:format(L.today .. ":")
+            .. " "
+            .. Money(todayLoot)
+            .. (ns.Metrics and ns.Metrics.DailyGoalSuffix(todayLoot) or "")
+    )
     footerRight:SetText(GREY:format(L.wealthAccount .. ":") .. " " .. Money(accTotal))
 
     if filterMenu and filterMenu:IsShown() then filterMenu:Sync() end
@@ -3148,6 +3163,14 @@ local function ApplySettings(s)
         db.settings.hudMetric = "gold"
     end
     if db.settings.ahMinValue ~= nil then db.settings.ahMinValue = math.max(0, math.floor(db.settings.ahMinValue)) end
+    for key, range in pairs({
+        goalGoldPerHour = ns.SETTING_RANGES.goalGoldPerHour,
+        goalDailyGold = ns.SETTING_RANGES.goalDailyGold,
+    }) do
+        if db.settings[key] ~= nil then
+            db.settings[key] = math.min(range[2], math.max(range[1], math.floor(db.settings[key])))
+        end
+    end
     if db.settings.wealthInterval ~= nil then
         db.settings.wealthInterval = math.min(3600, math.max(60, math.floor(db.settings.wealthInterval)))
     end
@@ -3781,7 +3804,10 @@ C_Timer.NewTicker(5, function()
             nextSample = (math.floor(elapsed / SAMPLE_EVERY) + 1) * SAMPLE_EVERY
         end
     end
-    if ns.Metrics then ns.Metrics.OnTicker(5) end
+    if ns.Metrics then
+        ns.Metrics.OnTicker(5)
+        ns.Metrics.CheckGoals()
+    end
     ns.Wealth.OnTicker()
     zoneTickAccum = zoneTickAccum + 5
     if zoneTickAccum >= 60 then
@@ -4112,6 +4138,18 @@ local function PrintStatus()
             Clock(elapsed)
         )
     )
+    local M = ns.Metrics
+    if M then
+        local parts = {}
+        for _, metric in ipairs({ "gold", "xp", "honor", "rep" }) do
+            local snapValue = metric == "gold" and total or (db.session and db.session[metric]) or 0
+            if snapValue > 0 then parts[#parts + 1] = M.RateStatusText(metric) end
+        end
+        if #parts > 0 then Print(L.statusRates:format(table.concat(parts, " | "))) end
+        for _, row in ipairs(M.GoalLines()) do
+            Print(row.label .. ": " .. row.text)
+        end
+    end
 end
 
 local function PrintSessionList()

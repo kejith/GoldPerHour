@@ -1966,11 +1966,294 @@ local function UpdateMobBar(shown, isDetail)
 end
 
 -- The loot tracker's formatting and tooltip are shared with the floating window (StatsWidgets).
-local FormatMobRate, MobKindTag = UI.FormatRate, UI.KindTag
+local FormatMobRate, MobKindTag = UI.FormatRateN, UI.KindTag
 
 local function BuildMobTooltip(m)
     return function() UI.FillMobTooltip(m, { extended = true, items = 10, hint = ns.L.trackerMobHint }) end
 end
+
+---------------------------------------------------------------------------
+-- Session comparison, best-session marker, per-instance run totals (kept in the Cmp table: upvalue limit)
+---------------------------------------------------------------------------
+Cmp.BEST_MIN = 300 -- seconds of session time before a session can be the best one
+Cmp.STAR = "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_1:12:12|t "
+Cmp.EXPENSE_KINDS = {
+    { "repair", "cfRepair" },
+    { "ahBuy", "cfAhBuy" },
+    { "ahDeposit", "cfAhDeposit" },
+    { "vendor", "cfVendorBuy" },
+    { "taxi", "cfTaxi" },
+    { "trainer", "cfTrainer" },
+    { "mail", "cfMailOut" },
+    { "trade", "cfTradeOut" },
+    { "other", "cfOtherOut" },
+}
+
+-- Money, rates and counts of one archived session (rates are nil under one minute: too noisy to compare).
+function Cmp.SessionFigures(h)
+    local gold = 0
+    for _, v in pairs(h.gold or {}) do
+        gold = gold + (tonumber(v) or 0)
+    end
+    local items = 0
+    for _, list in pairs(h.items or {}) do
+        if type(list) == "table" then
+            for _, it in pairs(list) do
+                if type(it) == "table" then items = items + (tonumber(it.count) or 1) end
+            end
+        end
+    end
+    local el = tonumber(h.elapsed) or 0
+    local function per(v)
+        if el < 60 then return nil end
+        return (tonumber(v) or 0) / el * 3600
+    end
+    local exp = tonumber(h.expenses) or 0
+    return {
+        gold = gold,
+        elapsed = el,
+        items = items,
+        gph = per(gold),
+        xph = per(h.xp),
+        hph = per(h.honor),
+        rph = per(h.rep),
+        expenses = exp,
+        net = gold - exp,
+    }
+end
+
+-- Expense kinds of a session as ordered {label, copper} pairs; unknown kinds fold into "other".
+function Cmp.ExpenseLines(kinds)
+    local out, seen, rest = {}, {}, 0
+    if type(kinds) ~= "table" then return out end
+    for _, spec in ipairs(Cmp.EXPENSE_KINDS) do
+        seen[spec[1]] = true
+        local v = tonumber(kinds[spec[1]]) or 0
+        if spec[1] ~= "other" and v > 0 then out[#out + 1] = { ns.L[spec[2]], v, spec[1] } end
+    end
+    for k, v in pairs(kinds) do
+        if not seen[k] then rest = rest + (tonumber(v) or 0) end
+    end
+    local other = (tonumber(kinds.other) or 0) + rest
+    if other > 0 then out[#out + 1] = { ns.L.cfOtherOut, other, "other" } end
+    return out
+end
+
+-- Count, weighted average gold/h and best gold/h over the given archived sessions.
+function Cmp.SessionSummary(list)
+    local sum = { count = #list, gold = 0, elapsed = 0 }
+    for _, h in ipairs(list) do
+        local f = Cmp.SessionFigures(h)
+        if f.gph then
+            sum.gold, sum.elapsed = sum.gold + f.gold, sum.elapsed + f.elapsed
+            -- "Best" needs five minutes of play: a lucky short session would win on noise alone.
+            if f.elapsed >= Cmp.BEST_MIN and (not sum.best or f.gph > sum.bestGph) then
+                sum.best, sum.bestGph = h, f.gph
+            end
+        end
+    end
+    sum.avgGph = sum.elapsed >= 60 and (sum.gold / sum.elapsed * 3600) or nil
+    return sum
+end
+
+-- Average gold/h of all rated archived sessions of one category (and how many there are).
+function Cmp.CategoryAverage(history, category)
+    local list = {}
+    for _, h in ipairs(history or {}) do
+        if h.category == category then list[#list + 1] = h end
+    end
+    local sum = Cmp.SessionSummary(list)
+    local n = 0
+    for _, h in ipairs(list) do
+        if Cmp.SessionFigures(h).gph then n = n + 1 end
+    end
+    return sum.avgGph, n
+end
+
+-- Per-instance totals of finished runs: runs, average duration / gold / gold per hour, best gold per hour.
+function Cmp.AggregateRuns(runs)
+    local byKey, out = {}, {}
+    for _, r in ipairs(runs) do
+        if not r.isActive then
+            local name = r.instance or "?"
+            local diff = (r.difficulty and r.difficulty ~= "") and r.difficulty or nil
+            local key = name .. "\031" .. (diff or "")
+            local a = byKey[key]
+            if not a then
+                a = {
+                    instance = name,
+                    difficulty = diff,
+                    runs = 0,
+                    elapsed = 0,
+                    gold = 0,
+                    rated = 0,
+                    ratedGold = 0,
+                    best = 0,
+                }
+                byKey[key] = a
+                out[#out + 1] = a
+            end
+            local el, gold = tonumber(r.elapsed) or 0, tonumber(r.total) or 0
+            a.runs, a.elapsed, a.gold = a.runs + 1, a.elapsed + el, a.gold + gold
+            if el >= 60 then
+                a.rated, a.ratedGold = a.rated + el, a.ratedGold + gold
+                a.best = math.max(a.best, gold / el * 3600)
+            end
+        end
+    end
+    for _, a in ipairs(out) do
+        a.avgElapsed = a.elapsed / a.runs
+        a.avgGold = a.gold / a.runs
+        a.avgGph = a.rated >= 60 and (a.ratedGold / a.rated * 3600) or nil
+    end
+    table.sort(out, function(x, y)
+        if (x.avgGph or -1) ~= (y.avgGph or -1) then return (x.avgGph or -1) > (y.avgGph or -1) end
+        if x.instance ~= y.instance then return x.instance < y.instance end
+        return (x.difficulty or "") < (y.difficulty or "")
+    end)
+    return out
+end
+
+-- Side-by-side popup of two archived sessions; the better value of each row is green.
+function Cmp.ShowSessionCompare(a, b)
+    local L = ns.L
+    local m = Cmp.compare
+    if not m then
+        m = CreateFrame("Frame", "GoldPerHourCompareFrame", UIParent)
+        m:SetWidth(460)
+        m:SetPoint("CENTER")
+        m:SetFrameStrata("DIALOG")
+        m:SetMovable(true)
+        m:SetClampedToScreen(true)
+        m:EnableMouse(true)
+        m:RegisterForDrag("LeftButton")
+        m:SetScript("OnDragStart", function(self) self:StartMoving() end)
+        m:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+        frameBox(m, nil, THEME.outerShadow, -1)
+        frameBox(m, THEME.bg, THEME.border, 0)
+        m.hdr = m:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        m.hdr:SetPoint("TOPLEFT", 12, -10)
+        m.hdr:SetTextColor(THEME.gold[1], THEME.gold[2], THEME.gold[3])
+        local close = flatButton(m, "ghost")
+        close:SetSize(22, 22)
+        close:SetPoint("TOPRIGHT", -8, -6)
+        close.label:SetText("×")
+        close:SetScript("OnClick", function() m:Hide() end)
+        m.cols = {}
+        for i = 1, 2 do
+            local fs = m:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            fs:SetPoint("TOPRIGHT", -12 - (2 - i) * 130, -34)
+            fs:SetWidth(126)
+            fs:SetJustifyH("RIGHT")
+            fs:SetWordWrap(false)
+            m.cols[i] = fs
+        end
+        m.rows = {}
+        if type(UISpecialFrames) == "table" then table.insert(UISpecialFrames, "GoldPerHourCompareFrame") end
+        m:Hide()
+        Cmp.compare = m
+    end
+    local fa, fb = Cmp.SessionFigures(a), Cmp.SessionFigures(b)
+    local function title(h)
+        local t = (h.name and h.name ~= "") and h.name or date("%Y-%m-%d %H:%M", h.started or h.archived or 0)
+        return t
+    end
+    m.hdr:SetText(L.cmpTitle)
+    m.cols[1]:SetText(ColorText("ffd100", title(a)))
+    m.cols[2]:SetText(ColorText("ffd100", title(b)))
+    local fmt = ns.Metrics and ns.Metrics.FormatCompact or function(v) return tostring(math.floor((v or 0) + 0.5)) end
+    local function money(v) return v and ns.Money(v) or "--" end
+    local function rate(v) return v and (fmt(v) .. "/h") or "--" end
+    local function gph(v) return v and (ns.Money(v) .. "/h") or "--" end
+    -- { label, value A, value B, formatter, better (1 = higher, -1 = lower, 0 = neither), isDetail }
+    local lines = {
+        { L.grossLoot, fa.gold, fb.gold, money, 1 },
+        { L.statsPerHour, fa.gph, fb.gph, gph, 1 },
+        { L.statsDuration, fa.elapsed, fb.elapsed, Duration, 0 },
+        { L.cmpItems, fa.items, fb.items, tostring, 1 },
+        { L.metricXpShort .. "/h", fa.xph, fb.xph, rate, 1 },
+        { L.metricHonorShort .. "/h", fa.hph, fb.hph, rate, 1 },
+        { L.metricRepShort .. "/h", fa.rph, fb.rph, rate, 1 },
+        { L.sessionExpenses, fa.expenses, fb.expenses, money, -1 },
+    }
+    -- Expense kinds that either session has, then the net result.
+    local la, lb = Cmp.ExpenseLines(a.expenseByKind), Cmp.ExpenseLines(b.expenseByKind)
+    local kinds, order = {}, {}
+    for _, e in ipairs(la) do
+        kinds[e[3]] = { e[1], e[2], 0 }
+        order[#order + 1] = e[3]
+    end
+    for _, e in ipairs(lb) do
+        if not kinds[e[3]] then
+            kinds[e[3]] = { e[1], 0, e[2] }
+            order[#order + 1] = e[3]
+        else
+            kinds[e[3]][3] = e[2]
+        end
+    end
+    for _, k in ipairs(order) do
+        local e = kinds[k]
+        lines[#lines + 1] = { "  " .. e[1], e[2], e[3], money, 0, true }
+    end
+    lines[#lines + 1] = { L.netProfit, fa.net, fb.net, SignedMoney, 1 }
+
+    local y = -54
+    for i, ln in ipairs(lines) do
+        local row = m.rows[i]
+        if not row then
+            row = {}
+            row.label = m:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            row.label:SetJustifyH("LEFT")
+            row.label:SetWidth(180)
+            row.label:SetWordWrap(false)
+            row.v = {}
+            for c = 1, 2 do
+                local fs = m:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                fs:SetWidth(126)
+                fs:SetJustifyH("RIGHT")
+                fs:SetWordWrap(false)
+                row.v[c] = fs
+            end
+            m.rows[i] = row
+        end
+        row.label:ClearAllPoints()
+        row.label:SetPoint("TOPLEFT", 12, y)
+        row.label:SetText(ColorText(ln[6] and "a8998a" or "d8cdb8", ln[1]))
+        local va, vb = ln[2], ln[3]
+        local winA, winB = false, false
+        if ln[5] ~= 0 and va and vb and va ~= vb then
+            winA = (va > vb) == (ln[5] == 1)
+            winB = not winA
+        end
+        for c = 1, 2 do
+            local win = winB
+            if c == 1 then win = winA end
+            row.v[c]:ClearAllPoints()
+            row.v[c]:SetPoint("TOPRIGHT", m, "TOPRIGHT", -12 - (2 - c) * 130, y)
+            local val = vb
+            if c == 1 then val = va end
+            row.v[c]:SetText(ColorText(win and "4ce64c" or "f1eadd", ln[4](val)))
+            row.v[c]:Show()
+        end
+        row.label:Show()
+        y = y - 16
+    end
+    for i = #lines + 1, #m.rows do
+        m.rows[i].label:Hide()
+        m.rows[i].v[1]:Hide()
+        m.rows[i].v[2]:Hide()
+    end
+    m:SetHeight(-y + 14)
+    m:Show()
+end
+
+function Cmp.FindSession(id)
+    for _, h in ipairs((db and db.history) or {}) do
+        if h.id == id then return h end
+    end
+end
+
+Stats.Cmp = Cmp
 
 local function RenderLoot()
     local L = ns.L
@@ -2069,10 +2352,12 @@ local function RenderLoot()
             for _, it in ipairs(detailMob.itemList or {}) do
                 list[#list + 1] = {
                     itemID = it.id,
+                    -- The cell reads "~0.50" under low confidence: sort on the number, not on the text.
+                    sort = { [3] = (it.n or 0) / kills },
                     cells = {
                         ItemText(it.id, it.name, it.q),
                         tostring(it.n or 0),
-                        FormatMobRate((it.n or 0) / kills),
+                        (FormatMobRate((it.n or 0) / kills, detailMob.kills)),
                         ns.Money(it.v or 0),
                         ColorText("a8998a", ns.Money(it.vv or 0)),
                     },
@@ -2264,7 +2549,29 @@ local function RenderLoot()
                 subTxt
             )
         end
-        for _, r in ipairs(filteredRuns) do
+        local aggMode = Cmp.runsByInstance
+        if aggMode then
+            for _, a in ipairs(Cmp.AggregateRuns(filteredRuns)) do
+                list[#list + 1] = {
+                    sort = {
+                        [2] = a.runs,
+                        [3] = a.avgElapsed,
+                        [4] = a.avgGold,
+                        [5] = a.avgGph or -1,
+                        [6] = a.best,
+                    },
+                    cells = {
+                        a.difficulty and (a.instance .. ColorText("a8998a", " (" .. a.difficulty .. ")")) or a.instance,
+                        tostring(a.runs),
+                        Duration(a.avgElapsed),
+                        ns.Money(a.avgGold),
+                        a.avgGph and ns.Money(a.avgGph) or ColorText("8f8272", "--"),
+                        a.best > 0 and ns.Money(a.best) or ColorText("8f8272", "--"),
+                    },
+                }
+            end
+        end
+        for _, r in ipairs(aggMode and {} or filteredRuns) do
             local gph = (r.elapsed and r.elapsed >= 60) and ns.Money((r.total or 0) / r.elapsed * 3600)
                 or ColorText("8f8272", "--")
             local instName = r.instance or "?"
@@ -2288,15 +2595,28 @@ local function RenderLoot()
         end
         if runsBar then
             runsBarBtn.label:SetText(L.lockoutsResetBtn)
+            runsBar.aggBtn.label:SetText(aggMode and L.runsAllRuns or L.runsPerInstance)
+            runsBar.aggBtn:setActive(aggMode and true or false)
             runsBar:Show()
         end
-        ConfigureTable(tableTop, {
-            { label = L.statsWhen, w = 0.18, align = "LEFT" },
-            { label = L.statsInstance, w = 0.34, align = "LEFT" },
-            { label = L.statsDuration, w = 0.12, align = "RIGHT" },
-            { label = L.statsGold, w = 0.18, align = "RIGHT" },
-            { label = L.statsPerHour, w = 0.18, align = "RIGHT" },
-        }, list)
+        if aggMode then
+            ConfigureTable(tableTop, {
+                { label = L.statsInstance, w = 0.28, align = "LEFT" },
+                { label = L.runsCount, w = 0.08, align = "RIGHT" },
+                { label = L.runsAvgDuration, w = 0.14, align = "RIGHT" },
+                { label = L.runsAvgGold, w = 0.17, align = "RIGHT" },
+                { label = L.runsAvgPerHour, w = 0.17, align = "RIGHT" },
+                { label = L.runsBestPerHour, w = 0.16, align = "RIGHT" },
+            }, list)
+        else
+            ConfigureTable(tableTop, {
+                { label = L.statsWhen, w = 0.18, align = "LEFT" },
+                { label = L.statsInstance, w = 0.34, align = "LEFT" },
+                { label = L.statsDuration, w = 0.12, align = "RIGHT" },
+                { label = L.statsGold, w = 0.18, align = "RIGHT" },
+                { label = L.statsPerHour, w = 0.18, align = "RIGHT" },
+            }, list)
+        end
     elseif view == "drops" then
         for _, dr in ipairs(filteredDrops) do
             local qty = (dr.count and dr.count > 1) and ColorText("a8998a", " x" .. tostring(dr.count)) or ""
@@ -2323,6 +2643,32 @@ local function RenderLoot()
         local fmt = ns.Metrics and ns.Metrics.FormatCompact
             or function(v) return tostring(math.floor((v or 0) + 0.5)) end
         local selectedEntry = nil
+        local visible = {}
+        for _, h in ipairs(db.history or {}) do
+            if h and (h.started or h.archived or 0) >= cutoffTs then visible[#visible + 1] = h end
+        end
+        local sum = Cmp.SessionSummary(visible)
+        SetKpi(
+            3,
+            L.sessionsKpi,
+            tostring(sum.count),
+            sum.avgGph and (L.sessionsAvg:format(StripCodes(ns.Money(sum.avgGph)))) or ""
+        )
+        if sum.best then
+            SetKpi(
+                4,
+                L.sessionsBest,
+                ns.Money(sum.bestGph),
+                (
+                    (sum.best.name and sum.best.name ~= "") and sum.best.name
+                    or date("%Y-%m-%d", sum.best.started or sum.best.archived or 0)
+                )
+                    .. "\n"
+                    .. L.sessionsBestHelp
+            )
+        else
+            SetKpi(4, L.sessionsBest, ColorText("8f8272", "--"), L.sessionsBestHelp)
+        end
         for i = #(db.history or {}), 1, -1 do
             local h = db.history[i]
             local ts = h and (h.started or h.archived or 0) or 0
@@ -2333,6 +2679,7 @@ local function RenderLoot()
                 end
                 local gph = (h.elapsed and h.elapsed >= 60) and ns.Money(tot / h.elapsed * 3600)
                     or ColorText("8f8272", "--")
+                if sum.best == h then gph = Cmp.STAR .. gph end
                 local zNames = {}
                 for zn in pairs(h.zones or {}) do
                     zNames[#zNames + 1] = zn
@@ -2365,6 +2712,14 @@ local function RenderLoot()
                 list[#list + 1] = {
                     selected = isSel,
                     onClick = function()
+                        -- Ctrl-click a second session while one is selected: compare the two.
+                        local other = selectedHistoryId
+                            and selectedHistoryId ~= h.id
+                            and Cmp.FindSession(selectedHistoryId)
+                        if other and IsControlKeyDown and IsControlKeyDown() then
+                            Cmp.ShowSessionCompare(other, h)
+                            return
+                        end
                         selectedHistoryId = (selectedHistoryId == h.id) and nil or h.id
                         Stats.Refresh()
                     end,
@@ -2411,6 +2766,33 @@ local function RenderLoot()
                                 1
                             )
                         end
+                        for _, e in ipairs(Cmp.ExpenseLines(h.expenseByKind)) do
+                            GameTooltip:AddDoubleLine(
+                                "   " .. e[1],
+                                ColorText("f05454", "-" .. ns.Money(e[2])),
+                                0.6,
+                                0.6,
+                                0.6,
+                                1,
+                                1,
+                                1
+                            )
+                        end
+                        if h.category and h.category ~= "" then
+                            local avg, n = Cmp.CategoryAverage(db.history, h.category)
+                            if avg and n >= 2 then
+                                GameTooltip:AddDoubleLine(
+                                    L.sessionsCatAvg:format(SessionCatLabel(h.category), n),
+                                    ns.Money(avg) .. "/h",
+                                    0.45,
+                                    0.78,
+                                    1,
+                                    1,
+                                    1,
+                                    1
+                                )
+                            end
+                        end
                         if (h.xp or 0) > 0 then
                             GameTooltip:AddDoubleLine(L.metricXp, fmt(h.xp), 0.78, 0.56, 1, 1, 1, 1)
                         end
@@ -2422,6 +2804,7 @@ local function RenderLoot()
                         end
                         GameTooltip:AddLine(" ")
                         GameTooltip:AddLine(L.sessionHint, 0.6, 0.6, 0.6)
+                        GameTooltip:AddLine(L.sessionCompareHint, 0.6, 0.6, 0.6)
                     end,
                     sort = { [1] = ts, [3] = h.elapsed or 0 },
                     cells = {
@@ -3151,7 +3534,7 @@ local function BuildSettingsBox(parent)
     y = y - 32
 
     local ry = -10
-    local function AddCycler(labelKey, valuesList, getFn, setFn, fmtFn, tipKey, asMenu)
+    local function AddCycler(labelKey, valuesList, getFn, setFn, fmtFn, tipKey, asMenu, ordered)
         local row = CreateFrame("Frame", nil, sc)
         row:SetPoint("TOPRIGHT", -14, ry)
         row:SetSize(330, 22)
@@ -3188,15 +3571,26 @@ local function BuildSettingsBox(parent)
                 UI.PopupMenu.Open(btn, entries, { width = btn:GetWidth() or 156, alignRight = true })
                 return
             end
-            local idx = 1
+            local idx, exact = 1, false
             for i, v in ipairs(valuesList) do
                 if v == cur then
-                    idx = i
+                    idx, exact = i, true
                     break
                 end
             end
             local nextIdx
-            if mouseBtn == "RightButton" then
+            if ordered and not exact and type(cur) == "number" then
+                -- A saved value between the choices (the desktop app writes any number) steps to its neighbours.
+                local below = 0
+                for i, v in ipairs(valuesList) do
+                    if v < cur then below = i end
+                end
+                if mouseBtn == "RightButton" then
+                    nextIdx = below > 0 and below or #valuesList
+                else
+                    nextIdx = below < #valuesList and below + 1 or 1
+                end
+            elseif mouseBtn == "RightButton" then
                 nextIdx = ((idx - 2) % #valuesList) + 1
             else
                 nextIdx = (idx % #valuesList) + 1
@@ -3296,6 +3690,28 @@ local function BuildSettingsBox(parent)
                 { gold = ns.L.metricGold, xp = ns.L.metricXpShort, honor = ns.L.metricHonor, rep = ns.L.metricRep }
             return map[v] or v
         end
+    )
+
+    AddCycler(
+        "setGoalGph",
+        (ns.GOAL_CHOICES and ns.GOAL_CHOICES.gph) or { 0 },
+        function() return ns.Setting("goalGoldPerHour") or 0 end,
+        function(v) db.settings.goalGoldPerHour = v end,
+        function(v) return v == 0 and ns.L.optOff or (("%dg/h"):format(v)) end,
+        "tipGoalGph",
+        nil,
+        true
+    )
+
+    AddCycler(
+        "setGoalDaily",
+        (ns.GOAL_CHOICES and ns.GOAL_CHOICES.daily) or { 0 },
+        function() return ns.Setting("goalDailyGold") or 0 end,
+        function(v) db.settings.goalDailyGold = v end,
+        function(v) return v == 0 and ns.L.optOff or ("%dg"):format(v) end,
+        "tipGoalDaily",
+        nil,
+        true
     )
 
     AddCycler(
@@ -3592,6 +4008,11 @@ local function BuildSessionBar()
             StripCodes(ns.Money(gph)),
             Duration(elapsed)
         )
+        -- The core builds the richer line (with XP, honor and reputation) when it has the function.
+        if type(ns.BuildReportLine) == "function" then
+            local ok, rich = pcall(ns.BuildReportLine, t)
+            if ok and type(rich) == "string" and rich ~= "" then line = rich end
+        end
         if type(SendChatMessage) == "function" then
             if IsInRaid and IsInRaid() then
                 pcall(SendChatMessage, line, "RAID")
@@ -3635,7 +4056,7 @@ local function BuildSessionBar()
 
     runsBar = CreateFrame("Frame", nil, frame)
     runsBar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", PAD, 7)
-    runsBar:SetSize(320, 20)
+    runsBar:SetSize(440, 20)
     runsBar:Hide()
     runsBarBtn = flatButton(runsBar, "primary")
     runsBarBtn:SetSize(130, 20)
@@ -3649,6 +4070,15 @@ local function BuildSessionBar()
     runsExportBtn.label:SetText(ns.L.exportBtn)
     runsExportBtn:SetScript("OnClick", function() Stats.ExportCurrentCSV() end)
     runsBar.exportBtn = runsExportBtn
+    local aggBtn = flatButton(runsBar, "ghost")
+    aggBtn:SetSize(110, 20)
+    aggBtn:SetPoint("LEFT", runsExportBtn, "RIGHT", 6, 0)
+    aggBtn:SetScript("OnClick", function()
+        Cmp.runsByInstance = not Cmp.runsByInstance
+        scrollOffset = 0
+        Stats.Refresh()
+    end)
+    runsBar.aggBtn = aggBtn
 end
 
 local function BuildMobBar()
