@@ -4,6 +4,19 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-15
+
+### Added
+- Key bindings (Options > Key Bindings > GoldPerHour): toggle HUD, start/pause session, toggle dashboard, toggle loot tracker.
+- Tracker options menu (cog): lock, opacity, item order and zone filter in one place; a "No zone" filter for cards without a zone.
+- Price source and language are now dropdown menus.
+
+### Changed
+- Group loot: a bag increase only confirms waiting loot slots when its size matches them exactly; loot you received by chat line alone (master loot, personal loot) reserves its share so it can no longer confirm another player's slot.
+- The HUD tooltip no longer repeats the session and loot totals shown on the HUD itself; the dashboard button has its own icon.
+- The tracker's zone filter no longer looks active when the zone name is unknown.
+- Mob name lookups are cached per GUID, so nameplate and target changes cost less.
+
 ## [0.13.0] - 2026-12-15
 
 ### Added

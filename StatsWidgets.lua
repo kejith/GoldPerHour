@@ -886,7 +886,125 @@ local function CycleItemOverride(id, name)
     return true
 end
 
+-- One shared dropdown/context menu (settings dropdowns, the tracker's options menu). `entries` is a list of
+-- { text, checked, header, disabled, onClick }; header rows are plain captions. The menu opens under `anchor`, closes on
+-- a click outside, Escape or a pick, and scrolls with the mouse wheel when it is longer than MAX_ROWS.
+local PopupMenu = { rows = {}, entries = {}, offset = 0 }
+do
+    local ROW_H, MAX_ROWS, PADX = 20, 18, 6
+    local frame, catcher
+
+    local function Layout()
+        local n = #PopupMenu.entries
+        local shown = math.min(n, MAX_ROWS)
+        PopupMenu.offset = math.max(0, math.min(PopupMenu.offset, n - shown))
+        for i = 1, shown do
+            local row, e = PopupMenu.rows[i], PopupMenu.entries[i + PopupMenu.offset]
+            row.entry = e
+            row.label:SetText((e.checked and "|cffe8c46a> |r" or "  ") .. tostring(e.text))
+            local c = e.header and THEME.gold or (e.disabled and THEME.dim) or (e.checked and THEME.text) or THEME.muted
+            row.label:SetTextColor(c[1], c[2], c[3])
+            row:SetShown(true)
+        end
+        for i = shown + 1, #PopupMenu.rows do
+            PopupMenu.rows[i].entry = nil
+            PopupMenu.rows[i]:SetShown(false)
+        end
+        frame:SetHeight(shown * ROW_H + 8)
+    end
+
+    function PopupMenu.Close()
+        if frame then frame:Hide() end
+        if catcher then catcher:Hide() end
+    end
+
+    function PopupMenu.Open(anchor, entries, opts)
+        opts = opts or {}
+        if not frame then
+            catcher = CreateFrame("Button", nil, UIParent)
+            catcher:SetAllPoints(UIParent)
+            catcher:SetFrameStrata("DIALOG")
+            catcher:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+            catcher:SetScript("OnClick", PopupMenu.Close)
+            frame = CreateFrame("Frame", "GoldPerHourPopupMenu", UIParent)
+            frame:SetFrameStrata("FULLSCREEN_DIALOG")
+            frame:SetClampedToScreen(true)
+            frame:EnableMouse(true)
+            frame:EnableMouseWheel(true)
+            frameBox(frame, THEME.bg, THEME.borderHi)
+            -- Deliberately not in UISpecialFrames: Escape would close the dashboard together with the menu.
+            -- The menu takes the keyboard while shown, closes on Escape and lets every other key through.
+            frame:EnableKeyboard(true)
+            frame:SetScript("OnKeyDown", function(self, key)
+                if key == "ESCAPE" then
+                    if self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(false) end
+                    PopupMenu.Close()
+                elseif self.SetPropagateKeyboardInput then
+                    self:SetPropagateKeyboardInput(true)
+                end
+            end)
+            frame:SetScript("OnHide", function()
+                if catcher then catcher:Hide() end
+            end)
+            frame:SetScript("OnMouseWheel", function(_, delta)
+                PopupMenu.offset = PopupMenu.offset - delta * 3
+                Layout()
+            end)
+            PopupMenu.frame, PopupMenu.catcher = frame, catcher
+        end
+        PopupMenu.entries, PopupMenu.offset = entries, opts.offset or 0
+        local width = opts.width or 0
+        for _, e in ipairs(entries) do
+            width = math.max(width, #tostring(e.text) * 6 + 28)
+        end
+        width = math.min(math.max(width, 120), 280)
+        frame:SetWidth(width)
+        for i = #PopupMenu.rows + 1, math.min(#entries, MAX_ROWS) do
+            local row = CreateFrame("Button", nil, frame)
+            row:SetHeight(ROW_H)
+            row:SetPoint("TOPLEFT", PADX, -4 - (i - 1) * ROW_H)
+            row:SetPoint("TOPRIGHT", -PADX, -4 - (i - 1) * ROW_H)
+            local hl = solid(row, "BACKGROUND", THEME.hover)
+            hl:SetAllPoints()
+            hl:Hide()
+            row.label = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            row.label:SetPoint("LEFT", 4, 0)
+            row.label:SetPoint("RIGHT", -4, 0)
+            row.label:SetJustifyH("LEFT")
+            row.label:SetWordWrap(false)
+            row:SetScript("OnEnter", function(self)
+                if self.entry and not self.entry.header and not self.entry.disabled then hl:Show() end
+            end)
+            row:SetScript("OnLeave", function() hl:Hide() end)
+            row:SetScript("OnClick", function(self)
+                local e = self.entry
+                if not e or e.header or e.disabled then return end
+                PopupMenu.Close()
+                if e.onClick then e.onClick() end
+            end)
+            PopupMenu.rows[i] = row
+        end
+        frame:ClearAllPoints()
+        if opts.alignRight then
+            frame:SetPoint("TOPRIGHT", anchor, "BOTTOMRIGHT", 0, -2)
+        else
+            frame:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -2)
+        end
+        Layout()
+        -- A menu never outlives the window it hangs from (key binding, slash command, Escape).
+        PopupMenu.hooked = PopupMenu.hooked or setmetatable({}, { __mode = "k" })
+        if anchor and anchor.HookScript and not PopupMenu.hooked[anchor] then
+            PopupMenu.hooked[anchor] = true
+            anchor:HookScript("OnHide", PopupMenu.Close)
+        end
+        catcher:Show()
+        frame:Show()
+        return frame
+    end
+end
+
 ns.StatsUI = {
+    PopupMenu = PopupMenu,
     PAD = PAD,
     CHART_H = CHART_H,
     CHART_AXIS_W = CHART_AXIS_W,

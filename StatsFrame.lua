@@ -3117,7 +3117,7 @@ local function BuildSettingsBox(parent)
     y = y - 32
 
     local ry = -10
-    local function AddCycler(labelKey, valuesList, getFn, setFn, fmtFn, tipKey)
+    local function AddCycler(labelKey, valuesList, getFn, setFn, fmtFn, tipKey, asMenu)
         local row = CreateFrame("Frame", nil, sc)
         row:SetPoint("TOPRIGHT", -14, ry)
         row:SetSize(330, 22)
@@ -3137,6 +3137,23 @@ local function BuildSettingsBox(parent)
         local function sync() btn.label:SetText(fmtFn(getFn())) end
         btn:SetScript("OnClick", function(_, mouseBtn)
             local cur = getFn()
+            if asMenu then
+                -- Long value lists (price source, language) open a dropdown instead of cycling blindly.
+                local entries = {}
+                for _, v in ipairs(valuesList) do
+                    entries[#entries + 1] = {
+                        text = (tostring(fmtFn(v)):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")),
+                        checked = (v == cur),
+                        onClick = function()
+                            setFn(v)
+                            sync()
+                            if ns.ApplyLiveSettings then ns.ApplyLiveSettings() end
+                        end,
+                    }
+                end
+                UI.PopupMenu.Open(btn, entries, { width = btn:GetWidth() or 156, alignRight = true })
+                return
+            end
             local idx = 1
             for i, v in ipairs(valuesList) do
                 if v == cur then
@@ -3155,7 +3172,7 @@ local function BuildSettingsBox(parent)
             if ns.ApplyLiveSettings then ns.ApplyLiveSettings() end
         end)
         tipKey = tipKey or SettingTipKey(labelKey)
-        AttachTip(btn, tipKey, "cyclerBackHint")
+        AttachTip(btn, tipKey, (not asMenu) and "cyclerBackHint" or nil)
         local help = AddHelp(labelKey, tipKey)
         if help then
             help:SetParent(row)
@@ -3165,7 +3182,7 @@ local function BuildSettingsBox(parent)
             lbl:SetPoint("RIGHT", help, "LEFT", -2, 0)
         end
         updaters[#updaters + 1] = sync
-        cyclerItems[#cyclerItems + 1] = { row = row, lbl = lbl, btn = btn, labelKey = labelKey }
+        cyclerItems[#cyclerItems + 1] = { row = row, lbl = lbl, btn = btn, labelKey = labelKey, menu = asMenu }
         ry = ry - 26
     end
 
@@ -3180,7 +3197,8 @@ local function BuildSettingsBox(parent)
             if v == "vendor" then return ns.L.setPriceVendor end
             return (ns.PRICE_SOURCE_LABELS and ns.PRICE_SOURCE_LABELS[v]) or v
         end,
-        "tipPriceSource"
+        "tipPriceSource",
+        true
     )
 
     -- Pricing checkboxes on right column beneath price source
@@ -3232,7 +3250,7 @@ local function BuildSettingsBox(parent)
     AddCycler("setLanguage", { "auto", "en", "de" }, function() return ns.Setting("language") end, function(v)
         db.settings.language = v
         if ns.ApplyLanguage then ns.ApplyLanguage() end
-    end, function(v) return v == "en" and ns.L.langEn or v == "de" and ns.L.langDe or ns.L.langAuto end)
+    end, function(v) return v == "en" and ns.L.langEn or v == "de" and ns.L.langDe or ns.L.langAuto end, nil, true)
 
     AddCycler(
         "setHudMetric",
@@ -3669,6 +3687,9 @@ local function BuildFrame()
     frameBox(frame, nil, THEME.outerShadow, -1)
     frameBox(frame, THEME.bg, THEME.border, 0)
     frame:Hide()
+    frame:SetScript("OnHide", function()
+        if ns.StatsUI and ns.StatsUI.PopupMenu then ns.StatsUI.PopupMenu.Close() end
+    end)
 
     if type(UISpecialFrames) == "table" then table.insert(UISpecialFrames, "GoldPerHourStatsFrame") end
 

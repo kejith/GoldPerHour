@@ -31,7 +31,8 @@ def check(path):
                   if line.strip() and not line.strip().startswith("#")]
         missing = [f for f in listed if f not in inner]
         assert not missing, f"listed in the .toc but not in the zip: {missing}"
-        unlisted_lua = [f for f in inner if f.endswith((".lua", ".xml")) and f not in listed]
+        # Bindings.xml is loaded by the client without a .toc entry.
+        unlisted_lua = [f for f in inner if f.endswith((".lua", ".xml")) and f not in listed and f != "Bindings.xml"]
         assert not unlisted_lua, f"unreferenced Lua/XML files in the zip: {unlisted_lua}"
         extra = [n for n in inner if n.startswith(NOT_SHIPPED)]
         assert not extra, f"development files in the zip: {extra}"

@@ -320,7 +320,7 @@ local TEXTURE = {
     play = "Interface\\Buttons\\UI-SpellbookIcon-NextPage-Up",
     pause = "Interface\\TimeManager\\PauseButton",
     reset = "Interface\\TimeManager\\ResetButton",
-    stats = "Interface\\Buttons\\UI-GuildButton-PublicNote-Up",
+    stats = "Interface\\Icons\\INV_Misc_Book_09", -- the dashboard: a ledger, distinct from the tracker's bag and note icons
     highlight = "Interface\\Buttons\\UI-Common-MouseHilight",
 }
 local GREY, GREEN, YELLOW, RED = "|cff9d9d9d%s|r", "|cff4ce64c%s|r", "|cffffd100%s|r", "|cfff05454%s|r"
@@ -395,6 +395,12 @@ local toggleButton = IconButton(TEXTURE.play)
 toggleButton:SetPoint("RIGHT", resetButton, "LEFT", 0, 0)
 local statsButton = IconButton(TEXTURE.stats)
 statsButton:SetSize(15, 15)
+do
+    local normal = statsButton.GetNormalTexture and statsButton:GetNormalTexture()
+    if normal and normal.SetTexCoord then normal:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
+    local off = statsButton.GetDisabledTexture and statsButton:GetDisabledTexture()
+    if off and off.SetTexCoord then off:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
+end
 statsButton:SetPoint("RIGHT", toggleButton, "LEFT", -2, 0)
 
 local trackerButton = CreateFrame("Button", nil, frame)
@@ -1322,17 +1328,8 @@ local function FillTooltip()
     local viewTotal = snap and snap.goldTotal or TotalGold()
 
     GameTooltip:ClearLines()
+    -- The clock, the state and today's loot are on the HUD itself: the tooltip only adds what it does not show.
     GameTooltip:AddLine("GoldPerHour")
-    GameTooltip:AddDoubleLine(
-        L.session,
-        ("%s (%s)"):format(Clock(viewElapsed), running and L.running or L.paused),
-        1,
-        1,
-        1,
-        1,
-        1,
-        1
-    )
     if viewElapsed < WARMUP and (running or HasSession()) then GameTooltip:AddLine(L.warmup, 0.6, 0.6, 0.6) end
     if Setting("trackAlways") and ns.Metrics then
         local gSnap = ns.Metrics.Snapshot("global")
@@ -1433,22 +1430,13 @@ local function FillTooltip()
         end
     end
 
-    -- Compact today, AH 7d & wealth summary.
+    -- Today's loot is in the HUD footer; here only the cash flow behind it.
+    local _, todayInc, todayExp, todayNet = ns.Ledger.TodayTotals()
     GameTooltip:AddLine(" ")
-    local todayLoot, todayInc, todayExp, todayNet = ns.Ledger.TodayTotals()
-    local netStr = todayNet == 0 and Money(0)
-        or (todayNet > 0 and GREEN:format("+" .. Money(todayNet)) or RED:format("-" .. Money(-todayNet)))
-    GameTooltip:AddDoubleLine(
-        L.ttToday,
-        Money(todayLoot) .. " " .. GREY:format("(") .. netStr .. GREY:format(")"),
-        1,
-        0.82,
-        0,
-        1,
-        1,
-        1
-    )
     if todayInc > 0 or todayExp > 0 then
+        local netStr = todayNet == 0 and Money(0)
+            or (todayNet > 0 and GREEN:format("+" .. Money(todayNet)) or RED:format("-" .. Money(-todayNet)))
+        GameTooltip:AddDoubleLine(L.ttToday, netStr, 1, 0.82, 0, 1, 1, 1)
         GameTooltip:AddDoubleLine(
             "  " .. L.income .. " / " .. L.expense,
             GREEN:format("+" .. Money(todayInc)) .. " " .. GREY:format("/") .. " " .. RED:format("-" .. Money(todayExp)),
@@ -2652,6 +2640,42 @@ function ns.WatchBagItem(id)
     if have and not IsUncountable(id) then bagWatch[id] = { base = have, confirmed = 0, pending = {} } end
 end
 
+-- Which of the waiting slots (list of {qty}) a bag growth of `avail` confirms: a subset adding up to exactly the
+-- growth (the one with the fewest slots: fuzzing showed fewer over-credits than the most-slots choice), else none (growth nothing explains is not loot). Dynamic programming over
+-- the quantities, bounded so a raid-sized pile of slots stays cheap. Returns indices in descending order so the
+-- caller can remove them one by one.
+local PICK_MAX_SLOTS, PICK_MAX_GROWTH = 40, 400
+function ns.PickSlotsForGrowth(pending, avail)
+    local n = #pending
+    if n == 0 or avail <= 0 or n > PICK_MAX_SLOTS or avail > PICK_MAX_GROWTH then return {} end
+    local count = { [0] = 0 }
+    local took = {}
+    for i = 1, n do
+        local q = pending[i].qty
+        local row = {}
+        took[i] = row
+        if q > 0 and q <= avail then
+            for sum = avail, q, -1 do
+                local base = count[sum - q]
+                if base and (not count[sum] or base + 1 < count[sum]) then
+                    count[sum] = base + 1
+                    row[sum] = true
+                end
+            end
+        end
+    end
+    local out = {}
+    if not count[avail] then return out end
+    local sum = avail
+    for i = n, 1, -1 do
+        if took[i][sum] then
+            out[#out + 1] = i
+            sum = sum - pending[i].qty
+        end
+    end
+    return out
+end
+
 local function ProcessBagWatch(id, final)
     local w = bagWatch[id]
     -- A slot the chat line confirmed has no pending entry left but still waits for its share of the bag growth.
@@ -2671,40 +2695,52 @@ local function ProcessBagWatch(id, final)
     local avail = have - (w.base + w.confirmed)
     local now = GetTime()
     -- Slots the chat line already confirmed take their share of the growth first (the line can precede the bags).
-    if w.chat then
-        for i = #w.chat, 1, -1 do
-            local c = w.chat[i]
-            if now >= c.deadline then
-                table.remove(w.chat, i)
-            elseif avail >= c.qty then
-                avail = avail - c.qty
-                w.confirmed = w.confirmed + c.qty
-                table.remove(w.chat, i)
-            end
+    -- Growth the slots cannot explain (a purchase, mail, a stack no window gave) must not confirm other players'
+    -- slots: a set of entries is confirmed only when it adds up to the growth exactly. Own chat entries go first,
+    -- then chat entries and waiting slots together; anything else waits for the next bag update or expires.
+    local chat = w.chat
+    if chat then
+        for i = #chat, 1, -1 do
+            if now >= chat[i].deadline then table.remove(chat, i) end
+        end
+        for _, i in ipairs(ns.PickSlotsForGrowth(chat, avail)) do
+            local c = table.remove(chat, i)
+            avail = avail - c.qty
+            w.confirmed = w.confirmed + c.qty
         end
     end
-    while avail > 0 do
-        local pick
-        for i, p in ipairs(pending) do
-            if p.qty == avail then
-                pick = i
-                break
-            end
+    if avail > 0 and (#pending > 0 or (chat and #chat > 0)) then
+        local pool = {}
+        for _, c in ipairs(chat or {}) do
+            pool[#pool + 1] = { qty = c.qty, chat = c }
         end
-        if not pick then
-            for i, p in ipairs(pending) do
-                if p.qty <= avail then
-                    pick = i
-                    break
+        for _, p in ipairs(pending) do
+            pool[#pool + 1] = { qty = p.qty, slot = p }
+        end
+        for _, i in ipairs(ns.PickSlotsForGrowth(pool, avail)) do
+            local e = pool[i]
+            avail = avail - e.qty
+            w.confirmed = w.confirmed + e.qty
+            if e.chat then
+                for j, c in ipairs(chat) do
+                    if c == e.chat then
+                        table.remove(chat, j)
+                        break
+                    end
                 end
+            else
+                for j, p in ipairs(pending) do
+                    if p == e.slot then
+                        table.remove(pending, j)
+                        break
+                    end
+                end
+                e.slot.fn()
             end
         end
-        if not pick then break end
-        local p = table.remove(pending, pick)
-        w.confirmed = w.confirmed + p.qty
-        avail = avail - p.qty
-        p.fn()
     end
+    -- What no slot and no line explains is not loot: the baseline absorbs it once nothing waits for the bags.
+    if avail > 0 and #pending == 0 and not (w.chat and #w.chat > 0) then w.base = w.base + avail end
     for i = #pending, 1, -1 do
         if final or now >= pending[i].deadline then
             if debug then Print("loot: slot not in the bags, taken by someone else:", pending[i].link) end
@@ -2730,6 +2766,15 @@ function ns.ConfirmBagWatchSlot(id, qty)
     return false
 end
 
+-- An own loot line no slot explains (master loot, personal loot, a stack the window did not show) still grows the
+-- bags: its quantity is reserved so the growth cannot confirm other players' waiting slots of the same item.
+function ns.ReserveBagGrowth(id, qty)
+    local w = id and bagWatch[id]
+    if not w then return end
+    w.chat = w.chat or {}
+    w.chat[#w.chat + 1] = { qty = qty, deadline = GetTime() + PENDING_LOOT_TIMEOUT + 2, ghost = true }
+end
+
 function ns.ProcessBagWatches()
     for id in pairs(bagWatch) do
         ProcessBagWatch(id)
@@ -2743,6 +2788,16 @@ local function ConfirmInBags(id, qty, link, onConfirmed)
         return
     end
     local pendingEntry = { qty = qty, link = link, fn = onConfirmed, deadline = GetTime() + PENDING_LOOT_TIMEOUT }
+    -- A reserved own line of the same size already vouches for this slot (the line preceded the window's clear).
+    if w.chat then
+        for i, c in ipairs(w.chat) do
+            if c.ghost and c.qty == qty and GetTime() < c.deadline then
+                c.ghost = nil
+                onConfirmed()
+                return
+            end
+        end
+    end
     w.pending[#w.pending + 1] = pendingEntry
     ProcessBagWatch(id)
     for _, delay in ipairs(PENDING_LOOT_RECHECK) do
@@ -3304,6 +3359,7 @@ function handlers.CHAT_MSG_LOOT(text)
     if not link then return end
     local id = ns.ItemIDFromLink(link)
     if ResolveOwnLoot(id, qty, link) then return end
+    ns.ReserveBagGrowth(id, qty)
     SettleOwnLoot(link, id, qty, 0)
 end
 
@@ -3639,6 +3695,25 @@ function GoldPerHour_OnAddonCompartmentClick(_, button)
     else
         SetVisible(not frame:IsShown())
     end
+end
+
+-- Key bindings (Bindings.xml): the same actions as the slash commands.
+function GoldPerHour_ToggleHud()
+    if db then SetVisible(not frame:IsShown()) end
+end
+function GoldPerHour_ToggleSession()
+    if not db then return end
+    if running then
+        Stop()
+    else
+        Start()
+    end
+end
+function GoldPerHour_ToggleDashboard()
+    if db and ns.Stats then ns.Stats.Toggle() end
+end
+function GoldPerHour_ToggleTracker()
+    if db and ns.LootTrackerUI then ns.LootTrackerUI.Toggle() end
 end
 
 function GoldPerHour_OnAddonCompartmentEnter(_, menuButton)

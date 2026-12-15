@@ -466,14 +466,19 @@ local L = {
     trackerZoneAll = "All zones",
     trackerZoneHere = "Here",
     trackerZoneTitle = "Zone filter",
-    trackerZoneTip = "Click to cycle: all zones, the zone you are in, then each zone seen in this view. Right-click goes back. Cards show the zone of their latest kill.",
+    trackerZoneTip = "Show only the cards of one zone. Cards show the zone of their latest kill.",
+    trackerZoneNone = "No zone",
+    trackerZoneHereUnknown = "Here (zone unknown)",
+    trackerOptions = "Window options",
+    trackerOptionsTip = "Zone filter, item order, opacity and position lock.",
+    trackerLocked = "locked",
     trackerItemSortValue = "Items: Gold",
     trackerItemSortCount = "Items: Count",
     trackerItemSortUnit = "Items: Unit",
     trackerItemSortTitle = "Item order inside a card",
     trackerItemSortTip = "Total value, count or value per piece.",
     trackerOpacity = "Window opacity",
-    trackerOpacityTip = "Click to cycle 100, 85, 70 and 50 percent; right-click goes back.",
+    trackerOpacityTip = "Window opacity: 100, 85, 70 or 50 percent.",
     trackerLock = "Lock window",
     trackerUnlock = "Unlock window",
     trackerLockTip = "A locked window cannot be moved or resized.",
@@ -998,14 +1003,19 @@ local translations = {
         trackerZoneAll = "Alle Zonen",
         trackerZoneHere = "Hier",
         trackerZoneTitle = "Zonenfilter",
-        trackerZoneTip = "Klick wechselt: alle Zonen, die aktuelle Zone, dann jede Zone dieser Ansicht. Rechtsklick geht zurück. Karten zeigen die Zone ihres letzten Kills.",
+        trackerZoneTip = "Nur die Karten einer Zone zeigen. Karten zeigen die Zone ihres letzten Kills.",
+        trackerZoneNone = "Keine Zone",
+        trackerZoneHereUnknown = "Hier (Zone unbekannt)",
+        trackerOptions = "Fensteroptionen",
+        trackerOptionsTip = "Zonenfilter, Item-Reihenfolge, Deckkraft und Positionssperre.",
+        trackerLocked = "gesperrt",
         trackerItemSortValue = "Items: Wert",
         trackerItemSortCount = "Items: Menge",
         trackerItemSortUnit = "Items: Stück",
         trackerItemSortTitle = "Item-Reihenfolge in einer Karte",
         trackerItemSortTip = "Gesamtwert, Menge oder Wert pro Stück.",
         trackerOpacity = "Fenster-Deckkraft",
-        trackerOpacityTip = "Klick wechselt zwischen 100, 85, 70 und 50 Prozent; Rechtsklick geht zurück.",
+        trackerOpacityTip = "Fenster-Deckkraft: 100, 85, 70 oder 50 Prozent.",
         trackerLock = "Fenster sperren",
         trackerUnlock = "Fenster entsperren",
         trackerLockTip = "Ein gesperrtes Fenster lässt sich weder verschieben noch in der Größe ändern.",
@@ -1094,3 +1104,13 @@ end
 
 ns.SetLanguage("auto")
 ns.L = L
+
+-- Key binding labels (Bindings.xml): the key bindings window reads these globals in the client's language.
+do
+    local german = GetLocale() == "deDE"
+    BINDING_HEADER_GOLDPERHOUR = "GoldPerHour"
+    BINDING_NAME_GOLDPERHOUR_TOGGLE_HUD = german and "HUD ein-/ausblenden" or "Show/hide HUD"
+    BINDING_NAME_GOLDPERHOUR_TOGGLE_SESSION = german and "Sitzung starten/pausieren" or "Start/pause session"
+    BINDING_NAME_GOLDPERHOUR_TOGGLE_DASHBOARD = german and "Dashboard ein-/ausblenden" or "Show/hide dashboard"
+    BINDING_NAME_GOLDPERHOUR_TOGGLE_TRACKER = german and "Loot-Tracker ein-/ausblenden" or "Show/hide loot tracker"
+end

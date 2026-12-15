@@ -109,33 +109,76 @@ def test_item_order_does_not_change_shared_cards():
     print("ok test_item_order_does_not_change_shared_cards")
 
 
+MENU_HELPERS = """
+  function MenuClick(txt)
+    for _, r in ipairs(NS.StatsUI.PopupMenu.rows) do
+      if r.entry and r.shown ~= false and r.entry.text == txt then r.scripts.OnClick(r) return true end
+    end
+    return false
+  end
+  function MenuTexts()
+    local out = {}
+    for _, r in ipairs(NS.StatsUI.PopupMenu.rows) do
+      if r.entry and r.shown ~= false then out[#out + 1] = (r.entry.checked and "*" or "") .. r.entry.text end
+    end
+    return table.concat(out, "|")
+  end
+  function OpenCog() local b = NS.lootTrackerUi.ctl.cogBtn; b.scripts.OnClick(b) end
+"""
+
+
+def open_cog(lua):
+    lua.execute(MENU_HELPERS)
+    lua.execute("OpenCog()")
+
+
+def menu_texts(lua):
+    return str(lua.eval("MenuTexts()")).split("|")
+
+
+def menu_click(lua, text):
+    assert lua.eval(f"MenuClick({text!r})"), (text, menu_texts(lua))
+
+
 def test_window_controls_state_lock_and_opacity():
     lua, ns = start()
     populate(lua)
     lua.globals().SlashCmdList.GOLDPERHOUR("tracker")
     ui = ns.lootTrackerUi
-    assert ui.ctl.alphaBtn is not None and ui.ctl.lockBtn is not None
+    assert ui.ctl.cogBtn is not None
     state = ns.LootTracker.GetState()
     assert state["alpha"] == 1 and not state["locked"] and state["itemSort"] == "value" and state["zone"] == ""
-    # Opacity steps 100 -> 85 -> 70 -> 50 -> 100.
-    seen = []
-    for _ in range(4):
-        lua.execute("NS.lootTrackerUi.ctl.alphaBtn.scripts.OnClick(NS.lootTrackerUi.ctl.alphaBtn, 'LeftButton')")
-        seen.append(ns.LootTracker.GetState()["alpha"])
-    assert seen == [0.85, 0.7, 0.5, 1], seen
+    # One options menu holds zone filter, item order, opacity and lock; the current choice is marked.
+    open_cog(lua)
+    texts = menu_texts(lua)
+    assert "*All zones" in texts and "Here" in texts and "Westfall" in texts and "Duskwood" in texts, texts
+    assert "*Items: Gold" in texts and "*100%" in texts and "Lock window" in texts, texts
+    # Opacity: picking a step sets it and the menu shows it next time.
+    for pct, want in (("85%", 0.85), ("70%", 0.7), ("50%", 0.5), ("100%", 1)):
+        open_cog(lua)
+        menu_click(lua, pct)
+        assert ns.LootTracker.GetState()["alpha"] == want, pct
+        open_cog(lua)
+        assert f"*{pct}" in menu_texts(lua)
     # Lock: toggles, hides the resize grip and refuses the title bar drag.
-    lua.execute("NS.lootTrackerUi.ctl.lockBtn.scripts.OnClick(NS.lootTrackerUi.ctl.lockBtn)")
+    open_cog(lua)
+    menu_click(lua, "Lock window")
     assert ns.LootTracker.GetState()["locked"] is True
     assert lua.eval("NS.lootTrackerUi.frame.grip.shown") is False, "a locked window must hide the resize grip"
-    lua.execute("NS.lootTrackerUi.ctl.lockBtn.scripts.OnClick(NS.lootTrackerUi.ctl.lockBtn)")
+    open_cog(lua)
+    assert "*Unlock window" in menu_texts(lua)
+    menu_click(lua, "Unlock window")
     assert ns.LootTracker.GetState()["locked"] is False
-    # Zone and item order cyclers walk their steps.
-    lua.execute("NS.lootTrackerUi.ctl.zoneBtn.scripts.OnClick(NS.lootTrackerUi.ctl.zoneBtn, 'LeftButton')")
+    # Zone and item order.
+    open_cog(lua)
+    menu_click(lua, "Here")
     assert ns.LootTracker.GetState()["zone"] == "@here"
-    lua.execute("NS.lootTrackerUi.ctl.zoneBtn.scripts.OnClick(NS.lootTrackerUi.ctl.zoneBtn, 'RightButton')")
+    open_cog(lua)
+    menu_click(lua, "All zones")
     assert ns.LootTracker.GetState()["zone"] == ""
-    for want in ("count", "unit", "value"):
-        lua.execute("NS.lootTrackerUi.ctl.itemSortBtn.scripts.OnClick(NS.lootTrackerUi.ctl.itemSortBtn)")
+    for text, want in (("Items: Count", "count"), ("Items: Unit", "unit"), ("Items: Gold", "value")):
+        open_cog(lua)
+        menu_click(lua, text)
         assert ns.LootTracker.GetState()["itemSort"] == want
     print("ok test_window_controls_state_lock_and_opacity")
 
@@ -217,7 +260,8 @@ def test_feed_summary_ignores_filters_and_empty_states():
     state["view"] = "recent"
     lua.execute("NS.LootTracker.NotifyChanged(true)")
     ns.lootTrackerUi  # noqa: B018
-    lua.execute("NS.lootTrackerUi.ctl.zoneBtn.scripts.OnClick(NS.lootTrackerUi.ctl.zoneBtn, 'LeftButton')")
+    state["zone"] = "Westfall"
+    lua.execute("NS.LootTracker.NotifyChanged(true)")
     unfiltered = ui.summaryLeft.text
     set_search(lua, "zzzz")
     assert ui.summaryLeft.text == unfiltered, (ui.summaryLeft.text, unfiltered)

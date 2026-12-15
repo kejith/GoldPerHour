@@ -160,6 +160,8 @@ function LootTracker.ObserveUnit(unit)
     if not unit or not UnitGUID or not UnitName then return end
     local okG, guid = pcall(UnitGUID, unit)
     if not okG or not guid or ns.IsSecret(guid) then return end
+    -- Nameplates, mouseover and target changes see the same few units over and over: a known one needs no work.
+    if guidNames[guid] then return end
     local srcType, npcID = ParseGuid(guid)
     if srcType ~= "Creature" and srcType ~= "Vehicle" then return end
     local okN, name = pcall(UnitName, unit)

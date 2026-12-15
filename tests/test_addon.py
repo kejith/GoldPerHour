@@ -1905,7 +1905,7 @@ def test_toc():
     for name in files:
         assert os.path.isfile(os.path.join(ROOT, name)), f"{name} is listed in the .toc but missing"
     for name in os.listdir(ROOT):
-        if name.endswith((".lua", ".xml")):
+        if name.endswith((".lua", ".xml")) and name != "Bindings.xml":  # the client loads Bindings.xml by itself
             assert name in files, f"{name} is not listed in the .toc"
     # Verify every Lua file compiles cleanly under WoW's Lua 5.1 VM (catches >60 upvalues & >200 locals!).
     from lupa.lua51 import LuaRuntime as Lua51Runtime

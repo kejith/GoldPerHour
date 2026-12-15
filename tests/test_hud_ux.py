@@ -157,7 +157,8 @@ def test_hud_tooltip_wording_and_lock_hint():
     lua.execute('SlashCmdList.GOLDPERHOUR("start"); now = now + 20')
     lines = " || ".join(tooltip_lines(lua, ns))
     assert "per hour after 1 minute" in lines, lines  # warm-up explained while the headline shows "--"
-    assert "Drag to move" in lines and "All sessions" in lines and "Loot today (net cash)" in lines
+    assert "Drag to move" in lines and "All sessions" in lines
+    assert "Session |" not in lines  # clock and state are on the HUD itself
     lua.execute("GoldPerHourDB.settings.hudLocked = true; now = now + 120")
     lines = " || ".join(tooltip_lines(lua, ns))
     assert "Drag to move" not in lines and "Right-click for dashboard" in lines, lines

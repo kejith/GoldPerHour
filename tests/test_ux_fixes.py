@@ -184,9 +184,15 @@ def test_cycler_tooltips_mention_right_click():
     lua.execute("NS.Stats.Show('settings')")
     n = int(lua.eval("#NS.statsUi.settings.cyclerItems"))
     assert n >= 5, n
+    dropdowns = 0
     for i in range(1, n + 1):
         lines = hover(lua, f"NS.statsUi.settings.cyclerItems[{i}].btn")
+        if lua.eval(f"NS.statsUi.settings.cyclerItems[{i}].menu"):
+            dropdowns += 1  # a dropdown lists its values: no "right-click: back" line
+            assert lines and lines[-1] != str(ns.L.cyclerBackHint), (i, lines)
+            continue
         assert lines and lines[-1] == str(ns.L.cyclerBackHint), (i, lines)
+    assert dropdowns == 2, dropdowns
     assert "Right-click" in str(ns.L.cyclerBackHint)
     print("ok test_cycler_tooltips_mention_right_click")
 
@@ -240,8 +246,6 @@ def test_tracker_controls_fit_at_minimum_width_in_both_languages():
             ("smart", "NS.lootTrackerUi.frame.smartBtn"),
             ("sort", "NS.lootTrackerUi.sortBtn"),
             ("filter", "NS.lootTrackerUi.filterBtn"),
-            ("zone", "NS.lootTrackerUi.ctl.zoneBtn"),
-            ("itemSort", "NS.lootTrackerUi.ctl.itemSortBtn"),
         ):
             widths[name] = lua.eval(f"{expr}._w")
         # Row 2 (view, smart grouping, sort) must fit the 300 px that remain of the 316 px minimum window.
@@ -252,8 +256,6 @@ def test_tracker_controls_fit_at_minimum_width_in_both_languages():
             ("smart", L.trackerGroupSmart), ("smart", L.trackerGroupExact),
             ("sort", L.trackerSortRecent), ("sort", L.trackerSortGold), ("sort", L.trackerSortKills),
             ("filter", L.trackerFilterMobs), ("filter", L.trackerFilterAll),
-            ("zone", L.trackerZoneAll), ("zone", L.trackerZoneHere),
-            ("itemSort", L.trackerItemSortValue), ("itemSort", L.trackerItemSortCount), ("itemSort", L.trackerItemSortUnit),
         ]
         for key, label in checks:
             assert label_fits(str(label), widths[key]), (locale, key, str(label), widths[key])

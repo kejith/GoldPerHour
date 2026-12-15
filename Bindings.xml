@@ -1,0 +1,14 @@
+<Bindings>
+	<Binding name="GOLDPERHOUR_TOGGLE_HUD" header="GOLDPERHOUR">
+		GoldPerHour_ToggleHud()
+	</Binding>
+	<Binding name="GOLDPERHOUR_TOGGLE_SESSION">
+		GoldPerHour_ToggleSession()
+	</Binding>
+	<Binding name="GOLDPERHOUR_TOGGLE_DASHBOARD">
+		GoldPerHour_ToggleDashboard()
+	</Binding>
+	<Binding name="GOLDPERHOUR_TOGGLE_TRACKER">
+		GoldPerHour_ToggleTracker()
+	</Binding>
+</Bindings>
