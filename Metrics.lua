@@ -582,6 +582,8 @@ local function CreditXP(delta, source, levelsGained)
     source = source or "other"
     levelsGained = levelsGained or 0
     local trackAlways = not ns.Setting or ns.Setting("trackAlways")
+    -- The xpSources tables that received this gain, so a late message can move exactly that gain (see MoveXPSource).
+    local credited = {}
 
     if trackAlways then
         local g = Metrics.GetGlobal()
@@ -589,6 +591,7 @@ local function CreditXP(delta, source, levelsGained)
         g.xpSources[source] = (g.xpSources[source] or 0) + delta
         g.levels = (g.levels or 0) + levelsGained
         g.lastActive = Epoch()
+        credited[#credited + 1] = g.xpSources
         Metrics.SampleGlobal(false)
 
         if ns.Ledger and ns.Ledger.EnsureDay then
@@ -596,6 +599,7 @@ local function CreditXP(delta, source, levelsGained)
             d.xp = (d.xp or 0) + delta
             d.xpSources = d.xpSources or {}
             d.xpSources[source] = (d.xpSources[source] or 0) + delta
+            credited[#credited + 1] = d.xpSources
         end
     end
 
@@ -604,10 +608,12 @@ local function CreditXP(delta, source, levelsGained)
         s.xp = s.xp + delta
         s.xpSources[source] = (s.xpSources[source] or 0) + delta
         s.levels = s.levels + levelsGained
+        credited[#credited + 1] = s.xpSources
         MarkSessionActive(s)
     end
 
     NotifyChange()
+    return credited
 end
 
 local function CreditHonor(delta, source, hkDelta)
@@ -731,8 +737,86 @@ function Metrics.OnQuestTurnedIn(_, xpReward)
     if amt and amt > 0 then pendingQuestXP = { amount = amt, untilT = Now() + QUEST_XP_WINDOW } end
 end
 
+-- Exploration XP: "Discovered %s: %d experience gained" (ERR_ZONE_EXPLORED_XP). It is a system message, not a
+-- combat XP line, so without this it would be booked as "other" (or as "mob" if a client routes it through the
+-- combat XP channel).
+local EXPLORE_XP_FORMAT = "Discovered %s: %d experience gained"
+local exploreXpPattern = nil
+
+-- Index of the %d among the format's specifiers in order of appearance (the capture FormatToPattern yields for it).
+local function AmountCaptureIndex(fmt)
+    local index = 0
+    for _, kind in fmt:gmatch("%%(%d*%$?)([sd])") do
+        index = index + 1
+        if kind == "d" then return index end
+    end
+    return nil
+end
+
+local function ExploreAmount(text)
+    if not SafeStr(text) then return nil end
+    if not exploreXpPattern then
+        local fmt = _G.ERR_ZONE_EXPLORED_XP
+        if type(fmt) ~= "string" or fmt == "" then fmt = EXPLORE_XP_FORMAT end
+        exploreXpPattern = {
+            { FormatToPattern(fmt), AmountCaptureIndex(fmt) },
+            { FormatToPattern(EXPLORE_XP_FORMAT), AmountCaptureIndex(EXPLORE_XP_FORMAT) },
+        }
+    end
+    for _, entry in ipairs(exploreXpPattern) do
+        local pat, idx = entry[1], entry[2]
+        if pat and idx then
+            -- The amount is the capture of the %d, wherever a localized (positional) format puts it.
+            local caps = { pcall(string.match, text, pat) }
+            if caps[1] and caps[idx + 1] then
+                local amount = tonumber((tostring(caps[idx + 1]):gsub("[^%d]", "")))
+                if amount then return amount end
+            end
+        end
+    end
+    return nil
+end
+Metrics.ExploreAmount = ExploreAmount
+
+local lastOtherXP = nil -- { amount, at, buckets }: the latest XP gain booked as "other", movable to "explore" if its message is late
+local lastExploreMsg = nil -- { text, at }: the same message can arrive as CHAT_MSG_SYSTEM and as UI_INFO_MESSAGE
+
+-- Moves `amount` from one XP source to another in exactly the buckets (xpSources tables) the gain was credited to,
+-- so a late message never touches older XP, another day's bucket or a session that was not running at the time.
+local function MoveXPSource(amount, from, to, buckets)
+    if not db or not amount or amount <= 0 or from == to or type(buckets) ~= "table" then return end
+    for _, tbl in ipairs(buckets) do
+        local have = tbl[from] or 0
+        local take = math.min(have, amount)
+        if take > 0 then
+            tbl[from] = have - take
+            tbl[to] = (tbl[to] or 0) + take
+        end
+    end
+end
+
+function Metrics.OnExploreMessage(text)
+    local amount = ExploreAmount(text)
+    if not amount then return false end
+    local now = Now()
+    if lastExploreMsg and lastExploreMsg.text == text and now - lastExploreMsg.at <= 2 then
+        return true -- the second delivery of a message that was already handled
+    end
+    lastExploreMsg = { text = text, at = now }
+    if lastOtherXP and now - lastOtherXP.at <= CHAT_XP_WINDOW and lastOtherXP.amount == amount then
+        -- The XP update arrived before the message: move the gain that was booked as "other".
+        MoveXPSource(amount, "other", "explore", lastOtherXP.buckets)
+        lastOtherXP = nil
+        NotifyChange()
+    else
+        recentChatXP = { kind = "explore", untilT = now + CHAT_XP_WINDOW }
+    end
+    return true
+end
+
 function Metrics.OnChatMsgXP(text)
     if not SafeStr(text) then return end
+    if Metrics.OnExploreMessage(text) then return end
     recentChatXP = { kind = "mob", untilT = Now() + CHAT_XP_WINDOW }
 end
 
@@ -775,7 +859,8 @@ function Metrics.OnXPUpdate()
             source = recentChatXP.kind
             recentChatXP = nil
         end
-        CreditXP(delta, source, levelsGained)
+        local credited = CreditXP(delta, source, levelsGained)
+        lastOtherXP = source == "other" and { amount = math.floor(delta + 0.5), at = now, buckets = credited } or nil
     end
 end
 
@@ -1137,6 +1222,7 @@ function Metrics.Init(database)
     pvpRankSnap = { rank = 0, points = 0, threshold = 0 }
     pendingQuestXP = nil
     recentChatXP = nil
+    lastOtherXP, lastExploreMsg = nil, nil
     recentHonorClaims = {}
     chatRepPending, apiRepPending, repNameToID = {}, {}, {}
 end

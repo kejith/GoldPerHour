@@ -271,6 +271,7 @@ C_Spell = { GetSpellName = function(id)
   if id == 13262 then return "Disenchant" end
   if id == 49383 then return "Engineering" end
   if id == 921 then return "Pick Pocket" end
+  if id == 1804 then return "Pick Lock" end
   return "Something else"
 end }
 

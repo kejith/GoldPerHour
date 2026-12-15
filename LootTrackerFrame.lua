@@ -6,14 +6,14 @@ local _, ns = ...
 local TrackerUI = {}
 ns.LootTrackerUI = TrackerUI
 
-local DEFAULT_W, DEFAULT_H = 324, 440
-local MIN_W, MIN_H = 316, 280
+local DEFAULT_W, DEFAULT_H = 324, 466
+local MIN_W, MIN_H = 316, 306
 local MAX_W, MAX_H = 560, 840
 
 local TITLE_H = 30
 local SUMMARY_H = 28
 local CTRL_ROW_H = 22
-local CTRL_H = CTRL_ROW_H * 2 + 6
+local CTRL_H = CTRL_ROW_H * 3 + 9
 local FOOT_H = 22
 
 local CARD_HEAD_H = 24
@@ -42,6 +42,8 @@ local summaryFrame, summaryLeft, summaryRight, summaryData
 local scopeBtns, filterBtn, viewBtns, sortBtn
 local listPanel, scrollFrame, scrollChild, scrollTrack, scrollThumb, emptyFS, footLeft, footRight
 
+-- Controls added later (search, zone, item order, lock, opacity); one table keeps the file-level local count down.
+local ctl = {}
 local headerPool = {}
 local cardBgPool = {}
 local tilePool = {}
@@ -437,6 +439,43 @@ local function SyncControls(lt, mobs)
         sortBtn:SetShown(lt.view == "grouped")
     end
     if clearBtn then clearBtn:SetShown(lt.scope == "live") end
+    if ctl.zoneBtn then
+        local zone = lt.zone
+        local zLbl = (zone == "@here") and L.trackerZoneHere or (zone ~= "" and zone) or L.trackerZoneAll
+        ctl.zoneBtn.label:SetText(zLbl)
+        ctl.zoneBtn:setActive(zone ~= "")
+        ctl.zoneBtn:SetShown(lt.view == "grouped")
+        if ctl.searchWrap then
+            ctl.searchWrap:ClearAllPoints()
+            ctl.searchWrap:SetPoint("LEFT", 0, 0)
+            if lt.view == "grouped" then
+                ctl.searchWrap:SetPoint("RIGHT", ctl.zoneBtn, "LEFT", -3, 0)
+            else
+                ctl.searchWrap:SetPoint("RIGHT", ctl.searchWrap:GetParent(), "RIGHT", 0, 0)
+            end
+        end
+    end
+    if ctl.itemSortBtn then
+        ctl.itemSortBtn.label:SetText(
+            lt.itemSort == "count" and L.trackerItemSortCount
+                or lt.itemSort == "unit" and L.trackerItemSortUnit
+                or L.trackerItemSortValue
+        )
+        ctl.itemSortBtn:setActive(lt.itemSort ~= "value")
+        ctl.itemSortBtn:SetShown(lt.view == "grouped")
+    end
+    if ctl.alphaBtn then ctl.alphaBtn.label:SetText(("%d%%"):format(math.floor(lt.alpha * 100 + 0.5))) end
+    if ctl.lockBtn then
+        ctl.lockBtn.icon:SetTexture(
+            lt.locked and "Interface\\Buttons\\LockButton-Locked-Up" or "Interface\\Buttons\\LockButton-Unlocked-Up"
+        )
+        ctl.lockBtn.icon:SetAlpha(lt.locked and 1 or 0.55)
+    end
+    if ctl.searchPlaceholder then ctl.searchPlaceholder:SetText(L.trackerSearch) end
+    if frame then
+        frame:SetAlpha(lt.alpha)
+        if frame.grip then frame.grip:SetShown(not lt.locked) end
+    end
     if collapseBtn then
         local anyExpanded = false
         for _, m in ipairs(mobs or {}) do
@@ -458,8 +497,21 @@ local function GetCards(lt)
     if lt.smartGroup and lt.view ~= "recent" and ns.LootTracker.SmartGroupMobs then
         mobs = ns.LootTracker.SmartGroupMobs(mobs)
     end
-    ns.LootTracker.SortMobs(mobs, lt.sort)
-    return mobs, summary
+    -- The zone cycler offers the zones of the unfiltered cards.
+    TrackerUI.zones = ns.LootTracker.ZonesOf(mobs)
+    -- The feed filters its own rows by the search text; zone and search never narrow its summary.
+    if lt.view == "recent" then return mobs, summary end
+    if lt.zone ~= "" and lt.zone ~= "@here" then
+        local known = false
+        for _, z in ipairs(TrackerUI.zones) do
+            if z == lt.zone then known = true end
+        end
+        if not known and #mobs > 0 then lt.zone = "" end -- a zone without cards in this scope would show nothing
+    end
+    local shown, filteredSummary = ns.LootTracker.ApplyViewFilter(mobs, ns.LootTracker.search, lt.zone, lt.itemSort)
+    if filteredSummary then summary = filteredSummary end
+    ns.LootTracker.SortMobs(shown, lt.sort)
+    return shown, summary
 end
 
 local function RenderGrouped(lt, mobs, innerW)
@@ -625,7 +677,10 @@ local function BuildGrip(parent)
         end
         GameTooltip:Hide()
     end)
+    parent.grip = grip
     grip:SetScript("OnMouseDown", function(_, button)
+        local state = ns.LootTracker.GetState()
+        if state and state.locked then return end
         if button == "RightButton" then
             curW, curH = DEFAULT_W, DEFAULT_H
             frame:SetSize(curW, curH)
@@ -705,7 +760,11 @@ local function BuildFrame()
     titleBar:SetHeight(TITLE_H)
     titleBar:EnableMouse(true)
     titleBar:RegisterForDrag("LeftButton")
-    titleBar:SetScript("OnDragStart", function() frame:StartMoving() end)
+    titleBar:SetScript("OnDragStart", function()
+        local state = ns.LootTracker.GetState()
+        if state and state.locked then return end
+        frame:StartMoving()
+    end)
     titleBar:SetScript("OnDragStop", function()
         frame:StopMovingOrSizing()
         SavePlace()
@@ -815,9 +874,71 @@ local function BuildFrame()
         GameTooltip:Hide()
     end)
 
+    -- Window opacity cycler and position lock.
+    ctl.alphaBtn = UI.flatButton(titleBar, "ghost")
+    ctl.alphaBtn:SetSize(44, 20)
+    ctl.alphaBtn:SetPoint("RIGHT", collapseBtn, "LEFT", -3, 0)
+    ctl.alphaBtn:SetScript("OnClick", function(_, mouseBtn)
+        local state = ns.LootTracker.GetState()
+        if not state then return end
+        local steps = { 1, 0.85, 0.7, 0.5 }
+        local idx = 1
+        for i, v in ipairs(steps) do
+            if v == state.alpha then idx = i end
+        end
+        idx = (mouseBtn == "RightButton") and ((idx - 2) % #steps + 1) or (idx % #steps + 1)
+        state.alpha = steps[idx]
+        TrackerUI.Refresh()
+    end)
+    ctl.alphaBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    ctl.alphaBtn:SetScript("OnEnter", function(self)
+        self.hovered = true
+        self:paint()
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:SetText(L.trackerOpacity, 1, 0.82, 0)
+        GameTooltip:AddLine(L.trackerOpacityTip, 0.85, 0.85, 0.85, true)
+        GameTooltip:Show()
+    end)
+    ctl.alphaBtn:SetScript("OnLeave", function(self)
+        self.hovered = false
+        self:paint()
+        GameTooltip:Hide()
+    end)
+
+    ctl.lockBtn = UI.flatButton(titleBar, "ghost")
+    ctl.lockBtn:SetSize(22, 20)
+    ctl.lockBtn:SetPoint("RIGHT", ctl.alphaBtn, "LEFT", -3, 0)
+    ctl.lockBtn.label:SetText("")
+    ctl.lockBtn.icon = ctl.lockBtn:CreateTexture(nil, "ARTWORK")
+    ctl.lockBtn.icon:SetSize(13, 13)
+    ctl.lockBtn.icon:SetPoint("CENTER")
+    ctl.lockBtn.icon:SetTexture("Interface\\Buttons\\LockButton-Unlocked-Up")
+    ctl.lockBtn:SetScript("OnClick", function()
+        local state = ns.LootTracker.GetState()
+        if not state then return end
+        state.locked = not state.locked
+        TrackerUI.Refresh()
+        local onEnter = ctl.lockBtn.hovered and ctl.lockBtn.GetScript and ctl.lockBtn:GetScript("OnEnter")
+        if onEnter then onEnter(ctl.lockBtn) end -- re-show the tooltip with the new lock state
+    end)
+    ctl.lockBtn:SetScript("OnEnter", function(self)
+        self.hovered = true
+        self:paint()
+        local state = ns.LootTracker.GetState()
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:SetText((state and state.locked) and L.trackerUnlock or L.trackerLock, 1, 0.82, 0)
+        GameTooltip:AddLine(L.trackerLockTip, 0.85, 0.85, 0.85, true)
+        GameTooltip:Show()
+    end)
+    ctl.lockBtn:SetScript("OnLeave", function(self)
+        self.hovered = false
+        self:paint()
+        GameTooltip:Hide()
+    end)
+
     titleFS = titleBar:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     titleFS:SetPoint("LEFT", logo, "RIGHT", 6, 0)
-    titleFS:SetPoint("RIGHT", collapseBtn, "LEFT", -6, 0)
+    titleFS:SetPoint("RIGHT", ctl.lockBtn, "LEFT", -6, 0)
     titleFS:SetJustifyH("LEFT")
     titleFS:SetWordWrap(false)
     titleFS:SetTextColor(THEME.gold[1], THEME.gold[2], THEME.gold[3])
@@ -1003,6 +1124,98 @@ local function BuildFrame()
         TrackerUI.Refresh()
     end)
 
+    -- Row 3: search (flexible), zone cycler, item order cycler.
+    local row3 = CreateFrame("Frame", nil, frame)
+    row3:SetPoint("TOPLEFT", 8, -(ctrlTop + (CTRL_ROW_H + 3) * 2))
+    row3:SetPoint("TOPRIGHT", -8, -(ctrlTop + (CTRL_ROW_H + 3) * 2))
+    row3:SetHeight(CTRL_ROW_H)
+
+    ctl.itemSortBtn = UI.flatButton(row3, "ghost")
+    ctl.itemSortBtn:SetSize(78, 20)
+    ctl.itemSortBtn:SetPoint("RIGHT", 0, 0)
+    ctl.itemSortBtn:SetScript("OnClick", function()
+        local state = ns.LootTracker.GetState()
+        if not state then return end
+        local nextOf = { value = "count", count = "unit", unit = "value" }
+        state.itemSort = nextOf[state.itemSort] or "value"
+        TrackerUI.Refresh()
+    end)
+    ctl.itemSortBtn:SetScript("OnEnter", function(self)
+        self.hovered = true
+        self:paint()
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:SetText(L.trackerItemSortTitle, 1, 0.82, 0)
+        GameTooltip:AddLine(L.trackerItemSortTip, 0.85, 0.85, 0.85, true)
+        GameTooltip:Show()
+    end)
+    ctl.itemSortBtn:SetScript("OnLeave", function(self)
+        self.hovered = false
+        self:paint()
+        GameTooltip:Hide()
+    end)
+
+    ctl.zoneBtn = UI.flatButton(row3, "ghost")
+    ctl.zoneBtn:SetSize(84, 20)
+    ctl.zoneBtn:SetPoint("RIGHT", ctl.itemSortBtn, "LEFT", -3, 0)
+    ctl.zoneBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    ctl.zoneBtn:SetScript("OnClick", function(_, mouseBtn)
+        local state = ns.LootTracker.GetState()
+        if not state then return end
+        -- all zones -> here -> each zone seen in this view -> all zones; right-click goes backwards.
+        local steps = { "", "@here" }
+        for _, z in ipairs(TrackerUI.zones or {}) do
+            steps[#steps + 1] = z
+        end
+        local idx = 1
+        for i, z in ipairs(steps) do
+            if z == state.zone then idx = i end
+        end
+        idx = (mouseBtn == "RightButton") and ((idx - 2) % #steps + 1) or (idx % #steps + 1)
+        state.zone = steps[idx]
+        scrollOffset = 0
+        TrackerUI.Refresh()
+    end)
+    ctl.zoneBtn:SetScript("OnEnter", function(self)
+        self.hovered = true
+        self:paint()
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:SetText(L.trackerZoneTitle, 1, 0.82, 0)
+        GameTooltip:AddLine(L.trackerZoneTip, 0.85, 0.85, 0.85, true)
+        GameTooltip:Show()
+    end)
+    ctl.zoneBtn:SetScript("OnLeave", function(self)
+        self.hovered = false
+        self:paint()
+        GameTooltip:Hide()
+    end)
+
+    local searchWrap = CreateFrame("Frame", nil, row3)
+    searchWrap:SetPoint("LEFT", 0, 0)
+    searchWrap:SetPoint("RIGHT", ctl.zoneBtn, "LEFT", -3, 0)
+    searchWrap:SetHeight(20)
+    UI.frameBox(searchWrap, THEME.bg, THEME.borderSubtle, 0)
+    local sb = CreateFrame("EditBox", nil, searchWrap)
+    sb:SetPoint("TOPLEFT", 6, -2)
+    sb:SetPoint("BOTTOMRIGHT", -6, 2)
+    if sb.SetAutoFocus then sb:SetAutoFocus(false) end
+    if sb.SetFontObject then sb:SetFontObject("GameFontHighlightSmall") end
+    local ph = searchWrap:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    ph:SetPoint("LEFT", 6, 0)
+    ph:SetText(L.trackerSearch)
+    sb:SetScript("OnTextChanged", function(self)
+        local txt = self:GetText() or ""
+        ph:SetShown(txt == "")
+        if txt ~= ns.LootTracker.search then
+            ns.LootTracker.search = txt
+            scrollOffset = 0
+            if frame and frame:IsShown() then TrackerUI.Refresh() end
+        end
+    end)
+    sb:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+    -- Esc only leaves the box; the filter text stays until it is deleted.
+    sb:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+    ctl.searchBox, ctl.searchPlaceholder, ctl.searchWrap = sb, ph, searchWrap
+
     -- Scrollable content panel
     local listTop = TITLE_H + SUMMARY_H + CTRL_H + 14
     listPanel = CreateFrame("Frame", nil, frame)
@@ -1113,6 +1326,7 @@ local function BuildFrame()
         fit[#fit + 1] = b
     end
     fit[#fit + 1], fit[#fit + 2], fit[#fit + 3] = filterBtn, smartBtn, sortBtn
+    fit[#fit + 1], fit[#fit + 2], fit[#fit + 3] = ctl.zoneBtn, ctl.itemSortBtn, ctl.alphaBtn
     for _, b in ipairs(fit) do
         local w = b.GetWidth and b:GetWidth()
         if type(w) == "number" and w > 8 then b.label:SetWidth(w - 8) end
@@ -1128,6 +1342,7 @@ local function BuildFrame()
         viewBtns = viewBtns,
         filterBtn = filterBtn,
         sortBtn = sortBtn,
+        ctl = ctl,
         headers = headerPool,
         tiles = tilePool,
         feedRows = feedPool,
@@ -1174,8 +1389,20 @@ function TrackerUI.Refresh()
 
     if lt.view == "recent" then
         local events = ns.LootTracker.RecentEvents(lt.filter)
+        local needle = ns.LootTracker.FoldText(ns.LootTracker.search):match("^%s*(.-)%s*$")
+        if needle ~= "" then
+            local kept = {}
+            for _, ev in ipairs(events) do
+                local hit = ns.LootTracker.FoldText(ns.LootTracker.DisplayName(ev)):find(needle, 1, true)
+                for _, it in ipairs(not hit and ev.items or {}) do
+                    if ns.LootTracker.FoldText(it.name):find(needle, 1, true) then hit = true end
+                end
+                if hit then kept[#kept + 1] = ev end
+            end
+            events = kept
+        end
         if #events == 0 then
-            emptyFS:SetText(L.trackerEmpty)
+            emptyFS:SetText(needle ~= "" and L.noMatches or L.trackerEmpty)
             emptyFS:SetWidth(math.max(160, curW - 44))
             emptyFS:Show()
             contentHeight = 0
@@ -1186,7 +1413,8 @@ function TrackerUI.Refresh()
         footLeft:SetText(L.trackerFeedFooter:format(#events) .. " · " .. L.trackerFeedLiveOnly)
     else
         if #mobs == 0 then
-            emptyFS:SetText(L.trackerEmpty)
+            local filtered = ns.LootTracker.FoldText(ns.LootTracker.search):find("%S") or lt.zone ~= ""
+            emptyFS:SetText(filtered and L.noMatches or L.trackerEmpty)
             emptyFS:SetWidth(math.max(160, curW - 44))
             emptyFS:Show()
             contentHeight = 0

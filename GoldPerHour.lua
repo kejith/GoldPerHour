@@ -1142,11 +1142,14 @@ local function FillMetricTooltip(metricKey, snap)
             end
         end
         local src = snap.xpSources or {}
-        if (src.mob or 0) > 0 or (src.quest or 0) > 0 or (src.other or 0) > 0 then
+        if (src.mob or 0) > 0 or (src.quest or 0) > 0 or (src.explore or 0) > 0 or (src.other or 0) > 0 then
             GameTooltip:AddLine(" ")
             if (src.mob or 0) > 0 then GameTooltip:AddDoubleLine(L.srcMobs, fmt(src.mob), 0.85, 0.85, 0.85, 1, 1, 1) end
             if (src.quest or 0) > 0 then
                 GameTooltip:AddDoubleLine(L.srcQuests, fmt(src.quest), 0.85, 0.85, 0.85, 1, 1, 1)
+            end
+            if (src.explore or 0) > 0 then
+                GameTooltip:AddDoubleLine(L.srcExplore, fmt(src.explore), 0.85, 0.85, 0.85, 1, 1, 1)
             end
             if (src.other or 0) > 0 then
                 GameTooltip:AddDoubleLine(L.srcOther, fmt(src.other), 0.85, 0.85, 0.85, 1, 1, 1)
@@ -2958,6 +2961,7 @@ end
 local entered = false
 function handlers.PLAYER_ENTERING_WORLD(_, isReloadingUi)
     ns.Ledger.CheckInstance()
+    ns.Ledger.ClearContexts() -- a loading screen closes every vendor/bank/mail window
     if entered then
         if ns.Metrics then ns.Metrics.OnEnteringWorld() end
         return
@@ -3189,6 +3193,12 @@ end
 
 function handlers.CHAT_MSG_SYSTEM(text)
     if ns.Ledger and ns.Ledger.OnSystemMessage then ns.Ledger.OnSystemMessage(text) end
+    if ns.Metrics and ns.Metrics.OnExploreMessage then ns.Metrics.OnExploreMessage(text) end
+end
+
+-- "Discovered <zone>: <n> experience gained" is shown as an info message on some clients instead of in chat.
+function handlers.UI_INFO_MESSAGE(_, message)
+    if ns.Metrics and ns.Metrics.OnExploreMessage then ns.Metrics.OnExploreMessage(message) end
 end
 
 function handlers.MERCHANT_SHOW()
@@ -3215,6 +3225,11 @@ function handlers.TRAINER_SHOW() ns.Ledger.SetContext("trainer", true) end
 function handlers.TRAINER_CLOSED() ns.Ledger.SetContext("trainer", false) end
 function handlers.TRADE_SHOW() ns.Ledger.SetContext("trade", true) end
 function handlers.TRADE_CLOSED() ns.Ledger.SetContext("trade", false) end
+function handlers.BARBER_SHOP_OPEN() ns.Ledger.SetContext("barber", true) end
+function handlers.BARBER_SHOP_CLOSE() ns.Ledger.SetContext("barber", false) end
+function handlers.PET_STABLE_SHOW() ns.Ledger.SetContext("stable", true) end
+function handlers.PET_STABLE_CLOSED() ns.Ledger.SetContext("stable", false) end
+function handlers.CONFIRM_TALENT_WIPE(cost) ns.Ledger.OnRespecConfirm(cost) end
 function handlers.PLAYER_INTERACTION_MANAGER_FRAME_SHOW(itype) ns.Ledger.OnPlayerInteraction(itype, true) end
 function handlers.PLAYER_INTERACTION_MANAGER_FRAME_HIDE(itype) ns.Ledger.OnPlayerInteraction(itype, false) end
 function handlers.SCREENSHOT_SUCCEEDED()

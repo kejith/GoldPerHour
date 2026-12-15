@@ -194,6 +194,19 @@ function Wealth.CharMoney(charKey)
     return (c and c.money) or 0
 end
 
+-- Value of a history list `{ {t, money}, ... }` at `ts`: the latest point at or before `ts`. A time before the first
+-- point reads as the first point (nothing is known earlier, so no change is assumed). Returns nil for an empty list.
+function Wealth.ValueAt(list, ts)
+    if type(list) ~= "table" or #list == 0 then return nil end
+    local value = list[1][2]
+    for i = 1, #list do
+        local pt = list[i]
+        if pt[1] > ts then break end
+        value = pt[2]
+    end
+    return value
+end
+
 -- Compute wealth change relative to `seconds` ago using a history list `{ {t, money}, ... }`.
 function Wealth.Delta(list, seconds, currentVal)
     if type(list) ~= "table" or #list == 0 then return nil end

@@ -4,6 +4,21 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-15
+
+### Added
+- Mob Loot Tracker: search box (mob and item names, umlaut-folded), zone filter (all, current zone, any zone seen), item order (value, quantity, value per piece), window opacity (100/85/70/50%) and a lock button for position and size; kill and summary numbers follow the filters, gold/h in the Live scope.
+- New loot categories: Lockpicking (Pick Lock, outside instances) and Opening (clams, lockboxes and bags opened outside instances; previously booked as Treasure).
+- Exploration XP is its own XP source instead of "mob" XP.
+- Dashboard: change versus the previous equivalent period next to the Loot, Net and AH values (prorated for running periods), Farm Zones sorted by gold/h with a rate bar, an AH "Net Profit" view (per day and per item), and an "Unexplained" cashflow figure comparing booked income and expense with the real wallet change.
+- Cashflow "other" entries carry a cause for guild bank, barber, stable master, respec and spirit healer.
+
+### Fixed
+- Honest limits: Prospecting and Milling do not exist in this client, so there is no category for them.
+- Cashflow reconciliation and AH net profit work for the "All" period, do not flag history before the first wealth snapshot as unexplained and count deposits across days correctly.
+- Exploration XP lines that arrive twice or in localized word orders are booked once and move only the buckets they were credited to.
+- Respec fees are recognized through the talent wipe confirmation; fee contexts are reset on loading screens; a Pick Lock cast no longer relabels boss chests in dungeons.
+
 ## [0.11.1] - 2026-12-15
 
 Second audit pass over the 0.11.0 changes (independent review, then fixes).

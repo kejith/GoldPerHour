@@ -917,6 +917,31 @@ end
 
 function Ledger.OnAuctionCreated() MarkAHPost() end
 
+-- PlayerInteractionType value -> cause label of fees booked as "other" (false = not a fee service). Matched by
+-- explicit enum names: a substring match also caught services that cost no gold (and missed the pet untrainer).
+local OTHER_CAUSE_BY_TYPE = {}
+local OTHER_CAUSE_ENUMS = {
+    BarbersChoice = "barber",
+    StableMaster = "stable",
+    TalentMaster = "respec",
+    SpecializationMaster = "respec",
+    PetUntrainer = "respec",
+}
+local OTHER_CAUSES = { "guildBank", "barber", "stable", "respec" }
+local respecPending = nil -- { cost, at }: CONFIRM_TALENT_WIPE has no interaction window, the fee follows the popup
+
+-- CONFIRM_TALENT_WIPE(cost, respecType): the respec fee leaves the wallet right after the confirm click.
+function Ledger.OnRespecConfirm(cost) respecPending = { cost = tonumber(cost) or 0, at = GetTime() } end
+
+-- Window and loading screens close every service window without a HIDE event: forget all open contexts.
+function Ledger.ClearContexts()
+    for k in pairs(ui) do
+        ui[k] = false
+    end
+    pendingMails, pendingSendMail = {}, nil
+    respecPending = nil
+end
+
 function Ledger.SetContext(key, active)
     ui[key] = active and true or false
     if key == "mail" and not active then
@@ -926,7 +951,7 @@ function Ledger.SetContext(key, active)
 end
 
 function Ledger.OnPlayerInteraction(itype, shown)
-    if not Enum or not Enum.PlayerInteractionType then return end
+    if itype == nil or not Enum or not Enum.PlayerInteractionType then return end
     local PIT = Enum.PlayerInteractionType
     if itype == PIT.AccountBanker then
         Ledger.SetContext("accountBank", shown)
@@ -944,6 +969,20 @@ function Ledger.OnPlayerInteraction(itype, shown)
         Ledger.SetContext("trainer", shown)
     elseif itype == PIT.TradePartner then
         Ledger.SetContext("trade", shown)
+    else
+        -- A barber, respec or stable fee is labelled instead of vanishing into a bare "other".
+        local cause = OTHER_CAUSE_BY_TYPE[itype]
+        if cause == nil then
+            cause = false
+            for name, value in pairs(PIT) do
+                if value == itype and OTHER_CAUSE_ENUMS[name] then
+                    cause = OTHER_CAUSE_ENUMS[name]
+                    break
+                end
+            end
+            OTHER_CAUSE_BY_TYPE[itype] = cause
+        end
+        if cause then Ledger.SetContext(cause, shown) end
     end
 end
 
@@ -1074,18 +1113,243 @@ function Ledger.OnPlayerMoney(delta, lootState, onSessionMoney)
         return false
     end
 
-    -- 10. Fallback: never lose track of any money change.
-    Ledger.RecordCashflow(
-        delta > 0 and "in" or "out",
-        "other",
-        math.abs(delta),
-        ui.guildBank and { note = "guildBank" } or nil
-    )
-    if not ui.guildBank then
+    -- 10. Fallback: never lose track of any money change. A fee service window that is open names the cause.
+    local cause
+    for _, key in ipairs(OTHER_CAUSES) do
+        if ui[key] then
+            cause = key
+            break
+        end
+    end
+    if not cause and delta < 0 and respecPending then
+        if now - respecPending.at <= 120 and (respecPending.cost <= 0 or respecPending.cost == -delta) then
+            cause = "respec"
+            respecPending = nil
+        end
+    end
+    Ledger.RecordCashflow(delta > 0 and "in" or "out", "other", math.abs(delta), cause and { note = cause } or nil)
+    if not cause then
         -- A group coin split can fire PLAYER_MONEY before its chat line; OnChatMsgMoney may still claim it.
         QueueLateClaim("other", delta, now)
     end
     return false
+end
+
+---------------------------------------------------------------------------
+-- Reports (pure functions over saved data, used by the dashboard)
+---------------------------------------------------------------------------
+local DAY_SECONDS = 86400
+
+local function StartOfDay(ts, plusDays)
+    local t = date("*t", ts)
+    return time({ year = t.year, month = t.month, day = t.day + (plusDays or 0), hour = 0, min = 0, sec = 0 })
+end
+
+-- Local noon of a "YYYY-MM-DD" day key (nil for anything else).
+local function DayKeyNoon(key)
+    local y, m, d = tostring(key):match("^(%d%d%d%d)-(%d%d)-(%d%d)$")
+    if not y then return nil end
+    return time({ year = tonumber(y), month = tonumber(m), day = tonumber(d), hour = 12, min = 0, sec = 0 })
+end
+
+-- Saved days that overlap [fromTs, toTs]: the daily buckets are the only complete record (loot coin is not in
+-- db.ledger), so reports work on day boundaries. The effective window runs from the start of the first day to the
+-- end of the last day (or now, for today). Only days that exist are visited, so an "all time" window (fromTs = 0) is
+-- clamped to the first saved day instead of walking calendar days from 1970. Returns the day keys (ascending) and
+-- the effective bounds.
+local function ReportDays(fromTs, toTs)
+    local now = time()
+    toTs = math.min(toTs or now, now)
+    fromTs = fromTs or (toTs - 30 * DAY_SECONDS)
+    if fromTs > toTs then fromTs = toTs end
+    local all = {}
+    for key in pairs(db and db.daily or {}) do
+        if DayKeyNoon(key) then all[#all + 1] = key end
+    end
+    table.sort(all)
+    local last = math.min(StartOfDay(toTs, 1), now)
+    if #all == 0 then return {}, StartOfDay(toTs), last end
+    local earliestNoon = DayKeyNoon(all[1])
+    local first, fromKey
+    if fromTs <= earliestNoon then
+        first, fromKey = StartOfDay(earliestNoon), all[1]
+    else
+        first, fromKey = StartOfDay(fromTs), Ledger.DayKey(fromTs)
+    end
+    local toKey = Ledger.DayKey(toTs)
+    local keys = {}
+    for _, key in ipairs(all) do
+        if key >= fromKey and key <= toKey then keys[#keys + 1] = key end
+    end
+    return keys, first, last
+end
+
+local function AddTo(map, key, amount) map[key] = (map[key] or 0) + amount end
+
+-- Compares what the cashflow bookings explain with what the wallets actually did.
+--   income / expense  booked cashflow of the overlapping days (all kinds)
+--   walletDelta       account wealth (characters + Warband bank + mail in transit) at the end minus at the start of
+--                     the effective window, nil when no wealth history exists
+--   unexplained       walletDelta - (income - expense): money the addon did not see (nil without history)
+--   partial           true when the wealth history starts after the window: walletDelta and unexplained stay nil
+--   bySource          { income = { kind = copper }, expense = { kind = copper } }
+--   otherNotes        the "other" bucket split by cause (guildBank, barber, stable, respec, ...) from the
+--                     transaction log, which only holds the latest entries (otherNotesPartial)
+function Ledger.Reconcile(fromTs, toTs)
+    local result = {
+        income = 0,
+        expense = 0,
+        net = 0,
+        bySource = { income = {}, expense = {} },
+        otherNotes = { income = {}, expense = {} },
+        otherNotesPartial = false,
+        days = 0,
+    }
+    if not db then return result end
+    local keys, first, last = ReportDays(fromTs, toTs)
+    result.from, result.to, result.days = first, last, #keys
+    for _, key in ipairs(keys) do
+        local d = db.daily and db.daily[key]
+        local cf = d and d.cashflow
+        if cf then
+            for kind, v in pairs(cf.income or {}) do
+                AddTo(result.bySource.income, kind, v)
+                result.income = result.income + v
+            end
+            for kind, v in pairs(cf.expense or {}) do
+                AddTo(result.bySource.expense, kind, v)
+                result.expense = result.expense + v
+            end
+        end
+    end
+    result.net = result.income - result.expense
+
+    -- "other" by cause: the log holds only the newest entries, so an older window is incomplete.
+    local log = db.ledger or {}
+    result.otherNotesPartial = (#log > 0 and log[1].t > first and #log >= MAX_LEDGER) or false
+    for _, e in ipairs(log) do
+        if e.kind == "other" and e.t >= first and e.t <= last then
+            AddTo(
+                e.dir == "in" and result.otherNotes.income or result.otherNotes.expense,
+                e.note or "unknown",
+                e.amount or 0
+            )
+        end
+    end
+
+    -- A window whose first booked day lies a whole day or more before the first wealth snapshot has no known
+    -- starting balance (ValueAt would read the first point), so those days would show up as "unexplained":
+    -- report it as partial instead. A first snapshot on the first day itself is the normal install case.
+    local history = db.wealth and db.wealth.accountHistory
+    local a = ns.Wealth and ns.Wealth.ValueAt and ns.Wealth.ValueAt(history, first)
+    local b = ns.Wealth and ns.Wealth.ValueAt and ns.Wealth.ValueAt(history, last)
+    if a and b then
+        if type(history) == "table" and history[1] and history[1][1] >= first + 86400 then
+            result.partial = true
+        else
+            result.walletDelta = b - a
+            result.unexplained = result.walletDelta - result.net
+        end
+    end
+    return result
+end
+
+-- Net auction house profit per day and per item over the days that overlap [fromTs, toTs].
+--   net = sold net (gross - AH cut) - purchases - deposits lost
+-- A deposit is lost when it was paid at posting but not refunded with a sale (expired or cancelled listings). Day rows
+-- carry the signed difference (paid - returned), the total is clamped at 0; `activeListings` = { count, copper } counts
+-- the listings still up, whose deposits are not lost yet.
+-- Returns { from, to, days = { { day, sales, gross, cut, salesNet, buys, purchases, depositsPaid, depositsReturned,
+-- depositsLost, net } }, total = <same fields summed>, items = { { itemID, name, sales, qty, gross, cut, net } sorted by
+-- net }, itemsPartial }. Purchases and deposits carry no item, so per-item values are sales only; the items come from
+-- the transaction log, which only holds the latest entries (itemsPartial).
+function Ledger.AhNetProfit(fromTs, toTs)
+    local out = { days = {}, items = {}, itemsPartial = false }
+    local total = {
+        sales = 0,
+        gross = 0,
+        cut = 0,
+        salesNet = 0,
+        buys = 0,
+        purchases = 0,
+        depositsPaid = 0,
+        depositsReturned = 0,
+        depositsLost = 0,
+        net = 0,
+    }
+    out.total = total
+    if not db then return out end
+    local keys, first, last = ReportDays(fromTs, toTs)
+    out.from, out.to = first, last
+    for _, key in ipairs(keys) do
+        local d = db.daily and db.daily[key]
+        if d then
+            local ah = d.ah or {}
+            local expense = (d.cashflow and d.cashflow.expense) or {}
+            local row = {
+                day = key,
+                sales = ah.sales or 0,
+                gross = ah.gross or 0,
+                cut = ah.cut or 0,
+                salesNet = ah.net or 0,
+                buys = ah.buys or 0,
+                purchases = expense.ahBuy or 0,
+                depositsPaid = expense.ahDeposit or 0,
+                depositsReturned = ah.deposit or 0,
+            }
+            -- Signed: a refund that arrives with a sale on a later day than the posting is credited on that later day
+            -- (negative cost), so a deposit that was returned is not counted as lost on the day it was paid.
+            row.depositsLost = row.depositsPaid - row.depositsReturned
+            row.net = row.salesNet - row.purchases - row.depositsLost
+            if row.sales > 0 or row.buys > 0 or row.purchases > 0 or row.depositsPaid > 0 then
+                out.days[#out.days + 1] = row
+                for field in pairs(total) do
+                    total[field] = total[field] + row[field]
+                end
+            end
+        end
+    end
+
+    -- Over the whole period a deposit is lost only when more was paid than came back; refunds for listings posted
+    -- before the period are not profit of this period.
+    if total.depositsLost < 0 then total.depositsLost = 0 end
+    total.net = total.salesNet - total.purchases - total.depositsLost
+    -- Deposits of listings that are still up are not lost yet: the saved listing snapshot of all characters.
+    local listings, listedCopper = 0, 0
+    for _, p in pairs(db.ahPending or {}) do
+        if type(p) == "table" then
+            listings = listings + (tonumber(p.listedCount) or 0)
+            listedCopper = listedCopper + (tonumber(p.listedCopper) or 0)
+        end
+    end
+    out.activeListings = { count = listings, copper = listedCopper }
+
+    local byItem = {}
+    local log = db.ledger or {}
+    out.itemsPartial = (#log > 0 and log[1].t > first and #log >= MAX_LEDGER) or false
+    for _, e in ipairs(log) do
+        if e.kind == "ah" and e.dir == "in" and e.t >= first and e.t <= last then
+            local id = e.itemID
+            local name = e.item
+            local key = id and ("i" .. id) or (name and ("n" .. name)) or "?"
+            local it = byItem[key]
+            if not it then
+                it = { itemID = id, name = name, sales = 0, qty = 0, gross = 0, cut = 0, net = 0 }
+                byItem[key] = it
+                out.items[#out.items + 1] = it
+            end
+            it.sales = it.sales + 1
+            it.qty = it.qty + (e.count or 1)
+            it.gross = it.gross + (e.gross or 0)
+            it.cut = it.cut + (e.cut or 0)
+            it.net = it.net + math.max(0, (e.gross or 0) - (e.cut or 0))
+        end
+    end
+    table.sort(out.items, function(x, y)
+        if x.net ~= y.net then return x.net > y.net end
+        return (x.name or "") < (y.name or "")
+    end)
+    return out
 end
 
 local function InstallHooks()
@@ -1174,6 +1438,7 @@ end
 function Ledger.ResetTransient()
     pendingMails, pendingSendMail, pendingQuest = {}, nil, nil
     claimedChatMoneys, recentLootMoney, otherIncomeQueue = {}, nil, {}
+    respecPending = nil
     ahPostSeq, ahPostUntil, ahBuySeq, ahBuyUntil, repairUntil = 0, 0, 0, 0, 0
     for k in pairs(ui) do
         ui[k] = false

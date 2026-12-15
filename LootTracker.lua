@@ -567,6 +567,11 @@ local function EnsureState()
     if lt.view ~= "grouped" and lt.view ~= "recent" then lt.view = "grouped" end
     if lt.filter ~= "mob" and lt.filter ~= "all" then lt.filter = "mob" end
     if lt.sort ~= "recent" and lt.sort ~= "value" and lt.sort ~= "kills" then lt.sort = "recent" end
+    -- View options of the floating window: item order inside a card, zone filter, window opacity and position lock.
+    if lt.itemSort ~= "value" and lt.itemSort ~= "count" and lt.itemSort ~= "unit" then lt.itemSort = "value" end
+    if type(lt.zone) ~= "string" then lt.zone = "" end
+    if lt.alpha ~= 1 and lt.alpha ~= 0.85 and lt.alpha ~= 0.7 and lt.alpha ~= 0.5 then lt.alpha = 1 end
+    lt.locked = lt.locked and true or false
     lt.collapsed = lt.collapsed or {}
     lt.live = lt.live or {}
     lt.live.started = lt.live.started or NowEpoch()
@@ -1114,6 +1119,119 @@ function LootTracker.RemoveLiveMob(mobKey)
     LootTracker.revision = (LootTracker.revision or 0) + 1
     LootTracker.NotifyChanged(true)
     return true
+end
+
+-- View filters of the floating window (search text, zone, item order). They only shape what is shown: the saved
+-- data and the aggregate cache stay untouched, and the search text itself is never saved.
+LootTracker.search = ""
+
+-- Lua 5.1 lower() only folds ASCII; fold the Latin-1 letters of UTF-8 text too (typing "ÄLTER" finds "Älterer").
+function LootTracker.FoldText(text)
+    text = tostring(text or ""):lower()
+    text = text:gsub("\195([\128-\158])", function(c)
+        if c == "\151" then return nil end -- the multiplication sign has no lower-case form
+        return "\195" .. string.char(c:byte() + 32)
+    end)
+    -- Cyrillic capitals (U+0400-042F) -> lower case (U+0430-045F).
+    text = text:gsub("\208([\128-\175])", function(c)
+        local b = c:byte()
+        if b >= 160 then return "\209" .. string.char(b - 32) end -- U+0420-042F
+        if b >= 144 then return "\208" .. string.char(b + 32) end -- U+0410-041F
+        return "\209" .. string.char(b + 16) -- U+0400-040F
+    end)
+    return text
+end
+
+-- Distinct zones of the cards, sorted by name.
+function LootTracker.ZonesOf(list)
+    local seen, out = {}, {}
+    for _, m in ipairs(list or {}) do
+        local z = m.zone
+        if type(z) == "string" and z ~= "" and not seen[z] then
+            seen[z] = true
+            out[#out + 1] = z
+        end
+    end
+    table.sort(out)
+    return out
+end
+
+local ITEM_ORDER = {
+    count = function(a, b)
+        if (a.n or 0) ~= (b.n or 0) then return (a.n or 0) > (b.n or 0) end
+        return (a.v or 0) > (b.v or 0)
+    end,
+    unit = function(a, b)
+        local ua, ub = (a.v or 0) / math.max(1, a.n or 0), (b.v or 0) / math.max(1, b.n or 0)
+        if ua ~= ub then return ua > ub end
+        return (a.n or 0) > (b.n or 0)
+    end,
+}
+
+-- Returns the cards that pass the search and zone filter (item lists narrowed to the matching items when the card
+-- name itself does not match, items re-ordered by `itemSort`) and, when a filter is active, a summary of exactly
+-- those cards. Cards are copied before they change, because the aggregate cache hands out shared tables.
+function LootTracker.ApplyViewFilter(list, search, zone, itemSort)
+    local needle = LootTracker.FoldText(search):match("^%s*(.-)%s*$")
+    local wantZone = zone
+    if zone == "@here" then wantZone = GetRealZoneText and GetRealZoneText() or "" end
+    local zoneActive = type(wantZone) == "string" and wantZone ~= ""
+    local order = ITEM_ORDER[itemSort]
+    if needle == "" and not zoneActive and not order then return list, nil end
+
+    local out = {}
+    local summary = { totalKills = 0, uniqueMobs = 0, totalValue = 0, totalCoin = 0, totalVendor = 0 }
+    for _, m in ipairs(list) do
+        local keep = true
+        local card = m
+        if zoneActive and m.zone ~= wantZone then keep = false end
+        if keep and needle ~= "" and not LootTracker.FoldText(m.name):find(needle, 1, true) then
+            local hits = {}
+            for _, it in ipairs(m.itemList or {}) do
+                if LootTracker.FoldText(it.name):find(needle, 1, true) then hits[#hits + 1] = it end
+            end
+            if #hits == 0 then
+                keep = false
+            else
+                card = {}
+                for k, v in pairs(m) do
+                    card[k] = v
+                end
+                card.itemList = hits
+                card.coin = 0 -- the coin tile is not an item match
+                -- The header and the summary show the matching items only.
+                card.val, card.vval = 0, 0
+                for _, it in ipairs(hits) do
+                    card.val = card.val + (it.v or 0)
+                    card.vval = card.vval + (it.vv or 0)
+                end
+            end
+        end
+        if keep then
+            if order then
+                if card == m then
+                    card = {}
+                    for k, v in pairs(m) do
+                        card[k] = v
+                    end
+                end
+                local sorted = {}
+                for i, it in ipairs(card.itemList or {}) do
+                    sorted[i] = it
+                end
+                table.sort(sorted, order)
+                card.itemList = sorted
+            end
+            out[#out + 1] = card
+            summary.totalKills = summary.totalKills + (m.kills or 0)
+            summary.uniqueMobs = summary.uniqueMobs + 1
+            summary.totalValue = summary.totalValue + (card.val or 0)
+            summary.totalCoin = summary.totalCoin + (card.coin or 0)
+            summary.totalVendor = summary.totalVendor + (card.vval or 0)
+        end
+    end
+    if needle == "" and not zoneActive then return out, nil end
+    return out, summary
 end
 
 function LootTracker.GetState() return EnsureState() end

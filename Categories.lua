@@ -65,6 +65,13 @@ local ENGINEERING_SPELLS = {
 local PICKPOCKET_SPELLS = {
     [921] = true, -- Pick Pocket
 }
+-- Pick Lock on a lockbox in the bags or on a locked chest. This client has no Prospecting or Milling spells.
+local LOCKPICK_SPELLS = {
+    [1804] = true, -- Pick Lock (Rogue)
+    [6461] = true, -- Pick Lock (lockbox ranks)
+    [6463] = true,
+}
+local LOCKPICK_BASE = 1804
 
 -- Ordered registry of built-in categories.
 -- Note: "loot" is kept as the internal key for Overworld loot for full SavedVariables compatibility.
@@ -112,10 +119,22 @@ local CATEGORY_LIST = {
         color = { 0.85, 0.78, 0.25 },
     },
     {
+        id = "lockpicking",
+        group = "profession",
+        icon = "Interface\\Icons\\INV_Misc_Key_03",
+        color = { 0.55, 0.62, 0.70 },
+    },
+    {
         id = "treasure",
         group = "world",
         icon = "Interface\\Icons\\INV_Box_01",
         color = { 0.83, 0.65, 0.23 },
+    },
+    {
+        id = "opening",
+        group = "world",
+        icon = "Interface\\Icons\\INV_Misc_Bag_10",
+        color = { 0.45, 0.70, 0.62 },
     },
     {
         id = "dungeon",
@@ -190,6 +209,7 @@ local BASE_SPELL_KINDS = {
     { DISENCHANT_BASE, "enchanting" },
     { ENGINEERING_BASE, "engineering" },
     { PICKPOCKET_BASE, "pickpocket" },
+    { LOCKPICK_BASE, "lockpicking" },
 }
 
 -- Lazily cached localized spell-name -> gather kind lookup to avoid repeated C_Spell calls on every combat cast.
@@ -232,6 +252,7 @@ local function ClassifyGatherSpell(spellID, db)
     if ENCHANTING_SPELLS[spellID] then return "enchanting" end
     if ENGINEERING_SPELLS[spellID] then return "engineering" end
     if PICKPOCKET_SPELLS[spellID] then return "pickpocket" end
+    if LOCKPICK_SPELLS[spellID] then return "lockpicking" end
 
     local nameMap = BaseSpellNameMap()
     if nameMap and C_Spell and C_Spell.GetSpellName then
@@ -330,6 +351,14 @@ function ns.ClassifyLoot(slotCount, isFromItem)
             return "engineering"
         end
         if recentKind == "pickpocket" and AllSourcesMatch(slotCount, "Creature") then return "pickpocket" end
+        -- Lockpicking only applies outside instances; a boss chest in a dungeon stays with the dungeon.
+        if
+            recentKind == "lockpicking"
+            and ns.WorldCategory() == "loot"
+            and (isFromItem or AllSourcesMatch(slotCount, "Item") or AllSourcesMatch(slotCount, "GameObject"))
+        then
+            return "lockpicking"
+        end
     end
 
     local worldCat = ns.WorldCategory()
@@ -341,7 +370,8 @@ function ns.ClassifyLoot(slotCount, isFromItem)
         return worldCat == "loot" and "treasure" or worldCat
     end
 
-    if isFromItem or AllSourcesMatch(slotCount, "Item") then return worldCat == "loot" and "treasure" or worldCat end
+    -- Opened items (clams, bags, unpicked lockboxes): their own category outside instances.
+    if isFromItem or AllSourcesMatch(slotCount, "Item") then return worldCat == "loot" and "opening" or worldCat end
 
     return worldCat
 end

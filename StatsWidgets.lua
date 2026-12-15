@@ -186,6 +186,22 @@ local function SignedMoney(copper)
     return ColorText(hex, prefix .. ns.Money(math.abs(copper)))
 end
 
+-- Coloured percentage change of `cur` against `prev` ("+12%"); nil when there is nothing to compare with.
+-- A negative `prev` is measured against its absolute value so a loss turning into a profit reads as an increase.
+local function DeltaText(cur, prev)
+    if type(cur) ~= "number" or type(prev) ~= "number" or prev == 0 then return nil end
+    local pct = (cur - prev) / math.abs(prev) * 100
+    if pct ~= pct then return nil end
+    local shown = math.floor(math.abs(pct) + 0.5)
+    if shown < 1 then return ColorText("a8998a", "±0%") end
+    local capped = shown > 999
+    local txt = (capped and "999" or tostring(shown)) .. "%"
+    local sign = pct > 0 and "+" or "-"
+    -- Beyond 999 % the figure is only a lower bound: ">+999%".
+    local shownTxt = capped and (">" .. sign .. txt) or (sign .. txt)
+    return ColorText(pct > 0 and "4ce64c" or "f05454", shownTxt)
+end
+
 local function ShortMoney(copper)
     copper = math.floor((copper or 0) + 0.5)
     local neg = copper < 0
@@ -839,6 +855,7 @@ ns.StatsUI = {
     flatButton = flatButton,
     ColorText = ColorText,
     SignedMoney = SignedMoney,
+    DeltaText = DeltaText,
     ShortMoney = ShortMoney,
     Duration = Duration,
     ItemText = ItemText,

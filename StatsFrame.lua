@@ -141,6 +141,18 @@ local function PeriodCutoffs(periodKey)
     return ns.Ledger.DayKey(startTs), startTs
 end
 
+-- The equivalent period right before the active one (yesterday, the 7 days before the last 7, ...) as [startKey, endKey).
+-- nil for "all", which has nothing to compare with.
+local function PreviousCutoffs(periodKey)
+    local back = PERIOD_DAYS_BACK[periodKey]
+    if not back then return nil end
+    local now = time()
+    return ns.Ledger.DayKey(LocalMidnight(now, 2 * back + 1)), ns.Ledger.DayKey(LocalMidnight(now, back))
+end
+
+-- Label key of the "compared with ..." text for a period.
+local CMP_LABEL = { today = "cmpYesterday", ["7d"] = "cmpPrev7d", ["30d"] = "cmpPrev30d" }
+
 local function SaleNet(e)
     local amt = e.amount or 0
     if e.gross and e.gross > 0 then return math.max(0, e.gross - (e.cut or 0)) end
@@ -169,7 +181,7 @@ local function ItemNameByID(id)
     return nil
 end
 
-local function AggregatePeriod(periodKey)
+local function AggregatePeriod(periodKey, previous)
     local out = {
         days = 0,
         lootTotal = 0,
@@ -184,12 +196,20 @@ local function AggregatePeriod(periodKey)
         zones = {},
     }
     if not db or not db.daily then return out end
-    local cutoffKey = PeriodCutoffs(periodKey)
+    local cutoffKey, endKey
+    if previous then
+        cutoffKey, endKey = PreviousCutoffs(periodKey)
+        if not cutoffKey then return out end
+    else
+        cutoffKey = PeriodCutoffs(periodKey)
+    end
 
     -- Iterate days in chronological order so item category/quality stay deterministic (newest wins).
     local dayKeys = {}
     for dayKey, d in pairs(db.daily) do
-        if type(d) == "table" and (not cutoffKey or dayKey >= cutoffKey) then dayKeys[#dayKeys + 1] = dayKey end
+        if type(d) == "table" and (not cutoffKey or dayKey >= cutoffKey) and (not endKey or dayKey < endKey) then
+            dayKeys[#dayKeys + 1] = dayKey
+        end
     end
     table.sort(dayKeys)
 
@@ -248,19 +268,152 @@ local function AggregatePeriod(periodKey)
     return out
 end
 
+-- Dashboard helpers that pull data from the Ledger when it offers it (a table keeps the file's upvalue count down).
+local Cmp = {}
+
+-- Start of the period for the Ledger reports. "All" has no cutoff (0): the Ledger walks calendar days, so it
+-- starts at the first day that has saved data instead of 1970.
+function Cmp.FromTs(cutoffTs)
+    if type(cutoffTs) == "number" and cutoffTs > 0 then return cutoffTs end
+    local first
+    for dayKey, d in pairs(db.daily or {}) do
+        if type(d) == "table" and type(dayKey) == "string" and (not first or dayKey < first) then first = dayKey end
+    end
+    local y, m, d = (first or ""):match("^(%d+)-(%d+)-(%d+)$")
+    if y then
+        local ts = time({ year = tonumber(y), month = tonumber(m), day = tonumber(d), hour = 0, min = 0, sec = 0 })
+        if type(ts) == "number" then return ts end
+    end
+    return time()
+end
+
+-- Net AH profit rows for a period: a section per day (sales, costs, profit) and one with the revenue per item.
+-- Both come from ns.Ledger.AhNetProfit(fromTs, toTs) -> { days = { {day, sales, salesNet, purchases, depositsLost,
+-- net} }, items = { {itemID, name, sales, qty, gross, cut, net} }, itemsPartial }. Without it the days are read from
+-- the saved day buckets and the items from the ledger. Costs (purchases, lost deposits) are only known per day.
+function Cmp.AhProfitRows(periodKey, cutoffTs)
+    local L = ns.L
+    local data = { spent = 0, byDay = {}, byItem = {}, partial = false }
+    local fromLedger = false
+    if ns.Ledger and ns.Ledger.AhNetProfit then
+        local ok, res = pcall(ns.Ledger.AhNetProfit, Cmp.FromTs(cutoffTs), time())
+        if ok and type(res) == "table" and type(res.days) == "table" then
+            fromLedger = true
+            for _, r in ipairs(res.days) do
+                local costs = (r.purchases or 0) + (r.depositsLost or 0)
+                data.byDay[#data.byDay + 1] =
+                    { day = r.day, count = r.sales or 0, revenue = r.salesNet or 0, costs = costs }
+                data.spent = data.spent + costs
+            end
+            for _, r in ipairs(type(res.items) == "table" and res.items or {}) do
+                data.byItem[#data.byItem + 1] =
+                    { itemID = r.itemID, name = r.name or "?", count = r.sales or 0, revenue = r.net or 0 }
+            end
+            data.partial = res.itemsPartial and true or false
+        end
+    end
+    if not fromLedger then
+        local cutoffKey = PeriodCutoffs(periodKey)
+        for dayKey, d in pairs(db.daily or {}) do
+            local ah = type(d) == "table" and d.ah
+            if ah and (not cutoffKey or dayKey >= cutoffKey) and ((ah.sales or 0) > 0 or (ah.buys or 0) > 0) then
+                data.byDay[#data.byDay + 1] =
+                    { day = dayKey, count = ah.sales or 0, revenue = ah.net or 0, costs = ah.buyTotal or 0 }
+                data.spent = data.spent + (ah.buyTotal or 0)
+            end
+        end
+        local byItem = {}
+        for _, e in ipairs(db.ledger or {}) do
+            if e and (e.t or 0) >= (cutoffTs or 0) and e.kind == "ah" and e.dir == "in" then
+                local key = e.itemID and ("id:" .. e.itemID) or ("n:" .. (e.item or "?"))
+                local agg = byItem[key]
+                if not agg then
+                    agg = { itemID = e.itemID, name = e.item or "?", count = 0, revenue = 0 }
+                    byItem[key] = agg
+                    data.byItem[#data.byItem + 1] = agg
+                end
+                agg.count = agg.count + 1
+                agg.revenue = agg.revenue + SaleNet(e)
+            end
+        end
+    end
+
+    local rows = {}
+    local function profitCell(profit)
+        return profit >= 0 and ColorText("4ce64c", ns.Money(profit)) or ColorText("f05454", "-" .. ns.Money(-profit))
+    end
+    table.sort(data.byDay, function(a, b) return tostring(a.day) > tostring(b.day) end)
+    if #data.byDay > 0 then
+        rows[#rows + 1] = { isSection = true, cells = { ColorText("ffd100", L.secAhPerDay), "", "", "", "" } }
+    end
+    for _, r in ipairs(data.byDay) do
+        local profit = (r.revenue or 0) - (r.costs or 0)
+        rows[#rows + 1] = {
+            cells = {
+                ColorText("a8998a", tostring(r.day)),
+                tostring(r.count or 0),
+                ns.Money(r.revenue or 0),
+                ColorText("f05454", ShortMoney(r.costs or 0)),
+                profitCell(profit),
+            },
+        }
+    end
+    table.sort(data.byItem, function(a, b)
+        if (a.revenue or 0) ~= (b.revenue or 0) then return (a.revenue or 0) > (b.revenue or 0) end
+        return tostring(a.name) < tostring(b.name)
+    end)
+    if #data.byItem > 0 then
+        local title = L.secAhPerItem .. (data.partial and (" (" .. L.ahItemsPartial .. ")") or "")
+        rows[#rows + 1] = { isSection = true, cells = { ColorText("ffd100", title), "", "", "", "" } }
+    end
+    for i = 1, math.min(#data.byItem, 25) do
+        local r = data.byItem[i]
+        rows[#rows + 1] = {
+            itemID = r.itemID,
+            cells = {
+                ItemText(r.itemID, r.name, ItemQualityByID(r.itemID)),
+                tostring(r.count or 0),
+                ns.Money(r.revenue or 0),
+                "",
+                "",
+            },
+        }
+    end
+    return rows, data.spent or 0
+end
+
+-- Cashflow reconciliation for a period (booked income and expense against the real wallet change); nil when the
+-- Ledger does not offer ns.Ledger.Reconcile(fromTs, toTs) -> { income, expense, walletDelta, unexplained } or has
+-- no wallet history for the period (partial result without a number in `unexplained`).
+function Cmp.Reconcile(periodKey)
+    if not (ns.Ledger and ns.Ledger.Reconcile) then return nil end
+    local _, fromTs = PeriodCutoffs(periodKey)
+    local ok, res = pcall(ns.Ledger.Reconcile, Cmp.FromTs(fromTs), time())
+    if ok and type(res) == "table" and not res.partial and type(res.unexplained) == "number" then return res end
+    return nil
+end
+
 -- A stat in the one-line strip. `sub` is an explanation: it is not shown on the card, only behind its "?" tooltip.
-local function SetKpi(idx, title, value, sub)
+-- `delta` (optional) is a coloured change text shown next to the value; `deltaHelp` explains it behind the "?".
+local function SetKpi(idx, title, value, sub, delta, deltaHelp)
     local card = kpiCards[idx]
     if not card then return end
     if not title then
         card:Hide()
         return
     end
+    if delta then sub = ((sub and sub ~= "") and (sub .. "\n") or "") .. (deltaHelp or "") end
     card.titleText = title
     card.subText = sub or ""
-    card.valueText = value or ""
+    card.valueText = (value or "") .. (delta and ("  " .. delta) or "")
     card.title:SetText(title)
     card.value:SetText(value or "")
+    -- The change sits in its own right-aligned string: a long value is cut short, the change stays readable.
+    card.delta:SetText(delta or "")
+    card.value:ClearAllPoints()
+    card.value:SetPoint("TOPLEFT", card, "TOPLEFT", 8, -18)
+    local dw = delta and card.delta.GetStringWidth and card.delta:GetStringWidth()
+    card.value:SetPoint("TOPRIGHT", card, "TOPRIGHT", -6 - ((type(dw) == "number" and dw > 0) and (dw + 6) or 0), -18)
     card.sub:SetText(sub or "")
     if card.help then card.help:SetShown(card.subText ~= "") end
     card:Show()
@@ -1195,7 +1348,12 @@ local function RenderRates()
             )
 
             local src = snap.xpSources or {}
-            for _, pair in ipairs({ { "mob", L.srcMobs }, { "quest", L.srcQuests }, { "other", L.srcOther } }) do
+            for _, pair in ipairs({
+                { "mob", L.srcMobs },
+                { "quest", L.srcQuests },
+                { "explore", L.srcExplore },
+                { "other", L.srcOther },
+            }) do
                 local v = src[pair[1]] or 0
                 if v > 0 then
                     local share = curTotal > 0 and (v / curTotal) or 0
@@ -1428,15 +1586,48 @@ local function RenderOverview()
     local accTotal = ns.Wealth.Total()
     local dDay = ns.Wealth.Delta(db.wealth.accountHistory, 86400, accTotal)
 
+    -- Change against the equivalent previous period (not for "all"). The current period is not over yet, so the
+    -- earlier one is scaled to the part of it that has passed; nothing is shown while that part is tiny or when the
+    -- earlier period starts before the first saved day (it would be incomplete, not zero).
+    local prev, cmpLabel, scale = nil, CMP_LABEL[activePeriod], 1
+    if cmpLabel then
+        local back = PERIOD_DAYS_BACK[activePeriod]
+        local startTs = LocalMidnight(time(), 0)
+        local frac = math.max(0, math.min(1, (time() - startTs) / 86400))
+        scale = (back + frac) / (back + 1)
+        local prevStartKey = PreviousCutoffs(activePeriod)
+        local firstKey
+        for dayKey, d in pairs(db.daily or {}) do
+            if type(d) == "table" and type(dayKey) == "string" and (not firstKey or dayKey < firstKey) then
+                firstKey = dayKey
+            end
+        end
+        if scale >= 0.05 and firstKey and prevStartKey >= firstKey then prev = AggregatePeriod(activePeriod, true) end
+    end
+    local function change(cur, old)
+        if not prev then return nil, nil end
+        local scaled = old * scale
+        local txt = UI.DeltaText(cur, scaled)
+        if not txt then return nil, nil end
+        local help = L.cmpHelp:format(L[cmpLabel], ShortMoney(scaled))
+        if scale < 0.999 then help = help .. " " .. L.cmpProrated end
+        return txt, help
+    end
+    local d2, h2 = change(p.lootTotal, prev and prev.lootTotal)
+    local d3, h3 = change(p.income - p.expense, prev and (prev.income - prev.expense))
+    local d4, h4 = change(p.ah.net, prev and prev.ah.net)
+
     SetKpi(1, L.accountTotal, ns.Money(accTotal), L.period24h .. ": " .. SignedMoney(dDay))
-    SetKpi(2, L.lootTotal, ns.Money(p.lootTotal), L.vendorGuaranteed .. ": " .. ns.Money(p.vendorTotal))
+    SetKpi(2, L.lootTotal, ns.Money(p.lootTotal), L.vendorGuaranteed .. ": " .. ns.Money(p.vendorTotal), d2, h2)
     SetKpi(
         3,
         L.net,
         SignedMoney(p.income - p.expense),
-        ColorText("4ce64c", "+" .. ShortMoney(p.income)) .. " / " .. ColorText("f05454", "-" .. ShortMoney(p.expense))
+        ColorText("4ce64c", "+" .. ShortMoney(p.income)) .. " / " .. ColorText("f05454", "-" .. ShortMoney(p.expense)),
+        d3,
+        h3
     )
-    SetKpi(4, L.ahSales, ns.Money(p.ah.net), L.salesCount:format(p.ah.sales))
+    SetKpi(4, L.ahSales, ns.Money(p.ah.net), L.salesCount:format(p.ah.sales), d4, h4)
 
     local list = {}
     local catEntries = {}
@@ -1991,18 +2182,32 @@ local function RenderLoot()
         for _, z in pairs(p.zones) do
             zones[#zones + 1] = z
         end
-        table.sort(zones, function(a, b) return a.v > b.v end)
+        -- Best gold per hour first (zones with less than five minutes of time have no rate and follow by gold); the bar
+        -- behind a row is its rate relative to the best zone.
+        local function zoneRate(z) return (z.t >= 300) and (z.v / z.t * 3600) or nil end
+        local bestRate = 0
         for _, z in ipairs(zones) do
-            local gph = (z.t >= 60) and ns.Money(z.v / z.t * 3600) or ColorText("8f8272", "--")
-            local share = p.lootTotal > 0 and (z.v / p.lootTotal) or 0
+            bestRate = math.max(bestRate, zoneRate(z) or 0)
+        end
+        table.sort(zones, function(a, b)
+            local ra, rb = zoneRate(a), zoneRate(b)
+            if ra and rb and ra ~= rb then return ra > rb end
+            if (ra ~= nil) ~= (rb ~= nil) then return ra ~= nil end
+            if a.v ~= b.v then return a.v > b.v end
+            return a.zone < b.zone
+        end)
+        for _, z in ipairs(zones) do
+            local rate = zoneRate(z)
             list[#list + 1] = {
-                barShare = share,
+                barShare = (rate and bestRate > 0) and (rate / bestRate) or 0,
+                barColor = { 0.83, 0.65, 0.23 },
+                sort = { [2] = z.v, [3] = z.c, [4] = z.t, [5] = rate or -1 },
                 cells = {
                     z.zone,
                     ns.Money(z.v),
                     z.c > 0 and ns.Money(z.c) or ColorText("8f8272", "-"),
                     z.t > 0 and Duration(z.t) or ColorText("8f8272", "-"),
-                    gph,
+                    rate and ns.Money(rate) or ColorText("8f8272", "--"),
                 },
             }
         end
@@ -2226,6 +2431,7 @@ local function RenderAH()
     SetSubButtons({
         { key = "sales", label = L.subAhSales },
         { key = "top", label = L.subAhTop },
+        { key = "profit", label = L.subAhProfit },
     }, view, function(k) subView.ah = k end)
 
     local p = AggregatePeriod(activePeriod)
@@ -2280,6 +2486,19 @@ local function RenderAH()
             { label = L.ahCut, w = 0.14, align = "RIGHT" },
             { label = L.net, w = 0.18, align = "RIGHT" },
         }, list)
+    elseif view == "profit" then
+        local rows, spent = Cmp.AhProfitRows(activePeriod, cutoffTs)
+        SetKpi(3, L.statsCosts, ns.Money(spent), L.buysCount:format(p.ah.buys) .. " · " .. L.ahCostsSub)
+        for _, r in ipairs(rows) do
+            list[#list + 1] = r
+        end
+        ConfigureTable(tableTop, {
+            { label = L.statsSource, w = 0.34, align = "LEFT" },
+            { label = L.statsCount, w = 0.10, align = "RIGHT" },
+            { label = L.statsRevenue, w = 0.20, align = "RIGHT" },
+            { label = L.statsCosts, w = 0.18, align = "RIGHT" },
+            { label = L.statsProfit, w = 0.18, align = "RIGHT" },
+        }, list, L.emptyAhProfit)
     else
         local byItem = {}
         for _, e in ipairs(db.ledger or {}) do
@@ -2337,7 +2556,8 @@ local function RenderCashflow()
     settingsBox:Hide()
     UpdateSessionBar(nil)
     SetPeriodBar("daily")
-    LayoutKpis(3)
+    local recon = Cmp.Reconcile(activePeriod)
+    LayoutKpis(recon and 4 or 3)
     local view = subView.cashflow or "cats"
     SetSubButtons({
         { key = "cats", label = L.subCfCats },
@@ -2350,7 +2570,23 @@ local function RenderCashflow()
     SetKpi(1, L.income, ColorText("4ce64c", ns.Money(p.income)), "")
     SetKpi(2, L.expense, ColorText("f05454", ns.Money(p.expense)), "")
     SetKpi(3, L.net, SignedMoney(p.income - p.expense), "")
-    SetKpi(4, nil)
+    if recon then
+        local un = recon.unexplained or 0
+        local tol = math.max(100, math.floor(math.abs(recon.walletDelta or 0) * 0.02))
+        local ok = math.abs(un) <= tol
+        SetKpi(
+            4,
+            L.cfUnexplained,
+            (ok and "|TInterface\\COMMON\\Indicator-Green:10:10|t " or "|TInterface\\COMMON\\Indicator-Yellow:10:10|t ")
+                .. SignedMoney(un),
+            L.cfReconcileHelp:format(
+                SignedMoney(recon.walletDelta or 0),
+                SignedMoney((recon.income or 0) - (recon.expense or 0))
+            )
+        )
+    else
+        SetKpi(4, nil)
+    end
 
     local inLabels = {
         ah = L.cfAh,
@@ -3502,6 +3738,11 @@ local function BuildFrame()
         card.value:SetWordWrap(false)
         card.value:SetTextColor(THEME.text[1], THEME.text[2], THEME.text[3])
 
+        card.delta = card:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        card.delta:SetPoint("TOPRIGHT", -6, -19)
+        card.delta:SetJustifyH("RIGHT")
+        card.delta:SetWordWrap(false)
+
         -- Kept for the text of the explanation; never displayed.
         card.sub = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         card.sub:Hide()
@@ -3866,6 +4107,12 @@ function Stats.Show(tab, sub)
             scrollOffset = 0
         elseif activeTab == "loot" then
             subView.loot = sub
+            scrollOffset = 0
+        elseif
+            (activeTab == "ah" and (sub == "sales" or sub == "top" or sub == "profit"))
+            or (activeTab == "cashflow" and (sub == "cats" or sub == "ledger" or sub == "daily"))
+        then
+            subView[activeTab] = sub
             scrollOffset = 0
         end
     end
