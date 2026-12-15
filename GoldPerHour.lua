@@ -1076,7 +1076,7 @@ local function RateFor(amount, elapsedSec)
     return (amount or 0) / elapsedSec * 3600
 end
 
-local function AddCategory(category, goldTbl, coinTbl, itemsTbl)
+local function AddCategory(category, goldTbl, coinTbl, itemsTbl, limit)
     local g = goldTbl or db.gold
     local c = coinTbl or db.coin
     local meta = ns.CategoryMeta(category)
@@ -1094,6 +1094,8 @@ local function AddCategory(category, goldTbl, coinTbl, itemsTbl)
 
     local items = SortedItems(category, itemsTbl)
     local shown = Setting("tooltipItems")
+    -- With many active categories the list is capped so the whole tooltip stays on the screen.
+    if limit and limit < shown then shown = limit end
     for i = 1, math.min(#items, shown) do
         local entry = items[i]
         local icon = entry.id and C_Item.GetItemIconByID(entry.id)
@@ -1300,7 +1302,7 @@ local function FillMetricTooltip(metricKey, snap)
     local hint = tooltip.owner == headlineButton and L.headlineClickHint
         or tooltip.owner == metricBars.rep and L.repClickHint
         or L.metricClickHint
-    GameTooltip:AddLine(hint, 0.6, 0.6, 0.6)
+    GameTooltip:AddLine(hint, 0.6, 0.6, 0.6, true)
     GameTooltip:Show()
 end
 
@@ -1381,8 +1383,11 @@ local function FillTooltip()
             GameTooltip:AddLine(" ")
             GameTooltip:AddLine(L.nothing, 0.6, 0.6, 0.6)
         else
+            -- About 34 lines for all categories: each costs 4 (gap, header, "more", coins), the rest is items.
+            -- Up to 3 categories keep the default 6 items each.
+            local limit = math.max(1, math.floor(34 / #visible) - 4)
             for _, category in ipairs(visible) do
-                AddCategory(category, viewGold, viewCoin, viewItems)
+                AddCategory(category, viewGold, viewCoin, viewItems, limit)
             end
         end
     end
@@ -1571,8 +1576,8 @@ local function FillTooltip()
             )
         end
     end
-    GameTooltip:AddLine(L.headlineClickHint, 0.6, 0.6, 0.6)
-    GameTooltip:AddLine(Setting("hudLocked") and L.hintLocked or L.hint, 0.6, 0.6, 0.6)
+    GameTooltip:AddLine(L.headlineClickHint, 0.6, 0.6, 0.6, true)
+    GameTooltip:AddLine(Setting("hudLocked") and L.hintLocked or L.hint, 0.6, 0.6, 0.6, true)
     GameTooltip:Show()
 end
 
@@ -2000,7 +2005,7 @@ local function EnsureDropToast()
         if self.tipLink then
             GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
             GameTooltip:SetHyperlink(self.tipLink)
-            GameTooltip:AddLine(L.toastHint, 0.6, 0.6, 0.6)
+            GameTooltip:AddLine(L.toastHint, 0.6, 0.6, 0.6, true)
             GameTooltip:Show()
         end
     end)

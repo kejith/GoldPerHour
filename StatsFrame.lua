@@ -2819,8 +2819,8 @@ local function RenderLoot()
                             GameTooltip:AddDoubleLine(L.metricRep, fmt(h.rep), 0.28, 0.88, 0.78, 1, 1, 1)
                         end
                         GameTooltip:AddLine(" ")
-                        GameTooltip:AddLine(L.sessionHint, 0.6, 0.6, 0.6)
-                        GameTooltip:AddLine(L.sessionCompareHint, 0.6, 0.6, 0.6)
+                        GameTooltip:AddLine(L.sessionHint, 0.6, 0.6, 0.6, true)
+                        GameTooltip:AddLine(L.sessionCompareHint, 0.6, 0.6, 0.6, true)
                     end,
                     sort = { [1] = ts, [3] = h.elapsed or 0 },
                     raw = {
@@ -3761,7 +3761,9 @@ local function BuildSettingsBox(parent)
         function() return Stats.GetScale() end,
         function(v) db.settings.statsScale = v end,
         function(v) return ("%d%%"):format(math.floor(v * 100 + 0.5)) end,
-        "tipStatsScale"
+        "tipStatsScale",
+        nil,
+        true
     )
 
     AddCycler(

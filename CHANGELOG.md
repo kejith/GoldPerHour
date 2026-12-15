@@ -4,6 +4,16 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-15
+
+### Changed
+- Shorter settings and dashboard labels so they no longer run into the value buttons: "Deduct 5% AH cut", "Vendor price as floor", "Tooltip items per category", the Loot tab buttons "Tracker" and "Runs", the tracker footer "Live kills only"; in German also "AH-Gebühr", "Graphen" and "GoldPerHour-Einstellungen". The long explanations stay in the "?" tooltips.
+- The HUD tooltip lists fewer items per category when many categories are active (about 34 lines for all categories together), so it no longer grows past the screen height with a high "Tooltip items" setting; up to 3 categories keep the full setting.
+
+### Fixed
+- Long hint lines of the HUD tooltip, the drop toast and the sessions table now wrap instead of being cut off.
+- The dashboard scale button steps to the next neighbour when the saved scale is not one of its choices (for example 137% from a screen capture), as the goal buttons already do.
+
 ## [0.19.0] - 2026-12-15
 
 ### Added
