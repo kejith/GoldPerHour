@@ -186,6 +186,232 @@ function ns.EnsureCategory(database, category)
     if database.items[category] == nil then database.items[category] = {} end
 end
 
+---------------------------------------------------------------------------
+-- Saved-variable repair
+---------------------------------------------------------------------------
+-- A save whose layout does not match what the code reads (hand-edited, damaged, or written by an older version)
+-- would raise in every handler that touches it, and the addon would stay broken until the file is deleted.
+-- ns.RepairSaved walks a spec of the expected types and drops what does not fit; the Init functions then recreate
+-- what is missing, exactly as for a save of an older version. Spec forms:
+--   "number" | "string" | "boolean" | "table"   type of the value (numbers must be finite)
+--   { map = spec }      table whose values fit spec (misfits are removed; keys = "string" also requires the key type)
+--   { list = spec }     table whose array entries fit spec (misfits are removed, the array is closed up)
+--   { fields = {...} }  table whose listed fields fit their specs (a misfit is removed, or with strict = true the
+--                       whole table is a misfit)
+--   { seq = {...} }     table whose first entries have the listed types (anchor points, series points)
+--   need = {...}        names (or indexes) that must be present, else the table is a misfit
+local function RepairFits(value, spec)
+    if type(spec) == "string" then
+        if spec == "number" then
+            return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
+        end
+        return type(value) == spec
+    end
+    if type(value) ~= "table" then return false end
+    if spec.map then
+        for k, v in pairs(value) do
+            if (spec.keys and type(k) ~= spec.keys) or not RepairFits(v, spec.map) then value[k] = nil end
+        end
+    elseif spec.list then
+        local keep, n = 0, #value
+        for i = 1, n do
+            local v = value[i]
+            if RepairFits(v, spec.list) then
+                keep = keep + 1
+                value[keep] = v
+            end
+        end
+        for i = keep + 1, n do
+            value[i] = nil
+        end
+    end
+    if spec.need then
+        for _, name in ipairs(spec.need) do
+            if value[name] == nil then return false end
+        end
+    end
+    if spec.seq then
+        for i, kind in ipairs(spec.seq) do
+            if value[i] ~= nil and not RepairFits(value[i], kind) then return false end
+        end
+    end
+    if spec.fields then
+        for name, sub in pairs(spec.fields) do
+            local v = value[name]
+            if v ~= nil and not RepairFits(v, sub) then
+                if spec.strict then return false end
+                value[name] = nil
+            end
+        end
+    end
+    return true
+end
+
+function ns.RepairSaved(db)
+    if type(db) ~= "table" then return end
+    -- Field lists: whitespace separated names, all numbers or all strings (plus `extra` fields of other types).
+    local function fieldsOf(numbers, strings, extra)
+        local fields = extra or {}
+        for name in numbers:gmatch("%S+") do
+            fields[name] = "number"
+        end
+        for name in (strings or ""):gmatch("%S+") do
+            fields[name] = "string"
+        end
+        return fields
+    end
+    local counts = { map = "number", keys = "string" }
+    local flags = { map = "boolean", keys = "string" }
+    local rows = { map = "table" }
+    -- Rows that code does arithmetic on: a misfit (or a missing `need` field) drops the whole row.
+    local itemRow = {
+        strict = true,
+        need = { "count", "value" },
+        fields = fieldsOf("id count quality value vendorValue", "link name source"),
+    }
+    local tallyRow = {
+        strict = true,
+        need = { "n", "v" },
+        fields = fieldsOf("id n q v vv", "cat name"),
+    }
+    local itemsByCategory = { map = { map = itemRow } }
+    local tallies = { map = tallyRow }
+    local point = { seq = { "string", "string", "number", "number", "number" } }
+    local series = { list = { strict = true, need = { 1, 2 }, seq = { "number", "number" } } }
+    local sessionFields =
+        fieldsOf("id started ended archived elapsed xp levels honor hk rep expenses lastActive", "name category", {
+            gold = counts,
+            coin = counts,
+            items = itemsByCategory,
+            zones = counts,
+            chars = flags,
+            xpSources = counts,
+            honorSources = counts,
+            repFactions = rows,
+            expenseByKind = counts,
+            samples = { list = "table" },
+        })
+    local mobRow = {
+        strict = true,
+        fields = fieldsOf("coin kills last npcID val vval t", "key kind name zone", { items = tallies }),
+    }
+    local top = {
+        elapsed = "number",
+        nextSessionId = "number",
+        lastRequestId = "number",
+        schemaVersion = "number",
+        updated = "number",
+        version = "string",
+        hidden = "boolean",
+        welcomed = "boolean",
+        herbSpells = "table",
+        miningSpells = "table",
+        itemOverrides = "table",
+        mobNames = "table",
+        settings = "table",
+        ahPending = { map = { fields = fieldsOf("listedCopper listedCount pendingMailCopper updated") } },
+        gold = counts,
+        coin = counts,
+        items = itemsByCategory,
+        session = { fields = sessionFields },
+        history = { list = { fields = sessionFields } },
+        daily = {
+            keys = "string",
+            map = {
+                fields = fieldsOf("activeTime hk honor rep xp", nil, {
+                    ah = { fields = fieldsOf("buyTotal buys cut deposit gross net sales") },
+                    cashflow = { fields = { income = counts, expense = counts } },
+                    chars = counts,
+                    honorSources = counts,
+                    xpSources = counts,
+                    repFactions = rows,
+                    items = tallies,
+                    mobs = { map = mobRow },
+                    loot = { map = { fields = fieldsOf("c v vv") } },
+                    zones = { map = { fields = fieldsOf("c t v") } },
+                }),
+            },
+        },
+        drops = {
+            list = { strict = true, fields = fieldsOf("count id quality value vendor", "cat char name source zone") },
+        },
+        ledger = {
+            list = {
+                strict = true,
+                fields = fieldsOf("amount count cut deposit gross itemID", "kind dir char item zone counterparty note"),
+            },
+        },
+        runs = {
+            list = {
+                strict = true,
+                fields = fieldsOf(
+                    "coin dungeonCoin elapsed ended instanceID lootValue rollsWon started total vendorValue",
+                    "char difficulty instance",
+                    { items = { list = "table" } }
+                ),
+            },
+        },
+        lockouts = {
+            list = {
+                strict = true,
+                need = { "entered" },
+                fields = fieldsOf("entered left instanceID", "char instance"),
+            },
+        },
+        wealth = {
+            fields = fieldsOf("nextTransitId dedupeVersion", nil, {
+                chars = {
+                    map = {
+                        fields = fieldsOf("money updated", "name realm class", { history = series }),
+                    },
+                },
+                accountBank = { fields = fieldsOf("money updated", nil, { history = series }) },
+                accountHistory = series,
+                transit = { list = { strict = true, fields = fieldsOf("amount id sentAt", "from to") } },
+            }),
+        },
+        global = {
+            fields = {
+                activeChar = "string",
+                chars = {
+                    map = {
+                        fields = fieldsOf(
+                            "elapsed hk honor levels level maxLevel pvpRank pvpRankPoints pvpRankThreshold rep started "
+                                .. "xp xpCurrent xpMax xpRested lastActive",
+                            nil,
+                            {
+                                coin = counts,
+                                gold = counts,
+                                items = itemsByCategory,
+                                honorSources = counts,
+                                xpSources = counts,
+                                repFactions = rows,
+                                samples = { list = "table" },
+                                zones = counts,
+                            }
+                        ),
+                    },
+                },
+            },
+        },
+        lootTracker = {
+            fields = {
+                collapsed = "table",
+                seenTokens = "table",
+                live = { fields = fieldsOf("started", nil, { mobs = { map = mobRow }, recent = { list = mobRow } }) },
+            },
+        },
+        lastRequest = { fields = fieldsOf("id done", "action error") },
+        pos = point,
+        toastPos = point,
+        statsPos = point,
+        statsSize = { seq = { "number", "number" } },
+    }
+    for name, spec in pairs(top) do
+        if db[name] ~= nil and not RepairFits(db[name], spec) then db[name] = nil end
+    end
+end
+
 -- Returns the world/instance loot category for non-profession loot.
 function ns.WorldCategory()
     if GetInstanceInfo then

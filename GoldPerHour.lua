@@ -64,6 +64,18 @@ local DEFAULTS = {
     language = "auto", -- "auto" (game client), "en" or "de"; applied live
 }
 
+-- Allowed ranges of the numeric settings, applied when the saved settings are loaded (ApplySettings has its own matching clamps).
+ns.SETTING_RANGES = {
+    scale = { 0.5, 2 },
+    statsScale = { 0.8, 1.4 },
+    tooltipItems = { 1, 30 },
+    idlePauseMinutes = { 0, 60 },
+    wealthInterval = { 60, 3600 },
+    minDropQuality = { 0, 5 },
+    minDropValue = { 0, 1e12 },
+    ahMinValue = { 0, 1e12 },
+}
+
 local ADDON_ICON = "Interface\\Icons\\INV_Misc_Coin_01"
 
 local L = ns.L
@@ -2954,9 +2966,10 @@ function handlers.ADDON_LOADED(name)
 
     -- An empty save is a new install: only then the first-run defaults below apply (existing saves keep theirs).
     local freshInstall = type(GoldPerHourDB) ~= "table" or next(GoldPerHourDB) == nil
-    GoldPerHourDB = GoldPerHourDB or {}
+    GoldPerHourDB = type(GoldPerHourDB) == "table" and GoldPerHourDB or {}
     db = GoldPerHourDB
     ns.db = db
+    ns.RepairSaved(db)
     db.elapsed = db.elapsed or 0
     db.herbSpells = db.herbSpells or {}
     db.miningSpells = db.miningSpells or {}
@@ -2968,6 +2981,15 @@ function handlers.ADDON_LOADED(name)
         db.items[category] = db.items[category] or {}
     end
     db.settings = db.settings or {}
+    -- A setting of the wrong type (or a number outside its range) would break the window setup on every login.
+    for key, default in pairs(DEFAULTS) do
+        local value = db.settings[key]
+        if value ~= nil and (type(value) ~= type(default) or value ~= value) then db.settings[key] = nil end
+    end
+    for key, range in pairs(ns.SETTING_RANGES) do
+        local value = db.settings[key]
+        if type(value) == "number" then db.settings[key] = math.min(range[2], math.max(range[1], value)) end
+    end
     if freshInstall then
         db.settings.autoStart = true
         db.settings.minDropValue = ns.NEW_INSTALL_MIN_DROP_VALUE

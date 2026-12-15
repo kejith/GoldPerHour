@@ -4,6 +4,15 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-15
+
+### Fixed
+- Damaged or hand-edited SavedVariables (wrong value types, negative or non-numeric numbers, broken sub-tables, a non-table save) no longer raise errors at login or when opening the windows: misfitting values are repaired or dropped when the data is loaded, and valid saves are left untouched.
+- Numeric settings are limited to their valid ranges when loaded.
+
+### Added
+- Login tests with real saves of versions 0.5.0, 0.8.0, 0.9.0, 0.10.2 and 0.15.0 and with injected junk values.
+
 ## [0.15.0] - 2026-12-15
 
 ### Added
