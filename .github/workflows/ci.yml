@@ -18,8 +18,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.3.3
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
       - name: Run the addon in the Lua simulation
-        run: uv run tests/test_addon.py
+        run: |
+          for t in tests/test_*.py; do echo "==> $t"; uv run "$t"; done
+      - name: Check that the changelog covers this version
+        run: python3 tests/check_changelog.py
+      - name: Check formatting
+        uses: JohnnyMorganz/stylua-action@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          version: latest
+          args: --check .
 
   package:
     name: Package

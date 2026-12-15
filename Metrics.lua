@@ -5,14 +5,18 @@ local _, ns = ...
 local Metrics = {}
 ns.Metrics = Metrics
 
-local SAMPLE_EVERY = 300        -- periodic sample interval (seconds of active time)
+local SAMPLE_EVERY = 300 -- periodic sample interval (seconds of active time)
 local MIN_EVENT_SAMPLE_GAP = 60 -- minimum seconds between event-triggered global samples
-local MAX_SAMPLES = 288         -- cap per curve (thinned cleanly by dropping every second point)
-local CLAIM_WINDOW = 1.5        -- deduplication window between currency/API and chat events
+local MAX_SAMPLES = 288 -- cap per curve (thinned cleanly by dropping every second point)
+local CLAIM_WINDOW = 1.5 -- deduplication window between currency/API and chat events
+local GLOBAL_ITEM_CAP = 400 -- distinct item rows kept per category in the always-on global tracker
 local QUEST_XP_WINDOW = 2.0
 local CHAT_XP_WINDOW = 1.5
-local PVP_RANK_FACTION_ID = (Constants and Constants.MajorFactionsConsts and Constants.MajorFactionsConsts.PVP_RANK_POINTS_FACTION_ID)
-    or 2800
+local PVP_RANK_FACTION_ID = (
+    Constants
+    and Constants.MajorFactionsConsts
+    and Constants.MajorFactionsConsts.PVP_RANK_POINTS_FACTION_ID
+) or 2800
 
 local HONOR_CURRENCIES = {
     [1792] = true, -- Honor Points (Forever / Mainline)
@@ -30,6 +34,7 @@ end
 local db
 local globalRunning = false
 local globalStartedAt = 0
+local globalPaused = 0 -- seconds of the running global clock spent AFK (not counted as played time)
 local nextGlobalSample = SAMPLE_EVERY
 local lastGlobalSampleAt = -999
 local lastDailyTickAt = 0
@@ -45,14 +50,14 @@ local repSnap = {} -- [factionID] = currentStanding
 local pvpRankSnap = { rank = 0, points = 0, threshold = 0 }
 
 -- Transient classification & dedup windows
-local pendingQuestXP = nil    -- { amount, until }
-local recentChatXP = nil      -- { kind, until }
-local recentHonorClaims = {}  -- { source = "currency"|"chat"|"unit", amount = n, until = t }
-local recentRepClaims = {}    -- match by faction name and signed change across chat and API
+local pendingQuestXP = nil -- { amount, until }
+local recentChatXP = nil -- { kind, until }
+local recentHonorClaims = {} -- { amount, seen = { currency|chat|unit = true }, untilT }: one claim per honor award
+local chatRepPending = {} -- [faction name] = { amount, untilT }: chat gains the API has not confirmed yet
+local apiRepPending = {} -- [faction name] = { amount, untilT }: API gains the chat line has not confirmed yet
+local repNameToID = {} -- faction name -> id, so the chat path can resolve factions under collapsed headers
 
-local function IsSecret(v)
-    return ns.IsSecret and ns.IsSecret(v) or false
-end
+local function IsSecret(v) return ns.IsSecret and ns.IsSecret(v) or false end
 
 local function SafeNum(v)
     if type(v) == "number" and not IsSecret(v) then return v end
@@ -64,13 +69,8 @@ local function SafeStr(v)
     return nil
 end
 
-local function Now()
-    return (GetTime and GetTime()) or 0
-end
-
-local function Epoch()
-    return (time and time()) or 0
-end
+local Now = ns.GameTime
+local Epoch = ns.Epoch
 
 local function StandingLabel(reaction)
     if type(reaction) ~= "number" then return "" end
@@ -79,16 +79,7 @@ local function StandingLabel(reaction)
     return tostring(reaction)
 end
 
-local function FormatToPattern(fmt)
-    if type(fmt) ~= "string" or fmt == "" then return nil end
-    local esc = fmt:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
-    -- Positional specifiers ("%1$s") are escaped to "%%1%$s" above.
-    esc = esc:gsub("%%%%%d+%%%$s", "(.+)")
-    esc = esc:gsub("%%%%%d+%%%$d", "(%%d+)")
-    esc = esc:gsub("%%%%s", "(.+)")
-    esc = esc:gsub("%%%%d", "(%%d+)")
-    return "^" .. esc .. "$"
-end
+local FormatToPattern = function(fmt) return ns.FormatToPattern(fmt) end
 
 local function StripNumberFormatting(text)
     if type(text) ~= "string" then return "" end
@@ -100,29 +91,59 @@ local function StripNumberFormatting(text)
     return clean
 end
 
-local function PruneClaims(list, now)
-    for i = #list, 1, -1 do
-        if list[i].untilT < now then
-            table.remove(list, i)
-        end
+-- Honor arrives through up to three channels (currency event, chat line, honor bar). Each award is one claim;
+-- every channel marks itself on it. A channel that reports the same amount again opens a new claim, so two
+-- genuine awards of the same size in a row are both counted.
+local function PruneHonorClaims(now)
+    for i = #recentHonorClaims, 1, -1 do
+        if recentHonorClaims[i].untilT < now then table.remove(recentHonorClaims, i) end
     end
 end
 
-local function HasClaim(list, otherSource, amount, now, faction)
-    PruneClaims(list, now)
-    for i = #list, 1, -1 do
-        local c = list[i]
-        if c.source ~= otherSource and c.faction == faction and (amount == nil or c.amount == amount) then
-            table.remove(list, i)
+-- Returns true when another channel already counted this award.
+local function ClaimHonor(source, amount, now)
+    PruneHonorClaims(now)
+    for _, c in ipairs(recentHonorClaims) do
+        if c.amount == amount and not c.seen[source] then
+            c.seen[source] = true
             return true
         end
     end
+    recentHonorClaims[#recentHonorClaims + 1] =
+        { amount = amount, seen = { [source] = true }, untilT = now + CLAIM_WINDOW }
     return false
 end
 
-local function PushClaim(list, source, amount, now, faction)
-    PruneClaims(list, now)
-    list[#list + 1] = { source = source, faction = faction, amount = amount, untilT = now + CLAIM_WINDOW }
+local function LivePending(list, name, now)
+    local p = list[name]
+    if p and p.untilT < now then
+        list[name] = nil
+        return nil
+    end
+    return p
+end
+
+-- Moves up to |delta| of the opposite channel's pending total against this gain. Returns what is left to credit.
+local function ConsumePending(list, name, delta, now)
+    local p = LivePending(list, name, now)
+    if not p or p.amount == 0 or (p.amount > 0) ~= (delta > 0) then return delta end
+    local take = math.min(math.abs(p.amount), math.abs(delta))
+    if delta < 0 then take = -take end
+    p.amount = p.amount - take
+    if p.amount == 0 then list[name] = nil end
+    return delta - take
+end
+
+local function AddPending(list, name, delta, now)
+    if delta == 0 then return end
+    local p = LivePending(list, name, now)
+    if p and (p.amount > 0) ~= (delta > 0) then p = nil end
+    if p then
+        p.amount = p.amount + delta
+        p.untilT = now + CLAIM_WINDOW
+    else
+        list[name] = { amount = delta, untilT = now + CLAIM_WINDOW }
+    end
 end
 
 ---------------------------------------------------------------------------
@@ -143,9 +164,7 @@ function Metrics.FormatCompact(n)
 end
 
 function Metrics.FormatETA(seconds)
-    if type(seconds) ~= "number" or seconds <= 0 or seconds ~= seconds or seconds == math.huge then
-        return "--"
-    end
+    if type(seconds) ~= "number" or seconds <= 0 or seconds ~= seconds or seconds == math.huge then return "--" end
     if seconds < 60 then return "<1m" end
     local mins = math.floor(seconds / 60 + 0.5)
     local h = math.floor(mins / 60)
@@ -158,7 +177,10 @@ end
 ---------------------------------------------------------------------------
 -- Global Tracker Storage (per character, always-on)
 ---------------------------------------------------------------------------
+local ensuredGlobals = setmetatable({}, { __mode = "k" })
 local function EnsureGlobalTable(g)
+    if ensuredGlobals[g] then return g end
+    ensuredGlobals[g] = true
     g.started = g.started or Epoch()
     g.lastActive = g.lastActive or Epoch()
     g.elapsed = g.elapsed or 0
@@ -213,7 +235,7 @@ function Metrics.GlobalElapsed(charKey)
     local g, key = Metrics.GetGlobal(charKey)
     local activeKey = ns.CharKey and ns.CharKey()
     if globalRunning and key == activeKey then
-        return (g.elapsed or 0) + math.max(0, Now() - globalStartedAt)
+        return (g.elapsed or 0) + math.max(0, Now() - globalStartedAt - globalPaused)
     end
     return g.elapsed or 0
 end
@@ -224,9 +246,7 @@ local function ThinSamples(s)
         for i = 1, #s, 2 do
             thinned[#thinned + 1] = s[i]
         end
-        if thinned[#thinned] ~= s[#s] then
-            thinned[#thinned + 1] = s[#s]
-        end
+        if thinned[#thinned] ~= s[#s] then thinned[#thinned + 1] = s[#s] end
         return thinned
     end
     return s
@@ -236,9 +256,7 @@ function Metrics.SampleGlobal(force)
     if not db then return end
     local g = Metrics.GetGlobal()
     local t = math.floor(Metrics.GlobalElapsed())
-    if not force and #g.samples > 0 and (t - lastGlobalSampleAt) < MIN_EVENT_SAMPLE_GAP then
-        return
-    end
+    if not force and #g.samples > 0 and (t - lastGlobalSampleAt) < MIN_EVENT_SAMPLE_GAP then return end
     local totalGold = math.floor(Metrics.GlobalGoldTotal(g) + 0.5)
     local cats = {}
     for cat, v in pairs(g.gold or {}) do
@@ -286,14 +304,13 @@ function Metrics.StartGlobal()
     if globalRunning then return end
     globalRunning = true
     globalStartedAt = Now()
+    globalPaused = 0
     lastDailyTickAt = globalStartedAt
     g.started = g.started or Epoch()
     g.lastActive = Epoch()
     local curElapsed = Metrics.GlobalElapsed()
     nextGlobalSample = (math.floor(curElapsed / SAMPLE_EVERY) + 1) * SAMPLE_EVERY
-    if #g.samples == 0 then
-        Metrics.SampleGlobal(true)
-    end
+    if #g.samples == 0 then Metrics.SampleGlobal(true) end
 end
 
 function Metrics.StopGlobal()
@@ -311,6 +328,7 @@ function Metrics.StopGlobal()
     g.elapsed = Metrics.GlobalElapsed()
     g.lastActive = Epoch()
     globalRunning = false
+    globalPaused = 0
     Metrics.SampleGlobal(true)
 end
 
@@ -341,6 +359,7 @@ function Metrics.ResetGlobal(charKey)
         lastGlobalSampleAt = -999
         if globalRunning then
             globalStartedAt = Now()
+            globalPaused = 0
             nextGlobalSample = SAMPLE_EVERY
             Metrics.SampleGlobal(true)
         elseif ns.Setting and ns.Setting("trackAlways") then
@@ -351,9 +370,7 @@ function Metrics.ResetGlobal(charKey)
     if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown() end
 end
 
-function Metrics.IsGlobalRunning()
-    return globalRunning
-end
+function Metrics.IsGlobalRunning() return globalRunning end
 
 function Metrics.OnTicker(dt)
     if not db or not globalRunning then return end
@@ -362,10 +379,18 @@ function Metrics.OnTicker(dt)
     local now = Now()
     local delta = (lastDailyTickAt > 0 and now > lastDailyTickAt) and (now - lastDailyTickAt) or (dt or 5)
     lastDailyTickAt = now
-    dailyActiveAccum = dailyActiveAccum + delta
-    if dailyActiveAccum >= 30 then
-        FlushDailyActive()
+    local afk = false
+    if UnitIsAFK then
+        local okAfk, v = pcall(UnitIsAFK, "player")
+        afk = okAfk and v == true and not IsSecret(v)
     end
+    if afk then
+        -- Standing AFK is not played time: it must not dilute the per-hour rates.
+        globalPaused = globalPaused + delta
+    else
+        dailyActiveAccum = dailyActiveAccum + delta
+    end
+    if dailyActiveAccum >= 30 then FlushDailyActive() end
     local elapsed = Metrics.GlobalElapsed()
     if elapsed >= nextGlobalSample then
         Metrics.SampleGlobal(true)
@@ -382,9 +407,7 @@ function Metrics.RecordGlobalMoney(category, copper, zone)
     local g = Metrics.GetGlobal()
     g.coin[category] = (g.coin[category] or 0) + copper
     g.gold[category] = (g.gold[category] or 0) + copper
-    if zone and zone ~= "" then
-        g.zones[zone] = (g.zones[zone] or 0) + copper
-    end
+    if zone and zone ~= "" then g.zones[zone] = (g.zones[zone] or 0) + copper end
     g.lastActive = Epoch()
     Metrics.SampleGlobal(false)
 end
@@ -397,6 +420,16 @@ function Metrics.RecordGlobalItem(category, id, link, name, quality, qty, value,
     local itemKey = id or name or "?"
     local entry = g.items[category][itemKey]
     if not entry then
+        -- Bound the row count: totals live in g.gold, so the lowest-value row can go without losing any gold.
+        local count, minKey, minVal = 0, nil, math.huge
+        for k, row in pairs(g.items[category]) do
+            count = count + 1
+            local v = type(row) == "table" and (row.value or 0) or 0
+            if v < minVal then
+                minKey, minVal = k, v
+            end
+        end
+        if count >= GLOBAL_ITEM_CAP and minKey ~= nil then g.items[category][minKey] = nil end
         entry = {
             id = id,
             link = link,
@@ -415,9 +448,7 @@ function Metrics.RecordGlobalItem(category, id, link, name, quality, qty, value,
     entry.vendorValue = (entry.vendorValue or 0) + (vendorValue or 0)
     entry.source = source or entry.source
     g.gold[category] = (g.gold[category] or 0) + (value or 0)
-    if zone and zone ~= "" then
-        g.zones[zone] = (g.zones[zone] or 0) + (value or 0)
-    end
+    if zone and zone ~= "" then g.zones[zone] = (g.zones[zone] or 0) + (value or 0) end
     g.lastActive = Epoch()
     Metrics.SampleGlobal(false)
 end
@@ -492,9 +523,8 @@ local function SnapshotReputation()
         if ok and type(data) == "table" and data.factionID and data.factionID ~= PVP_RANK_FACTION_ID then
             if not data.isHeader or data.isHeaderWithRep then
                 local standing = SafeNum(data.currentStanding)
-                if standing ~= nil then
-                    repSnap[data.factionID] = standing
-                end
+                if standing ~= nil then repSnap[data.factionID] = standing end
+                if SafeStr(data.name) then repNameToID[data.name] = data.factionID end
             end
         end
     end
@@ -594,9 +624,7 @@ local function CreditHonor(delta, source, hkDelta)
             g.honor = (g.honor or 0) + delta
             g.honorSources[source] = (g.honorSources[source] or 0) + delta
         end
-        if hkDelta > 0 then
-            g.hk = (g.hk or 0) + hkDelta
-        end
+        if hkDelta > 0 then g.hk = (g.hk or 0) + hkDelta end
         g.lastActive = Epoch()
         Metrics.SampleGlobal(false)
 
@@ -607,9 +635,7 @@ local function CreditHonor(delta, source, hkDelta)
                 d.honorSources = d.honorSources or {}
                 d.honorSources[source] = (d.honorSources[source] or 0) + delta
             end
-            if hkDelta > 0 then
-                d.hk = (d.hk or 0) + hkDelta
-            end
+            if hkDelta > 0 then d.hk = (d.hk or 0) + hkDelta end
         end
     end
 
@@ -619,9 +645,7 @@ local function CreditHonor(delta, source, hkDelta)
             s.honor = s.honor + delta
             s.honorSources[source] = (s.honorSources[source] or 0) + delta
         end
-        if hkDelta > 0 then
-            s.hk = s.hk + hkDelta
-        end
+        if hkDelta > 0 then s.hk = s.hk + hkDelta end
         MarkSessionActive(s)
     end
 
@@ -704,9 +728,7 @@ end
 ---------------------------------------------------------------------------
 function Metrics.OnQuestTurnedIn(_, xpReward)
     local amt = SafeNum(xpReward)
-    if amt and amt > 0 then
-        pendingQuestXP = { amount = amt, untilT = Now() + QUEST_XP_WINDOW }
-    end
+    if amt and amt > 0 then pendingQuestXP = { amount = amt, untilT = Now() + QUEST_XP_WINDOW } end
 end
 
 function Metrics.OnChatMsgXP(text)
@@ -770,9 +792,7 @@ local function ConsumeHKDelta()
     hk = SafeNum(hk)
     if hk == nil then return 0 end
     local delta = 0
-    if lastHK ~= nil and hk > lastHK then
-        delta = hk - lastHK
-    end
+    if lastHK ~= nil and hk > lastHK then delta = hk - lastHK end
     lastHK = hk
     return delta
 end
@@ -780,15 +800,12 @@ end
 function Metrics.ParseHonorText(text)
     if not SafeStr(text) then return 0, false end
     local clean = StripNumberFormatting(text)
-    local isHK = false
     for _, key in ipairs({ "COMBATLOG_HONORGAIN", "COMBATLOG_HONORGAIN_NO_RANK" }) do
         local pat = FormatToPattern(_G[key])
         if pat then
             local a, b, c = clean:match(pat)
             local amt = tonumber(c) or tonumber(b) or tonumber(a)
-            if amt and amt > 0 then
-                return amt, true
-            end
+            if amt and amt > 0 then return amt, true end
         end
     end
     local awardPat = FormatToPattern(_G.COMBATLOG_HONORAWARD)
@@ -796,17 +813,9 @@ function Metrics.ParseHonorText(text)
         local amt = tonumber(clean:match(awardPat))
         if amt and amt > 0 then return amt, false end
     end
-    -- Generic fallback: look for last positive integer in the honor gain message.
-    local lower = clean:lower()
-    if lower:find("kill") or lower:find("siege") or lower:find("ehrenhaft") or lower:find("rank") or lower:find("rang") then
-        isHK = true
-    end
-    local lastNum = 0
-    for n in clean:gmatch("(%d+)") do
-        local v = tonumber(n)
-        if v and v > 0 then lastNum = v end
-    end
-    return lastNum, isHK
+    -- No localized pattern matched: report nothing rather than guessing a number out of an unknown message
+    -- (rank-ups, kill counts or siege text would otherwise be booked as honor).
+    return 0, false
 end
 
 function Metrics.OnCurrencyUpdate(currencyType, quantity, quantityChange)
@@ -821,19 +830,16 @@ function Metrics.OnCurrencyUpdate(currencyType, quantity, quantityChange)
     end
 
     local delta = SafeNum(quantityChange)
-    if delta == nil and qty ~= nil and honorCurrencySnap[cid] ~= nil then
-        delta = qty - honorCurrencySnap[cid]
-    end
+    if delta == nil and qty ~= nil and honorCurrencySnap[cid] ~= nil then delta = qty - honorCurrencySnap[cid] end
     if qty ~= nil then honorCurrencySnap[cid] = qty end
     if not delta or delta <= 0 then return end
 
     local now = Now()
     local hkDelta = ConsumeHKDelta()
-    if HasClaim(recentHonorClaims, "currency", delta, now) then
+    if ClaimHonor("currency", delta, now) then
         if hkDelta > 0 then CreditHonor(0, "hk", hkDelta) end
         return
     end
-    PushClaim(recentHonorClaims, "currency", delta, now)
     CreditHonor(delta, hkDelta > 0 and "hk" or "bonus", hkDelta)
 end
 
@@ -842,15 +848,12 @@ function Metrics.OnChatMsgHonor(text)
     local amt, isHK = Metrics.ParseHonorText(text)
     local hkDelta = ConsumeHKDelta()
     local now = Now()
-    if amt > 0 and HasClaim(recentHonorClaims, "chat", amt, now) then
+    if amt > 0 and ClaimHonor("chat", amt, now) then
         if hkDelta > 0 then CreditHonor(0, "hk", hkDelta) end
         return
     end
     if hkDelta == 0 and isHK then hkDelta = 1 end
     if amt <= 0 and hkDelta <= 0 then return end
-    if amt > 0 then
-        PushClaim(recentHonorClaims, "chat", amt, now)
-    end
     CreditHonor(amt, (isHK or hkDelta > 0) and "hk" or "bonus", hkDelta)
 end
 
@@ -876,11 +879,10 @@ function Metrics.OnHonorXPUpdate()
 
     local now = Now()
     local hkDelta = ConsumeHKDelta()
-    if HasClaim(recentHonorClaims, "unit", delta, now) then
+    if ClaimHonor("unit", delta, now) then
         if hkDelta > 0 then CreditHonor(0, "hk", hkDelta) end
         return
     end
-    PushClaim(recentHonorClaims, "unit", delta, now)
     CreditHonor(delta, hkDelta > 0 and "hk" or "bonus", hkDelta)
 end
 
@@ -898,14 +900,21 @@ local function ProcessFactionData(data)
         local delta = cur - prev
         local name = SafeStr(data.name) or tostring(fid)
         local now = Now()
-        if HasClaim(recentRepClaims, "api", delta, now, name) then
-            -- Chat credited the amount before the API updated the standing.
-            delta = 0
-        else
-            PushClaim(recentRepClaims, "api", delta, now, name)
-        end
-        CreditRep(fid, name, delta, SafeNum(data.reaction), StandingLabel(data.reaction),
-            cur, SafeNum(data.currentReactionThreshold), SafeNum(data.nextReactionThreshold))
+        if SafeStr(data.name) then repNameToID[name] = fid end
+        -- Chat lines may already have credited all or part of this change; credit only the rest.
+        local rest = ConsumePending(chatRepPending, name, delta, now)
+        AddPending(apiRepPending, name, rest, now)
+        delta = rest
+        CreditRep(
+            fid,
+            name,
+            delta,
+            SafeNum(data.reaction),
+            StandingLabel(data.reaction),
+            cur,
+            SafeNum(data.currentReactionThreshold),
+            SafeNum(data.nextReactionThreshold)
+        )
     end
 end
 
@@ -913,6 +922,16 @@ function Metrics.OnFactionUpdate(changedFactionID)
     if not db then return end
     RefreshPvpRankSnapshot()
     if not C_Reputation then return end
+
+    -- The event names the faction that changed: look only at that one instead of walking the whole list.
+    local only = SafeNum(changedFactionID)
+    if only and C_Reputation.GetFactionDataByID then
+        local okOne, one = pcall(C_Reputation.GetFactionDataByID, only)
+        if okOne and type(one) == "table" and SafeNum(one.factionID) then
+            ProcessFactionData(one)
+            return
+        end
+    end
 
     local checked = {}
     if C_Reputation.GetNumFactions and C_Reputation.GetFactionDataByIndex then
@@ -931,9 +950,7 @@ function Metrics.OnFactionUpdate(changedFactionID)
     local fid = SafeNum(changedFactionID)
     if fid and not checked[fid] and C_Reputation.GetFactionDataByID then
         local ok, data = pcall(C_Reputation.GetFactionDataByID, fid)
-        if ok and type(data) == "table" then
-            ProcessFactionData(data)
-        end
+        if ok and type(data) == "table" then ProcessFactionData(data) end
     end
 end
 
@@ -952,13 +969,9 @@ function Metrics.ParseRepText(text)
             local a, b = clean:match(pat)
             if a and b then
                 local amt = tonumber(b)
-                if amt and amt > 0 then
-                    return a, amt * spec.sign
-                end
+                if amt and amt > 0 then return a, amt * spec.sign end
                 amt = tonumber(a)
-                if amt and amt > 0 then
-                    return b, amt * spec.sign
-                end
+                if amt and amt > 0 then return b, amt * spec.sign end
             end
         end
     end
@@ -971,22 +984,30 @@ function Metrics.OnChatMsgFaction(text)
     if not factionName or delta == 0 then return end
 
     local now = Now()
-    if HasClaim(recentRepClaims, "chat", delta, now, factionName) then
-        return
-    end
-    -- Only use chat fallback if the faction wasn't already credited by UPDATE_FACTION.
+    -- Only credit what UPDATE_FACTION has not already credited for this faction.
+    local credit = ConsumePending(apiRepPending, factionName, delta, now)
+    if credit == 0 then return end
     local fid, reaction, cur, thr, nextThr
-    if C_Reputation and C_Reputation.GetNumFactions and C_Reputation.GetFactionDataByIndex then
+    local function Take(data)
+        fid = SafeNum(data.factionID)
+        reaction = SafeNum(data.reaction)
+        cur = SafeNum(data.currentStanding)
+        thr = SafeNum(data.currentReactionThreshold)
+        nextThr = SafeNum(data.nextReactionThreshold)
+    end
+    local knownID = repNameToID[factionName]
+    if knownID and C_Reputation and C_Reputation.GetFactionDataByID then
+        local ok, data = pcall(C_Reputation.GetFactionDataByID, knownID)
+        if ok and type(data) == "table" and data.name == factionName then Take(data) end
+    end
+    if not fid and C_Reputation and C_Reputation.GetNumFactions and C_Reputation.GetFactionDataByIndex then
         local okN, n = pcall(C_Reputation.GetNumFactions)
         if okN and type(n) == "number" then
             for i = 1, n do
                 local ok, data = pcall(C_Reputation.GetFactionDataByIndex, i)
                 if ok and type(data) == "table" and data.name == factionName then
-                    fid = SafeNum(data.factionID)
-                    reaction = SafeNum(data.reaction)
-                    cur = SafeNum(data.currentStanding)
-                    thr = SafeNum(data.currentReactionThreshold)
-                    nextThr = SafeNum(data.nextReactionThreshold)
+                    Take(data)
+                    if fid then repNameToID[factionName] = fid end
                     break
                 end
             end
@@ -998,9 +1019,9 @@ function Metrics.OnChatMsgFaction(text)
     if fid and cur ~= nil and (repSnap[fid] == nil or cur - repSnap[fid] == delta) then
         repSnap[fid] = cur
     else
-        PushClaim(recentRepClaims, "chat", delta, now, factionName)
+        AddPending(chatRepPending, factionName, credit, now)
     end
-    CreditRep(fid, factionName, delta, reaction, StandingLabel(reaction), cur, thr, nextThr)
+    CreditRep(fid, factionName, credit, reaction, StandingLabel(reaction), cur, thr, nextThr)
 end
 
 ---------------------------------------------------------------------------
@@ -1102,6 +1123,7 @@ function Metrics.Init(database)
     db.global.chars = db.global.chars or {}
     globalRunning = false
     globalStartedAt = 0
+    globalPaused = 0
     nextGlobalSample = SAMPLE_EVERY
     lastGlobalSampleAt = -999
     lastDailyTickAt = 0
@@ -1116,5 +1138,5 @@ function Metrics.Init(database)
     pendingQuestXP = nil
     recentChatXP = nil
     recentHonorClaims = {}
-    recentRepClaims = {}
+    chatRepPending, apiRepPending, repNameToID = {}, {}, {}
 end

@@ -6,8 +6,10 @@ ns.Wealth = Wealth
 
 local DEBOUNCE_SECONDS = 2
 local HEARTBEAT_IDLE_SECONDS = 3600
-local FINE_AGE = 7 * 86400
+local FULL_AGE = 86400 -- every point of the last day is kept
+local FINE_AGE = 7 * 86400 -- 1-7 days: one point per 10 minutes
 local HOURLY_AGE = 30 * 86400
+local MIN_POINT_GAP = 60 -- unforced points closer together than this replace the previous one
 local TRANSIT_MAX_AGE = 30 * 86400
 local COMPACT_THRESHOLD = 300
 local COMPACT_MIN_INTERVAL = 3600
@@ -15,26 +17,36 @@ local COMPACT_MIN_INTERVAL = 3600
 local db
 local debounceTimer
 local lastIntervalAt = 0
-local lastCompactAt = 0
+-- Compaction time per history list (a shared timestamp would let one list starve the others).
+local compactedAt = setmetatable({}, { __mode = "k" })
 
 local function NormalizeName(s)
     if not s or s == "" then return "" end
-    return (s:lower():gsub("[%s%-]", ""))
+    -- Realm names such as "Pozzo dell'Eternita" carry an apostrophe (ASCII or typographic) the mail UI may drop.
+    return (s:lower():gsub("\226\128\153", ""):gsub("[%s%-']", ""))
 end
 
--- Returns charKey ("Name-Realm"), name, realm, classToken.
+-- Returns charKey ("Name-Realm"), name, realm, classToken. The key string is cached per name/realm because
+-- this runs for every ledger entry and loot event.
+local keyCache = { name = nil, realm = nil, key = nil, class = nil }
 function ns.CharKey()
     local name = UnitName and UnitName("player") or "?"
     if not name or name == "" or ns.IsSecret(name) then name = "?" end
     local realm = GetRealmName and GetRealmName() or ""
     if not realm or ns.IsSecret(realm) then realm = "" end
-    local classToken = UnitClass and select(2, UnitClass("player")) or nil
-    if ns.IsSecret(classToken) then classToken = nil end
-    local key = realm ~= "" and (name .. "-" .. realm) or name
-    return key, name, realm, classToken
+    if keyCache.name ~= name or keyCache.realm ~= realm then
+        keyCache.name, keyCache.realm = name, realm
+        keyCache.key = realm ~= "" and (name .. "-" .. realm) or name
+        keyCache.class = nil
+    end
+    if not keyCache.class and UnitClass then
+        local token = select(2, UnitClass("player"))
+        if token and not ns.IsSecret(token) then keyCache.class = token end
+    end
+    return keyCache.key, name, realm, keyCache.class
 end
 
--- 3-tier compaction: <=7d keep all, 7-30d keep last per hour, >30d keep last per calendar day.
+-- Tiered compaction: <=1d keep all, 1-7d last per 10 minutes, 7-30d last per hour, >30d last per calendar day.
 function Wealth.CompactHistory(list, nowTs)
     if type(list) ~= "table" or #list <= 2 then return list end
     nowTs = nowTs or time()
@@ -55,13 +67,15 @@ function Wealth.CompactHistory(list, nowTs)
         local pt = list[i]
         if type(pt) == "table" and type(pt[1]) == "number" and type(pt[2]) == "number" then
             local age = nowTs - pt[1]
-            if i == 1 or i == #list or age <= FINE_AGE then
-                -- Keep first, last, and all points within the last 7 days (dedup identical timestamp).
+            if i == 1 or i == #list or age <= FULL_AGE then
+                -- Keep first, last, and all points within the last day (dedup identical timestamp).
                 if #out > 0 and out[#out][1] == pt[1] then
                     out[#out] = pt
                 else
                     push(pt, nil)
                 end
+            elseif age <= FINE_AGE then
+                push(pt, "m:" .. tostring(math.floor(pt[1] / 600)))
             elseif age <= HOURLY_AGE then
                 push(pt, "h:" .. tostring(math.floor(pt[1] / 3600)))
             else
@@ -80,7 +94,10 @@ local function AppendPoint(list, ts, money, force)
             last[2] = money
             return false
         end
-        if not force and last[2] == money and (ts - last[1]) < HEARTBEAT_IDLE_SECONDS then
+        if not force and last[2] == money and (ts - last[1]) < HEARTBEAT_IDLE_SECONDS then return false end
+        -- Rapid changes (vendor runs, loot splits) collapse into one point; the first point stays as the baseline.
+        if not force and #list > 1 and (ts - last[1]) < MIN_POINT_GAP and ts > last[1] then
+            last[1], last[2] = ts, money
             return false
         end
     end
@@ -93,9 +110,7 @@ function Wealth.FetchAccountBank()
         return nil
     end
     local ok, amount = pcall(C_Bank.FetchDepositedMoney, Enum.BankType.Account)
-    if ok and type(amount) == "number" and not ns.IsSecret(amount) and amount >= 0 then
-        return amount
-    end
+    if ok and type(amount) == "number" and not ns.IsSecret(amount) and amount >= 0 then return amount end
     return nil
 end
 
@@ -129,15 +144,17 @@ function Wealth.Init(database)
     for _, c in pairs(w.chars) do
         if type(c) == "table" and type(c.history) == "table" and #c.history > COMPACT_THRESHOLD then
             c.history = Wealth.CompactHistory(c.history, nowTs)
+            compactedAt[c.history] = nowTs
         end
     end
     if #w.accountHistory > COMPACT_THRESHOLD then
         w.accountHistory = Wealth.CompactHistory(w.accountHistory, nowTs)
+        compactedAt[w.accountHistory] = nowTs
     end
     if #w.accountBank.history > COMPACT_THRESHOLD then
         w.accountBank.history = Wealth.CompactHistory(w.accountBank.history, nowTs)
+        compactedAt[w.accountBank.history] = nowTs
     end
-    lastCompactAt = nowTs
 end
 
 function Wealth.Total()
@@ -145,16 +162,12 @@ function Wealth.Total()
     local w = db.wealth
     local charsTotal = 0
     for _, c in pairs(w.chars) do
-        if type(c) == "table" and type(c.money) == "number" then
-            charsTotal = charsTotal + c.money
-        end
+        if type(c) == "table" and type(c.money) == "number" then charsTotal = charsTotal + c.money end
     end
     local bankMoney = (w.accountBank and type(w.accountBank.money) == "number") and w.accountBank.money or 0
     local transitTotal = 0
     for _, tr in ipairs(w.transit) do
-        if type(tr) == "table" and type(tr.amount) == "number" then
-            transitTotal = transitTotal + tr.amount
-        end
+        if type(tr) == "table" and type(tr.amount) == "number" then transitTotal = transitTotal + tr.amount end
     end
     return charsTotal + bankMoney + transitTotal, charsTotal, bankMoney, transitTotal
 end
@@ -198,9 +211,11 @@ local function EnsureCharEntry(nowTs)
 end
 
 local function MaybeCompact(list, nowTs)
-    if #list > COMPACT_THRESHOLD and (nowTs - lastCompactAt) >= COMPACT_MIN_INTERVAL then
-        lastCompactAt = nowTs
-        return Wealth.CompactHistory(list, nowTs)
+    if #list > COMPACT_THRESHOLD and (nowTs - (compactedAt[list] or 0)) >= COMPACT_MIN_INTERVAL then
+        local out = Wealth.CompactHistory(list, nowTs)
+        compactedAt[out] = nowTs
+        compactedAt[list] = nowTs
+        return out
     end
     return list
 end
@@ -217,9 +232,7 @@ function Wealth.Record(reason)
     entry.money = money
     entry.updated = nowTs
     local force = (reason == "login" and #entry.history == 0)
-    if AppendPoint(entry.history, nowTs, money, force) then
-        entry.history = MaybeCompact(entry.history, nowTs)
-    end
+    if AppendPoint(entry.history, nowTs, money, force) then entry.history = MaybeCompact(entry.history, nowTs) end
 
     local bank = Wealth.FetchAccountBank()
     if bank ~= nil then
@@ -285,9 +298,7 @@ function Wealth.OnTicker()
     if not db or not db.wealth then return end
     local interval = ns.Setting("wealthInterval") or 300
     if interval < 60 then interval = 60 end
-    if (time() - lastIntervalAt) >= interval then
-        Wealth.Record("interval")
-    end
+    if (time() - lastIntervalAt) >= interval then Wealth.Record("interval") end
 end
 
 -- Flush any pending debounced snapshot into history using already-cached money (safe during PLAYER_LOGOUT).
@@ -300,10 +311,12 @@ function Wealth.FlushPending()
     if not hadPending or not db or not db.wealth then return end
     local nowTs = time()
     local _, entry = EnsureCharEntry(nowTs)
-    if entry and type(entry.money) == "number" then
-        AppendPoint(entry.history, nowTs, entry.money, false)
-    end
-    if db.wealth.accountBank and type(db.wealth.accountBank.money) == "number" and (db.wealth.accountBank.updated or 0) > 0 then
+    if entry and type(entry.money) == "number" then AppendPoint(entry.history, nowTs, entry.money, false) end
+    if
+        db.wealth.accountBank
+        and type(db.wealth.accountBank.money) == "number"
+        and (db.wealth.accountBank.updated or 0) > 0
+    then
         AppendPoint(db.wealth.accountBank.history, nowTs, db.wealth.accountBank.money, false)
     end
     local total = Wealth.Total()
@@ -315,15 +328,18 @@ function Wealth.FindOwnChar(recipient)
     if not db or not db.wealth or not recipient or recipient == "" then return nil end
     local _, _, myRealm = ns.CharKey()
     local target = NormalizeName(recipient)
-    local targetWithRealm = recipient:find("-") and target or NormalizeName(recipient .. "-" .. myRealm)
+    local hasRealm = recipient:find("-", 1, true) ~= nil
+    local targetWithRealm = hasRealm and target or NormalizeName(recipient .. "-" .. myRealm)
+    local sameName, sameNameCount = nil, 0
     for key, c in pairs(db.wealth.chars) do
-        if NormalizeName(key) == target or NormalizeName(key) == targetWithRealm then
-            return key
-        end
-        if c and c.name and (c.realm or "") == myRealm and NormalizeName(c.name) == target then
-            return key
+        if NormalizeName(key) == target or NormalizeName(key) == targetWithRealm then return key end
+        if c and c.name and NormalizeName(c.name) == target and not hasRealm then
+            if (c.realm or "") == myRealm then return key end
+            sameName, sameNameCount = key, sameNameCount + 1
         end
     end
+    -- A bare name that exists only on one other (connected) realm of this account is that character.
+    if sameNameCount == 1 then return sameName end
     return nil
 end
 
@@ -373,4 +389,40 @@ function Wealth.OnMailReceived(sender, copper)
         end
     end
     return false
+end
+
+-- Removes a character that no longer exists (deleted, transferred) from the account totals and history.
+-- The current character cannot be forgotten. Returns true when something was removed.
+function Wealth.ForgetCharacter(key)
+    if not db or not db.wealth or type(key) ~= "string" or key == "" then return false end
+    if key == ns.CharKey() then return false end
+    local w = db.wealth
+    local removed = false
+    if w.chars[key] ~= nil then
+        w.chars[key] = nil
+        removed = true
+    end
+    if db.ahPending and db.ahPending[key] ~= nil then
+        db.ahPending[key] = nil
+        removed = true
+    end
+    if db.global and db.global.chars and db.global.chars[key] ~= nil then
+        db.global.chars[key] = nil
+        removed = true
+    end
+    local i = 1
+    while i <= #w.transit do
+        local tr = w.transit[i]
+        if type(tr) == "table" and (tr.from == key or tr.to == key) then
+            table.remove(w.transit, i)
+            removed = true
+        else
+            i = i + 1
+        end
+    end
+    if removed then
+        AppendPoint(w.accountHistory, time(), (Wealth.Total()), true)
+        if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown() end
+    end
+    return removed
 end

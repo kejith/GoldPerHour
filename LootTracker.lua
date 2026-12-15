@@ -13,45 +13,77 @@ local MAX_DAILY_MOBS = 150
 local DAILY_RETENTION_DAYS = 90
 local SLOT_COIN_WINDOW = 1.5
 local OBJECT_TIP_WINDOW = 5.0
+-- GameObject GUIDs (herb/ore nodes, chests) can be reused after a respawn, so their kill tokens expire.
+local OBJECT_TOKEN_TTL = 600
+local MAX_PERSISTED_TOKENS = 200
 
 local db
 local guidNames = {}
 local npcNames = {}
-local guidOrder = {}
+local guidOrder, guidHead, guidTail = {}, 1, 0
 local lastObjectTip = { name = nil, at = 0 }
 
 -- Separate kill-dedup rings for always-on daily history vs resettable live tracker.
-local dailySeen, dailySeenOrder = {}, {}
-local liveSeen, liveSeenOrder = {}, {}
+-- A ring keeps tokens in insertion order with O(1) eviction (head index instead of table.remove(t, 1)).
+local function NewSeen(onEvict)
+    return { set = {}, at = {}, keys = {}, ring = {}, head = 1, tail = 0, seq = 0, onEvict = onEvict }
+end
+local dailySeen = NewSeen()
 local liveRecentByGuid = {}
+local liveSeen = NewSeen(function(token) liveRecentByGuid[token] = nil end)
 local claimedSlotCoins = {}
 
-local function NowClock()
-    return (GetTime and GetTime()) or 0
-end
+local function NowClock() return (GetTime and GetTime()) or 0 end
 
-local function NowEpoch()
-    return (time and time()) or 0
-end
+local function NowEpoch() return (time and time()) or 0 end
 
 -- Creature names may only heal creature cards: GameObject entry IDs overlap creature IDs, and object/container
 -- cards keep the npcID of their own entity.
 local CREATURE_KINDS = { mob = true, skinning = true, pickpocket = true, engineering = true }
-local function IsCreatureKind(kind)
-    return kind == nil or CREATURE_KINDS[kind] == true
+local function IsCreatureKind(kind) return kind == nil or CREATURE_KINDS[kind] == true end
+
+-- Texts a card shows when the real name is unknown. They are stored with a neutral marker (`fb`) and localized
+-- when displayed, so switching the addon language never splits one card into two.
+local FALLBACK_NAMES = {
+    ["Container"] = true,
+    ["Behälter"] = true,
+    ["Unknown Mob"] = true,
+    ["Unbekannter Mob"] = true,
+    ["Object"] = true,
+    ["Unknown"] = true,
+    ["Treasure"] = true,
+    ["Truhen"] = true,
+}
+local function IsPlaceholderName(name)
+    if type(name) ~= "string" or name == "" then return true end
+    if name:find("^NPC #") then return true end
+    if FALLBACK_NAMES[name] then return true end
+    local L = ns.L
+    return L ~= nil and (name == L.trackerContainer or name == L.trackerUnknownMob or name == L.treasure)
+end
+
+-- Name of a stored or aggregated card as it should be shown now.
+function LootTracker.DisplayName(m)
+    local L = ns.L or {}
+    if m.fb == "npc" then
+        return (L.trackerNpcFmt or "NPC #%d"):format(m.npcID or 0)
+    elseif m.fb then
+        return L[m.fb] or m.name or "?"
+    end
+    return m.name or "?"
 end
 
 local function RememberGuidName(guid, name, npcID)
-    if not guid or ns.IsSecret(guid) or type(name) ~= "string" or name == "" or ns.IsSecret(name) then
-        return
-    end
+    if not guid or ns.IsSecret(guid) or type(name) ~= "string" or name == "" or ns.IsSecret(name) then return end
     if _G.UNKNOWNOBJECT and name == _G.UNKNOWNOBJECT then return end
     if _G.UNKNOWN and name == _G.UNKNOWN then return end
     if not guidNames[guid] then
-        guidOrder[#guidOrder + 1] = guid
-        while #guidOrder > 1000 do
-            local old = table.remove(guidOrder, 1)
-            guidNames[old] = nil
+        guidTail = guidTail + 1
+        guidOrder[guidTail] = guid
+        while guidTail - guidHead + 1 > 1000 do
+            guidNames[guidOrder[guidHead]] = nil
+            guidOrder[guidHead] = nil
+            guidHead = guidHead + 1
         end
     end
     guidNames[guid] = name
@@ -59,32 +91,54 @@ local function RememberGuidName(guid, name, npcID)
         local prev = npcNames[npcID]
         npcNames[npcID] = name
         if db then
-            db.mobNames = db.mobNames or {}
-            db.mobNames[npcID] = name
             -- Auto-heal any placeholder "NPC #<id>" stored earlier.
+            local healed = false
             if prev ~= name then
                 local keyPrefix = ":" .. tostring(npcID)
+                local function heal(m)
+                    m.name = name
+                    m.fb = nil
+                    healed = true
+                    LootTracker.revision = (LootTracker.revision or 0) + 1
+                end
                 local lt = db.lootTracker
                 if lt and lt.live and lt.live.mobs then
                     for k, m in pairs(lt.live.mobs) do
-                        if type(k) == "string" and k:sub(-#keyPrefix) == keyPrefix and m.npcID == npcID and IsCreatureKind(m.kind) then
-                            m.name = name
+                        if
+                            type(k) == "string"
+                            and k:sub(-#keyPrefix) == keyPrefix
+                            and m.npcID == npcID
+                            and IsCreatureKind(m.kind)
+                        then
+                            heal(m)
                         end
                     end
                     for _, ev in ipairs(lt.live.recent or {}) do
-                        if ev.npcID == npcID and IsCreatureKind(ev.kind) then ev.name = name end
+                        if ev.npcID == npcID and IsCreatureKind(ev.kind) then
+                            ev.name = name
+                            ev.fb = nil
+                        end
                     end
                 end
                 local dayKey = ns.Ledger and ns.Ledger.DayKey and ns.Ledger.DayKey()
                 local d = dayKey and db.daily and db.daily[dayKey]
                 if d and d.mobs then
                     for k, m in pairs(d.mobs) do
-                        if type(k) == "string" and k:sub(-#keyPrefix) == keyPrefix and m.npcID == npcID and IsCreatureKind(m.kind) then
-                            m.name = name
+                        if
+                            type(k) == "string"
+                            and k:sub(-#keyPrefix) == keyPrefix
+                            and m.npcID == npcID
+                            and IsCreatureKind(m.kind)
+                        then
+                            heal(m)
                         end
                     end
                 end
             end
+            -- Names are persisted only for NPCs that were actually looted (see CreditSource*), so passing
+            -- critters and town NPCs do not grow the saved variable without bound.
+            db.mobNames = db.mobNames or {}
+            if healed or db.mobNames[npcID] ~= nil then db.mobNames[npcID] = name end
         end
     end
 end
@@ -92,9 +146,7 @@ end
 local function ParseGuid(guid)
     if type(guid) ~= "string" or guid == "" or ns.IsSecret(guid) then return nil, nil end
     local srcType, rawID = guid:match("^([^-]+)%-[^-]+%-[^-]+%-[^-]+%-[^-]+%-(%d+)")
-    if srcType then
-        return srcType, tonumber(rawID)
-    end
+    if srcType then return srcType, tonumber(rawID) end
     return guid:match("^([^-]+)"), nil
 end
 
@@ -105,9 +157,7 @@ function LootTracker.ObserveUnit(unit)
     local srcType, npcID = ParseGuid(guid)
     if srcType ~= "Creature" and srcType ~= "Vehicle" then return end
     local okN, name = pcall(UnitName, unit)
-    if okN and name and not ns.IsSecret(name) and name ~= "" then
-        RememberGuidName(guid, name, npcID)
-    end
+    if okN and name and not ns.IsSecret(name) and name ~= "" then RememberGuidName(guid, name, npcID) end
 end
 
 function LootTracker.ObserveMouseover()
@@ -168,18 +218,21 @@ local function LookupNameByGuid(guid, npcID)
     return nil
 end
 
-function LootTracker.OnUnitEventGuid(guid)
+-- PARTY_KILL (attackerGUID, targetGUID) and UNIT_DIED (unitGUID) land here. Only the cheap name lookup runs for
+-- deaths we already know, because raids produce hundreds of them.
+function LootTracker.OnUnitEventGuid(guid, attackerGUID)
     if not guid or ns.IsSecret(guid) then return end
     local srcType, npcID = ParseGuid(guid)
     if srcType == "Creature" or srcType == "Vehicle" then
-        LookupNameByGuid(guid, npcID)
+        if not guidNames[guid] then LookupNameByGuid(guid, npcID) end
+        if attackerGUID ~= nil then LootTracker.OnPartyKill(attackerGUID, guid) end
     end
 end
 
 function LootTracker.ResolveSource(guid, category, isFromItem)
     local L = ns.L or {}
     local srcType, entityID = ParseGuid(guid)
-    local kind, name
+    local kind, name, fb
 
     if srcType == "Creature" or srcType == "Vehicle" then
         if category == "skinning" then
@@ -191,34 +244,51 @@ function LootTracker.ResolveSource(guid, category, isFromItem)
         else
             kind = "mob"
         end
-        name = LookupNameByGuid(guid, entityID) or (entityID and ("NPC #" .. tostring(entityID)) or (L.trackerUnknownMob or "Unknown Mob"))
+        name = LookupNameByGuid(guid, entityID)
+        if not name then
+            if entityID then
+                fb = "npc"
+                name = (L.trackerNpcFmt or "NPC #%d"):format(entityID)
+            else
+                fb = "trackerUnknownMob"
+                name = L.trackerUnknownMob or "Unknown Mob"
+            end
+        end
     elseif srcType == "GameObject" then
         kind = "object"
         local softName
         if UnitName then
             local ok, un = pcall(UnitName, "softinteract")
-            if ok and type(un) == "string" and un ~= "" and not ns.IsSecret(un) then
-                softName = un
-            end
+            if ok and type(un) == "string" and un ~= "" and not ns.IsSecret(un) then softName = un end
         end
         if softName then
             name = softName
         elseif lastObjectTip.name and (NowClock() - lastObjectTip.at) <= OBJECT_TIP_WINDOW then
             name = lastObjectTip.name
         else
-            name = (category and L[category]) or L.treasure or "Object"
+            fb = (category and L[category]) and category or "treasure"
+            name = L[fb] or "Object"
         end
     elseif srcType == "Item" or isFromItem then
         kind = "container"
+        fb = "trackerContainer"
         name = L.trackerContainer or "Container"
     else
         kind = "other"
-        name = (category and L[category]) or L.trackerUnknownMob or "Unknown"
+        fb = (category and L[category]) and category or "trackerUnknownMob"
+        name = L[fb] or "Unknown"
     end
 
+    -- Keys never contain localized text: cards of containers or unnamed sources keep one key per kind.
     local key
-    if entityID and entityID > 0 and (kind == "mob" or kind == "skinning" or kind == "pickpocket" or kind == "engineering" or kind == "object") then
+    if
+        entityID
+        and entityID > 0
+        and (kind == "mob" or kind == "skinning" or kind == "pickpocket" or kind == "engineering" or kind == "object")
+    then
         key = kind .. ":" .. tostring(entityID)
+    elseif fb then
+        key = kind .. ":" .. (kind == "container" and "container" or fb)
     else
         key = kind .. ":" .. tostring(name)
     end
@@ -229,6 +299,7 @@ function LootTracker.ResolveSource(guid, category, isFromItem)
         kind = kind,
         npcID = (entityID and entityID > 0) and entityID or nil,
         name = name,
+        fb = fb,
         category = category,
     }
 end
@@ -241,9 +312,7 @@ function LootTracker.ReadSlotSources(slot)
     local n = #raw
     if n == 1 then
         local g = raw[1]
-        if type(g) == "string" and g ~= "" and not ns.IsSecret(g) then
-            out[1] = { guid = g, qty = 1 }
-        end
+        if type(g) == "string" and g ~= "" and not ns.IsSecret(g) then out[1] = { guid = g, qty = 1 } end
         return out
     end
     local i = 1
@@ -264,9 +333,7 @@ local function DistributeAmount(sources, totalAmount, isMoney)
     totalAmount = math.floor((totalAmount or 0) + 0.5)
     local count = sources and #sources or 0
     if count == 0 or totalAmount <= 0 then return {} end
-    if count == 1 then
-        return { { guid = sources[1].guid, amount = totalAmount } }
-    end
+    if count == 1 then return { { guid = sources[1].guid, amount = totalAmount } } end
 
     local sumRaw = 0
     local allOnes = true
@@ -316,18 +383,41 @@ local function DistributeAmount(sources, totalAmount, isMoney)
     return out
 end
 
-local function MarkSeen(set, order, token)
-    if set[token] then return false end
-    set[token] = true
-    order[#order + 1] = token
-    while #order > MAX_SEEN_GUIDS do
-        local old = table.remove(order, 1)
-        set[old] = nil
-        if set == liveSeen then
-            liveRecentByGuid[old] = nil
+-- Returns true when `token` is new (a kill to count). With `ttl`, a token older than that many seconds counts again.
+local function MarkSeen(seen, token, ttl, key)
+    local now = NowClock()
+    if seen.set[token] then
+        if not (ttl and (now - (seen.at[token] or 0)) > ttl) then return false end
+    end
+    seen.seq = seen.seq + 1
+    seen.set[token] = seen.seq
+    seen.at[token] = now
+    seen.keys[token] = key
+    seen.tail = seen.tail + 1
+    seen.ring[seen.tail] = { token, seen.seq }
+    while seen.tail - seen.head + 1 > MAX_SEEN_GUIDS do
+        local old = seen.ring[seen.head]
+        seen.ring[seen.head] = nil
+        seen.head = seen.head + 1
+        -- Only evict when this ring entry is still the current one for the token.
+        if old and seen.set[old[1]] == old[2] then
+            seen.set[old[1]] = nil
+            seen.at[old[1]] = nil
+            seen.keys[old[1]] = nil
+            if seen.onEvict then seen.onEvict(old[1]) end
         end
     end
     return true
+end
+
+local function ForgetSeen(seen, token)
+    seen.set[token] = nil
+    seen.at[token] = nil
+    seen.keys[token] = nil
+end
+
+local function ResetSeen(seen)
+    seen.set, seen.at, seen.keys, seen.ring, seen.head, seen.tail = {}, {}, {}, {}, 1, 0
 end
 
 local function EnsureMobEntry(bucket, src, zone, nowTs)
@@ -338,6 +428,7 @@ local function EnsureMobEntry(bucket, src, zone, nowTs)
             kind = src.kind,
             npcID = src.npcID,
             name = src.name,
+            fb = src.fb,
             kills = 0,
             coin = 0,
             val = 0,
@@ -348,9 +439,12 @@ local function EnsureMobEntry(bucket, src, zone, nowTs)
         }
         bucket[src.key] = m
     else
-        -- Upgrade placeholder name if we now have a real name.
-        if src.name and src.name ~= "" and (not m.name or m.name:find("^NPC #")) then
+        -- Upgrade a placeholder or fallback name (also one stored by an older version) once a real one is known.
+        if src.name and src.name ~= "" and not src.fb and (m.fb or not m.name or IsPlaceholderName(m.name)) then
             m.name = src.name
+            m.fb = nil
+        elseif src.fb and not m.fb and IsPlaceholderName(m.name) then
+            m.fb = src.fb
         end
         if src.npcID and not m.npcID then m.npcID = src.npcID end
         if zone and zone ~= "" and zone ~= "?" then m.zone = zone end
@@ -364,8 +458,9 @@ local function EnsureLiveRecent(token, src, zone, nowTs)
     local lt = db.lootTracker
     local ev = liveRecentByGuid[token]
     if ev then
-        if src.name and src.name ~= "" and (not ev.name or ev.name:find("^NPC #")) then
+        if src.name and src.name ~= "" and not src.fb and (ev.fb or not ev.name or IsPlaceholderName(ev.name)) then
             ev.name = src.name
+            ev.fb = nil
         end
         return ev
     end
@@ -375,6 +470,8 @@ local function EnsureLiveRecent(token, src, zone, nowTs)
         kind = src.kind,
         npcID = src.npcID,
         name = src.name,
+        fb = src.fb,
+        token = token,
         zone = zone,
         coin = 0,
         val = 0,
@@ -386,12 +483,7 @@ local function EnsureLiveRecent(token, src, zone, nowTs)
     list[#list + 1] = ev
     while #list > MAX_RECENT do
         local removed = table.remove(list, 1)
-        for k, v in pairs(liveRecentByGuid) do
-            if v == removed then
-                liveRecentByGuid[k] = nil
-                break
-            end
-        end
+        if removed.token and liveRecentByGuid[removed.token] == removed then liveRecentByGuid[removed.token] = nil end
     end
     return ev
 end
@@ -433,19 +525,23 @@ local function AddItemToRecent(ev, id, name, quality, qty, value, vendorValue)
     }
 end
 
-local function PruneDailyMobs(mobs)
+-- Drops the least valuable cards of a day once the cap is exceeded. `keepKey` (the card that was just credited) is
+-- never evicted, otherwise a new low-value mob would vanish immediately and its kill would be lost for good.
+local function PruneDailyMobs(mobs, keepKey)
     local count = 0
-    for _ in pairs(mobs) do count = count + 1 end
+    for _ in pairs(mobs) do
+        count = count + 1
+    end
     if count <= MAX_DAILY_MOBS then return end
     local list = {}
     for k, m in pairs(mobs) do
-        list[#list + 1] = { key = k, val = m.val or 0, last = m.last or 0 }
+        if k ~= keepKey then list[#list + 1] = { key = k, val = m.val or 0, last = m.last or 0 } end
     end
     table.sort(list, function(a, b)
         if a.val ~= b.val then return a.val < b.val end
         return a.last < b.last
     end)
-    for i = 1, count - MAX_DAILY_MOBS do
+    for i = 1, math.min(count - MAX_DAILY_MOBS, #list) do
         mobs[list[i].key] = nil
     end
 end
@@ -468,6 +564,54 @@ local function EnsureState()
     return lt
 end
 
+-- Kill-dedup token of a source. Resettable GameObjects use a token TTL, creatures never repeat their GUID.
+local function TokenTtl(src) return src.kind == "object" and OBJECT_TOKEN_TTL or nil end
+
+-- Remember the recent creature tokens in the saved variables so a /reload while standing at a corpse does not count
+-- the same kill twice.
+local function PersistToken(token, src)
+    if src.kind == "object" then return end
+    local lt = db and db.lootTracker
+    if not lt then return end
+    local list = lt.seenTokens
+    if type(list) ~= "table" then
+        list = {}
+        lt.seenTokens = list
+    end
+    list[#list + 1] = token
+    if #list > MAX_PERSISTED_TOKENS + 50 then
+        local fresh = {}
+        for i = #list - MAX_PERSISTED_TOKENS + 1, #list do
+            fresh[#fresh + 1] = list[i]
+        end
+        lt.seenTokens = fresh
+    end
+end
+
+local function RememberNpcName(src)
+    if src.npcID and src.name and not src.fb and CREATURE_KINDS[src.kind] and db then
+        db.mobNames = db.mobNames or {}
+        db.mobNames[src.npcID] = src.name
+    end
+end
+
+-- Counts the kill once per corpse in both the daily history and the live tracker.
+local function CountKill(dm, lm, token, src)
+    local ttl = TokenTtl(src)
+    if dm and MarkSeen(dailySeen, token, ttl, src.key) then
+        dm.kills = (dm.kills or 0) + 1
+        PersistToken(token, src)
+    end
+    if lm and MarkSeen(liveSeen, token, ttl, src.key) then lm.kills = (lm.kills or 0) + 1 end
+end
+
+local function DailyEntry(src, zone, nowTs)
+    if not (ns.Ledger and ns.Ledger.EnsureDay) then return nil, nil end
+    local d = ns.Ledger.EnsureDay()
+    d.mobs = d.mobs or {}
+    return EnsureMobEntry(d.mobs, src, zone, nowTs), d.mobs
+end
+
 local function CreditSourceItem(guid, category, isFromItem, id, name, quality, qty, value, vendorValue, zone)
     if not db or not ns.Setting("trackAlways") then return end
     if not guid or qty <= 0 then return end
@@ -478,27 +622,19 @@ local function CreditSourceItem(guid, category, isFromItem, id, name, quality, q
 
     value = math.floor((value or 0) + 0.5)
     vendorValue = math.floor((vendorValue or 0) + 0.5)
+    RememberNpcName(src)
 
-    -- 1. Always-on daily history
-    if ns.Ledger and ns.Ledger.EnsureDay then
-        local d = ns.Ledger.EnsureDay()
-        d.mobs = d.mobs or {}
-        local dm = EnsureMobEntry(d.mobs, src, zone, nowTs)
-        if MarkSeen(dailySeen, dailySeenOrder, token) then
-            dm.kills = (dm.kills or 0) + 1
-        end
-        AddItemToMob(dm, id, name, quality, qty, value, vendorValue)
-        PruneDailyMobs(d.mobs)
-    end
-
-    -- 2. Resettable live tracker
+    local dm, dmobs = DailyEntry(src, zone, nowTs)
     local lm = EnsureMobEntry(lt.live.mobs, src, zone, nowTs)
-    if MarkSeen(liveSeen, liveSeenOrder, token) then
-        lm.kills = (lm.kills or 0) + 1
+    CountKill(dm, lm, token, src)
+    if dm then
+        AddItemToMob(dm, id, name, quality, qty, value, vendorValue)
+        PruneDailyMobs(dmobs, src.key)
     end
     AddItemToMob(lm, id, name, quality, qty, value, vendorValue)
     local ev = EnsureLiveRecent(token, src, zone, nowTs)
     AddItemToRecent(ev, id, name, quality, qty, value, vendorValue)
+    LootTracker.revision = (LootTracker.revision or 0) + 1
 end
 
 local function CreditSourceMoney(guid, category, isFromItem, copper, zone)
@@ -509,23 +645,16 @@ local function CreditSourceMoney(guid, category, isFromItem, copper, zone)
     local src = LootTracker.ResolveSource(guid, category, isFromItem)
     local nowTs = NowEpoch()
     local token = tostring(guid) .. "|" .. src.kind
+    RememberNpcName(src)
 
-    if ns.Ledger and ns.Ledger.EnsureDay then
-        local d = ns.Ledger.EnsureDay()
-        d.mobs = d.mobs or {}
-        local dm = EnsureMobEntry(d.mobs, src, zone, nowTs)
-        if MarkSeen(dailySeen, dailySeenOrder, token) then
-            dm.kills = (dm.kills or 0) + 1
-        end
+    local dm, dmobs = DailyEntry(src, zone, nowTs)
+    local lm = EnsureMobEntry(lt.live.mobs, src, zone, nowTs)
+    CountKill(dm, lm, token, src)
+    if dm then
         dm.coin = (dm.coin or 0) + copper
         dm.val = (dm.val or 0) + copper
         dm.vval = (dm.vval or 0) + copper
-        PruneDailyMobs(d.mobs)
-    end
-
-    local lm = EnsureMobEntry(lt.live.mobs, src, zone, nowTs)
-    if MarkSeen(liveSeen, liveSeenOrder, token) then
-        lm.kills = (lm.kills or 0) + 1
+        PruneDailyMobs(dmobs, src.key)
     end
     lm.coin = (lm.coin or 0) + copper
     lm.val = (lm.val or 0) + copper
@@ -534,25 +663,68 @@ local function CreditSourceMoney(guid, category, isFromItem, copper, zone)
     ev.coin = (ev.coin or 0) + copper
     ev.val = (ev.val or 0) + copper
     ev.vval = (ev.vval or 0) + copper
+    LootTracker.revision = (LootTracker.revision or 0) + 1
 end
 
-function LootTracker.NotifyChanged()
-    if ns.LootTrackerUI and ns.LootTrackerUI.RefreshIfShown then
-        ns.LootTrackerUI.RefreshIfShown()
-    end
-    if ns.Stats and ns.Stats.RefreshIfShown then
-        ns.Stats.RefreshIfShown()
-    end
+-- A creature killed by the player or a group member (PARTY_KILL), counted even if nothing of it is looted, so drop
+-- rates per kill are not inflated by empty corpses (important in dungeon groups with personal loot). The same GUID
+-- looted later is not counted again because both paths share one token.
+function LootTracker.OnPartyKill(attackerGUID, targetGUID)
+    if not db or not ns.Setting("trackAlways") then return end
+    if not targetGUID or ns.IsSecret(targetGUID) then return end
+    local srcType, npcID = ParseGuid(targetGUID)
+    if srcType ~= "Creature" or not npcID then return end
+    local lt = EnsureState()
+    local src = LootTracker.ResolveSource(targetGUID, nil, false)
+    if src.kind ~= "mob" then return end
+    local zone = GetRealZoneText and GetRealZoneText() or nil
+    local nowTs = NowEpoch()
+    local token = tostring(targetGUID) .. "|" .. src.kind
+    RememberNpcName(src)
+    local dm, dmobs = DailyEntry(src, zone, nowTs)
+    local lm = EnsureMobEntry(lt.live.mobs, src, zone, nowTs)
+    CountKill(dm, lm, token, src)
+    if dm then PruneDailyMobs(dmobs, src.key) end
+    LootTracker.revision = (LootTracker.revision or 0) + 1
+    LootTracker.NotifyChanged()
 end
 
-function LootTracker.RecordItemSources(sources, category, isFromItem, id, name, quality, qty, unitValue, vendorUnit, zone)
+-- The UIs coalesce bursts themselves (an AoE loot clears many slots in the same frame); `now` skips that
+-- delay after a click.
+function LootTracker.NotifyChanged(now)
+    if ns.LootTrackerUI and ns.LootTrackerUI.RefreshIfShown then ns.LootTrackerUI.RefreshIfShown(now) end
+    if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown(now) end
+end
+
+function LootTracker.RecordItemSources(
+    sources,
+    category,
+    isFromItem,
+    id,
+    name,
+    quality,
+    qty,
+    unitValue,
+    vendorUnit,
+    zone
+)
     if not db or not ns.Setting("trackAlways") or not sources or #sources == 0 then return end
     local splits = DistributeAmount(sources, qty, false)
     if #splits == 0 then return end
     for _, sp in ipairs(splits) do
         if sp.amount > 0 then
-            CreditSourceItem(sp.guid, category, isFromItem, id, name, quality, sp.amount,
-                unitValue * sp.amount, vendorUnit * sp.amount, zone)
+            CreditSourceItem(
+                sp.guid,
+                category,
+                isFromItem,
+                id,
+                name,
+                quality,
+                sp.amount,
+                unitValue * sp.amount,
+                vendorUnit * sp.amount,
+                zone
+            )
         end
     end
     LootTracker.NotifyChanged()
@@ -582,7 +754,9 @@ local function ConsumeClaimedCoin(copper, now)
         for i = 1, #claimedSlotCoins do
             sum = sum + claimedSlotCoins[i].amount
             if sum == copper then
-                for _ = 1, i do table.remove(claimedSlotCoins, 1) end
+                for _ = 1, i do
+                    table.remove(claimedSlotCoins, 1)
+                end
                 return true
             end
         end
@@ -600,9 +774,7 @@ function LootTracker.RecordSlotMoney(sources, copper, category, isFromItem, zone
 
     local splits = DistributeAmount(sources, copper, true)
     for _, sp in ipairs(splits) do
-        if sp.amount > 0 then
-            CreditSourceMoney(sp.guid, category, isFromItem, sp.amount, zone)
-        end
+        if sp.amount > 0 then CreditSourceMoney(sp.guid, category, isFromItem, sp.amount, zone) end
     end
     LootTracker.NotifyChanged()
 end
@@ -617,20 +789,50 @@ function LootTracker.OnFallbackLootMoney(category, copper, windowSources, isFrom
     if not windowSources or #windowSources == 0 then return end
     local splits = DistributeAmount(windowSources, copper, true)
     for _, sp in ipairs(splits) do
-        if sp.amount > 0 then
-            CreditSourceMoney(sp.guid, category, isFromItem, sp.amount, zone)
-        end
+        if sp.amount > 0 then CreditSourceMoney(sp.guid, category, isFromItem, sp.amount, zone) end
     end
     LootTracker.NotifyChanged()
 end
 
 -- Aggregate mobs from either "live", "today", "all", or daily cutoff ("YYYY-MM-DD").
 -- filterKind: "mob" (only killed & looted mobs) or "all" (mobs + skinning/pickpocket/objects/containers).
+local aggCache = {}
+
+local function CopySummary(t)
+    return {
+        totalKills = t.totalKills,
+        uniqueMobs = t.uniqueMobs,
+        totalValue = t.totalValue,
+        totalCoin = t.totalCoin,
+        totalVendor = t.totalVendor,
+    }
+end
+
+local AggregateUncached
+
+-- The result is cached per (scope, filter, cutoff) until the next credit bumps `LootTracker.revision`. Callers get
+-- their own list (they sort it in place) but share the card tables, which they must treat as read-only.
 function LootTracker.Aggregate(scope, filterKind, cutoffDay)
-    local lt = EnsureState()
-    if not lt then
-        return {}, { totalKills = 0, uniqueMobs = 0, totalValue = 0, totalCoin = 0, totalVendor = 0 }
+    local rev = LootTracker.revision or 0
+    local lang = ns.L and ns.L.trackerContainer or ""
+    local day = (scope ~= "live" and ns.Ledger and ns.Ledger.DayKey and ns.Ledger.DayKey()) or ""
+    local ck = tostring(scope) .. "|" .. tostring(filterKind) .. "|" .. tostring(cutoffDay) .. "|" .. day .. "|" .. lang
+    local c = aggCache[ck]
+    if not c or c.rev ~= rev then
+        local list, summary = AggregateUncached(scope, filterKind, cutoffDay)
+        c = { rev = rev, list = list, summary = summary }
+        aggCache[ck] = c
     end
+    local out = {}
+    for i, m in ipairs(c.list) do
+        out[i] = m
+    end
+    return out, CopySummary(c.summary)
+end
+
+AggregateUncached = function(scope, filterKind, cutoffDay)
+    local lt = EnsureState()
+    if not lt then return {}, { totalKills = 0, uniqueMobs = 0, totalValue = 0, totalCoin = 0, totalVendor = 0 } end
 
     local merged = {}
     local function mergeMob(m)
@@ -643,6 +845,7 @@ function LootTracker.Aggregate(scope, filterKind, cutoffDay)
                 kind = m.kind or "mob",
                 npcID = m.npcID,
                 name = m.name or "?",
+                fb = m.fb,
                 kills = 0,
                 coin = 0,
                 val = 0,
@@ -653,8 +856,10 @@ function LootTracker.Aggregate(scope, filterKind, cutoffDay)
             }
             merged[m.key] = dst
         end
-        if m.name and m.name ~= "" and (dst.name == "?" or dst.name:find("^NPC #")) then
+        -- A real name wins over a fallback one, whichever day or bucket it comes from.
+        if m.name and m.name ~= "" and not m.fb and (dst.fb or dst.name == "?" or IsPlaceholderName(dst.name)) then
             dst.name = m.name
+            dst.fb = nil
         end
         if m.npcID and not dst.npcID then dst.npcID = m.npcID end
         if (m.last or 0) > (dst.last or 0) then
@@ -682,16 +887,18 @@ function LootTracker.Aggregate(scope, filterKind, cutoffDay)
     end
 
     if scope == "live" then
-        for _, m in pairs(lt.live.mobs or {}) do mergeMob(m) end
+        for _, m in pairs(lt.live.mobs or {}) do
+            mergeMob(m)
+        end
     else
         local minDay = cutoffDay
-        if not minDay and scope == "today" and ns.Ledger and ns.Ledger.DayKey then
-            minDay = ns.Ledger.DayKey()
-        end
+        if not minDay and scope == "today" and ns.Ledger and ns.Ledger.DayKey then minDay = ns.Ledger.DayKey() end
         for dayKey, d in pairs(db.daily or {}) do
             if type(dayKey) == "string" and type(d) == "table" and type(d.mobs) == "table" then
                 if not minDay or dayKey >= minDay then
-                    for _, m in pairs(d.mobs) do mergeMob(m) end
+                    for _, m in pairs(d.mobs) do
+                        mergeMob(m)
+                    end
                 end
             end
         end
@@ -700,6 +907,7 @@ function LootTracker.Aggregate(scope, filterKind, cutoffDay)
     local list = {}
     local summary = { totalKills = 0, uniqueMobs = 0, totalValue = 0, totalCoin = 0, totalVendor = 0 }
     for _, m in pairs(merged) do
+        if m.fb then m.name = LootTracker.DisplayName(m) end
         local itemList = {}
         local itemVal = 0
         for _, it in pairs(m.items) do
@@ -726,12 +934,36 @@ function LootTracker.Aggregate(scope, filterKind, cutoffDay)
 end
 
 -- Smart mob grouping key: groups mob variants sharing a common zone + first word (when >= 2 distinct mobs match).
+-- Leading words that describe an individual (size, age, temper) instead of a family; "Young Wolf" and "Young Boar"
+-- must not end up on one card.
+local GROUP_STOPWORDS = {
+    the = true,
+    young = true,
+    old = true,
+    elder = true,
+    ancient = true,
+    greater = true,
+    lesser = true,
+    great = true,
+    giant = true,
+    little = true,
+    small = true,
+    large = true,
+    dire = true,
+    mangy = true,
+    rabid = true,
+    feral = true,
+    wild = true,
+    dark = true,
+    lost = true,
+    angry = true,
+    starving = true,
+}
+
 local function SmartPrefix(name)
     if type(name) ~= "string" then return nil end
     local w1, w2 = name:match("^([%a\128-\255][%a'%-\128-\255]+)%s+([%a\128-\255])")
-    if w1 and w2 and #w1 >= 4 then
-        return w1
-    end
+    if w1 and w2 and #w1 >= 4 and not GROUP_STOPWORDS[w1:lower()] then return w1 end
     return nil
 end
 
@@ -757,10 +989,18 @@ function LootTracker.SmartGroupMobs(list)
                 dst = {
                     key = "grp:" .. gk,
                     kind = "mob",
-                    name = p .. " (" .. tostring(counts[gk]) .. ")",
-                    kills = 0, coin = 0, val = 0, vval = 0,
-                    zone = m.zone, last = m.last or 0,
-                    items = {}, isSmartGroup = true, variantCount = counts[gk], memberKeys = {},
+                    name = p,
+                    badge = counts[gk],
+                    kills = 0,
+                    coin = 0,
+                    val = 0,
+                    vval = 0,
+                    zone = m.zone,
+                    last = m.last or 0,
+                    items = {},
+                    isSmartGroup = true,
+                    variantCount = counts[gk],
+                    memberKeys = {},
                 }
                 grouped[gk] = dst
                 order[#order + 1] = dst
@@ -826,9 +1066,7 @@ function LootTracker.RecentEvents(filterKind)
     local src = lt.live.recent or {}
     for i = #src, 1, -1 do
         local ev = src[i]
-        if type(ev) == "table" and (filterKind ~= "mob" or ev.kind == "mob") then
-            out[#out + 1] = ev
-        end
+        if type(ev) == "table" and (filterKind ~= "mob" or ev.kind == "mob") then out[#out + 1] = ev end
     end
     return out
 end
@@ -838,10 +1076,10 @@ function LootTracker.ClearLive()
     if not lt then return end
     lt.live = { started = NowEpoch(), mobs = {}, recent = {} }
     lt.collapsed = {}
-    wipe(liveSeen)
-    wipe(liveSeenOrder)
+    ResetSeen(liveSeen)
     wipe(liveRecentByGuid)
-    LootTracker.NotifyChanged()
+    LootTracker.revision = (LootTracker.revision or 0) + 1
+    LootTracker.NotifyChanged(true)
 end
 
 function LootTracker.RemoveLiveMob(mobKey)
@@ -852,47 +1090,112 @@ function LootTracker.RemoveLiveMob(mobKey)
     if lt.collapsed then lt.collapsed[mobKey] = nil end
     -- Forget the corpses of this card too, so looting a remaining slot starts a fresh card and feed entry.
     for token, ev in pairs(liveRecentByGuid) do
-        if ev.key == mobKey then
-            liveRecentByGuid[token] = nil
-            if liveSeen[token] then
-                liveSeen[token] = nil
-                for i = #liveSeenOrder, 1, -1 do
-                    if liveSeenOrder[i] == token then table.remove(liveSeenOrder, i) end
-                end
-            end
-        end
+        if ev.key == mobKey then liveRecentByGuid[token] = nil end
+    end
+    for token, key in pairs(liveSeen.keys) do
+        if key == mobKey then ForgetSeen(liveSeen, token) end
     end
     local kept = {}
     for _, ev in ipairs(lt.live.recent or {}) do
-        if ev.key ~= mobKey then
-            kept[#kept + 1] = ev
-        end
+        if ev.key ~= mobKey then kept[#kept + 1] = ev end
     end
     lt.live.recent = kept
-    LootTracker.NotifyChanged()
+    LootTracker.revision = (LootTracker.revision or 0) + 1
+    LootTracker.NotifyChanged(true)
     return true
 end
 
-function LootTracker.GetState()
-    return EnsureState()
+function LootTracker.GetState() return EnsureState() end
+
+-- Merges `src` into `dst` (kills, coin, value and drop tables of one card).
+local function MergeCard(dst, src)
+    dst.kills = (dst.kills or 0) + (src.kills or 0)
+    dst.coin = (dst.coin or 0) + (src.coin or 0)
+    dst.val = (dst.val or 0) + (src.val or 0)
+    dst.vval = (dst.vval or 0) + (src.vval or 0)
+    if (src.last or 0) > (dst.last or 0) then
+        dst.last = src.last
+        if src.zone then dst.zone = src.zone end
+    end
+    dst.items = dst.items or {}
+    for k, it in pairs(src.items or {}) do
+        local d = dst.items[k]
+        if not d then
+            dst.items[k] = it
+        else
+            d.n = (d.n or 0) + (it.n or 0)
+            d.v = (d.v or 0) + (it.v or 0)
+            d.vv = (d.vv or 0) + (it.vv or 0)
+        end
+    end
+end
+
+-- Older versions keyed container cards by their localized name ("container:Container", "container:Behälter"), so
+-- switching the language split them. Fold them into the neutral key.
+local function MigrateBucket(mobs)
+    if type(mobs) ~= "table" then return end
+    local stale = {}
+    for k, m in pairs(mobs) do
+        if type(m) == "table" and m.kind == "container" and k ~= "container:container" then stale[#stale + 1] = k end
+    end
+    for _, k in ipairs(stale) do
+        local m = mobs[k]
+        mobs[k] = nil
+        local dst = mobs["container:container"]
+        if not dst then
+            m.key = "container:container"
+            m.fb = "trackerContainer"
+            mobs["container:container"] = m
+        else
+            MergeCard(dst, m)
+        end
+    end
+    local c = mobs["container:container"]
+    if c then c.fb = c.fb or "trackerContainer" end
 end
 
 function LootTracker.Init(database)
     db = database
-    EnsureState()
-    -- Warm up in-memory npcID -> name cache & prune daily mobs older than 90 days.
-    for id, name in pairs(db.mobNames or {}) do
-        if type(id) == "number" and type(name) == "string" and name ~= "" then
-            npcNames[id] = name
+    local lt = EnsureState()
+    LootTracker.revision = (LootTracker.revision or 0) + 1
+    -- Neutral container keys (see MigrateBucket) and the set of NPCs that actually have cards.
+    local used = {}
+    local function scan(mobs)
+        MigrateBucket(mobs)
+        for _, m in pairs(mobs or {}) do
+            if type(m) == "table" and type(m.npcID) == "number" then used[m.npcID] = true end
         end
     end
+    scan(lt.live.mobs)
+    for _, d in pairs(db.daily or {}) do
+        if type(d) == "table" then scan(d.mobs) end
+    end
+    -- Names are only kept for NPCs with a card; older versions stored every creature that was ever hovered.
+    for id in pairs(db.mobNames) do
+        if not used[id] then db.mobNames[id] = nil end
+    end
+    for id, name in pairs(db.mobNames) do
+        if type(id) == "number" and type(name) == "string" and name ~= "" then npcNames[id] = name end
+    end
+    -- Corpses seen before a /reload must not be counted twice when looted again.
+    ResetSeen(dailySeen)
+    ResetSeen(liveSeen)
+    wipe(liveRecentByGuid)
+    if type(lt.seenTokens) == "table" then
+        local hasLive = next(lt.live.mobs) ~= nil
+        for _, token in ipairs(lt.seenTokens) do
+            if type(token) == "string" then
+                MarkSeen(dailySeen, token)
+                if hasLive then MarkSeen(liveSeen, token) end
+            end
+        end
+    end
+    -- Prune daily mobs older than the retention window.
     if db.daily and ns.Ledger and ns.Ledger.DayKey then
         local cutoff = ns.Ledger.DayKey(NowEpoch() - DAILY_RETENTION_DAYS * 86400)
         for dayKey, d in pairs(db.daily) do
             if type(dayKey) == "string" and type(d) == "table" and type(d.mobs) == "table" then
-                if dayKey < cutoff then
-                    d.mobs = {}
-                end
+                if dayKey < cutoff then d.mobs = {} end
             end
         end
     end

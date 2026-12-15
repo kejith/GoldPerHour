@@ -14,12 +14,12 @@ local EQUIP_CLASS = { [2] = true, [4] = true }
 
 local AH_CUT = 0.05
 local DAY = 86400
-local FRESH_LIMIT = 3 * DAY     -- <= 3 days counts as fresh known-age data
-local STALE_LIMIT = 7 * DAY     -- > 7 days counts as stale
-local ANCIENT_LIMIT = 14 * DAY  -- > 14 days realm data yields to fresh region data
+local FRESH_LIMIT = 3 * DAY -- <= 3 days counts as fresh known-age data
+local STALE_LIMIT = 7 * DAY -- > 7 days counts as stale
+local ANCIENT_LIMIT = 14 * DAY -- > 14 days realm data yields to fresh region data
 local TIE_WINDOW_DAY = 6 * 3600 -- 6h freshness tie window for scans within 24h
-local TIE_WINDOW_OLD = DAY      -- 24h tie window for older scans
-local OUTLIER_RATIO = 3.0       -- reject/guard quotes diverging >= 3x from peer/median
+local TIE_WINDOW_OLD = DAY -- 24h tie window for older scans
+local OUTLIER_RATIO = 3.0 -- reject/guard quotes diverging >= 3x from peer/median
 
 -- Ordered list of supported price source identifiers.
 ns.PRICE_SOURCE_ORDER = {
@@ -79,12 +79,27 @@ local tujScratch = {}
 local wtfSyncCache = {}
 
 -- Midnight hands some values to addons as opaque "secrets"; never compare those.
-function ns.IsSecret(value)
-    return issecretvalue ~= nil and issecretvalue(value)
-end
+function ns.IsSecret(value) return issecretvalue ~= nil and issecretvalue(value) end
 
-local function Now()
-    return (time and time()) or 0
+-- Shared time and pattern helpers (loaded first, used by Wealth, Ledger and Metrics as well).
+function ns.Epoch() return (time and time()) or 0 end
+
+function ns.GameTime() return (GetTime and GetTime()) or 0 end
+
+local Now = ns.Epoch
+
+-- Turns a localized GlobalString format ("%s increased by %d", "%1$s ...") into a Lua pattern.
+-- loose = true leaves the pattern unanchored (for searching inside a longer text).
+function ns.FormatToPattern(fmt, loose)
+    if type(fmt) ~= "string" or fmt == "" then return nil end
+    local esc = fmt:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
+    -- Positional specifiers ("%1$s") are escaped to "%%1%$s" above.
+    esc = esc:gsub("%%%%%d+%%%$s", "(.+)")
+    esc = esc:gsub("%%%%%d+%%%$d", "(%%d+)")
+    esc = esc:gsub("%%%%s", "(.+)")
+    esc = esc:gsub("%%%%d", "(%%d+)")
+    if loose then return esc end
+    return "^" .. esc .. "$"
 end
 
 function ns.ItemIDFromLink(link)
@@ -164,9 +179,7 @@ end
 -- External & companion price source adapters
 ---------------------------------------------------------------------------------------------------
 
-function ns.AuctionatorAPI()
-    return Auctionator and Auctionator.API and Auctionator.API.v1
-end
+function ns.AuctionatorAPI() return Auctionator and Auctionator.API and Auctionator.API.v1 end
 
 local function QueryAuctionator(link, itemID, now)
     local api = ns.AuctionatorAPI()
@@ -185,15 +198,11 @@ local function QueryAuctionator(link, itemID, now)
     local age
     if api.GetAuctionAgeByItemLink then
         local ok, days = pcall(api.GetAuctionAgeByItemLink, ADDON, link)
-        if ok and type(days) == "number" and days >= 0 then
-            age = days * DAY
-        end
+        if ok and type(days) == "number" and days >= 0 then age = days * DAY end
     end
     if not age and itemID and api.GetAuctionAgeByItemID then
         local ok, days = pcall(api.GetAuctionAgeByItemID, ADDON, itemID)
-        if ok and type(days) == "number" and days >= 0 then
-            age = days * DAY
-        end
+        if ok and type(days) == "number" and days >= 0 then age = days * DAY end
     end
     if not age and itemID and type(Auctionator.Database) == "table" and type(Auctionator.Database.db) == "table" then
         local day0 = Auctionator.Constants and tonumber(Auctionator.Constants.SCAN_DAY_0)
@@ -204,16 +213,14 @@ local function QueryAuctionator(link, itemID, now)
                 local d = tonumber(k)
                 if d and (not maxDay or d > maxDay) then maxDay = d end
             end
-            if maxDay and now > 0 then
-                age = math.max(0, now - (day0 + maxDay * DAY + DAY / 2))
-            end
+            if maxDay and now > 0 then age = math.max(0, now - (day0 + maxDay * DAY + DAY / 2)) end
         end
     end
 
     return { source = "auctionator", price = price, age = age, kind = "realm", priority = SOURCE_PRIORITY.auctionator }
 end
 
-local function QueryTSM(link, itemID, now)
+local function QueryTSM(link, itemID)
     local price, kind, subsource, recentHint
     if type(TSM_API) == "table" and type(TSM_API.GetCustomPriceValue) == "function" then
         local itemStr
@@ -250,15 +257,11 @@ local function QueryTSM(link, itemID, now)
     end
     if not price then return nil end
 
-    local age
-    if type(TSM_API) == "table" and type(TSM_API.GetAuctionScanTime) == "function" then
-        local ok, ts = pcall(TSM_API.GetAuctionScanTime)
-        if ok then age = NormalizeAge(ts, now) end
-    end
+    -- TSM_API exposes no scan timestamp, so the age stays unknown; DBRecent/DBMinBuyout set recentHint instead.
     return {
         source = "tsm",
         price = price,
-        age = age,
+        age = nil,
         kind = kind or "realm",
         subsource = subsource,
         recentHint = recentHint,
@@ -283,6 +286,8 @@ local function QueryRECrystallize(link, itemID, now)
         end
     end
     if not price then return nil end
+    -- Only a Unix timestamp is trusted as freshness; any other second return value must not read as "seconds old".
+    if type(ts) ~= "number" or ts <= 1000000000 then ts = nil end
     return {
         source = "recrystallize",
         price = price,
@@ -370,11 +375,9 @@ local function QueryAux(link, itemID, now)
 
     local price, age
     local historyMod
+    -- Aux keeps its modules private, so only an exposed aux.core.history is used; otherwise the SavedVariables decode below.
     if type(_G.aux) == "table" and type(_G.aux.core) == "table" and type(_G.aux.core.history) == "table" then
         historyMod = _G.aux.core.history
-    elseif type(require) == "function" and _G.aux ~= nil then
-        local ok, mod = pcall(require, "aux.core.history")
-        if ok and type(mod) == "table" then historyMod = mod end
     end
 
     if historyMod then
@@ -393,21 +396,17 @@ local function QueryAux(link, itemID, now)
     if type(htable) == "table" then
         local rec = htable[key] or htable[baseKey]
         if type(rec) == "table" then
-            if not price then
-                price = ValidCopper(rec.daily_min_buyout) or ValidCopper(rec.market_value)
-            end
+            if not price then price = ValidCopper(rec.daily_min_buyout) or ValidCopper(rec.market_value) end
             if type(rec.next_push) == "number" and rec.next_push > 1000000000 and now > 0 then
                 -- Aux sets next_push to ~24h after the last scan day push.
                 age = math.max(0, now - (rec.next_push - DAY))
             end
-        elseif type(rec) == "string" and not price then
+        elseif type(rec) == "string" then
             -- Aux serializes history strings as "<next_push>#<daily_min_buyout>#<data_points>"
             local np, dmb = rec:match("^(%d+)#(%d*)#")
-            price = ValidCopper(tonumber(dmb))
+            if not price then price = ValidCopper(tonumber(dmb)) end
             local nextPush = tonumber(np)
-            if nextPush and nextPush > 1000000000 and now > 0 then
-                age = math.max(0, now - (nextPush - DAY))
-            end
+            if nextPush and nextPush > 1000000000 and now > 0 then age = math.max(0, now - (nextPush - DAY)) end
         end
     end
 
@@ -469,18 +468,25 @@ local function QueryAHDB(link, _, now)
     }
 end
 
+-- The realm/faction match of the sync store only changes when the store, realm or faction change.
+local wtfStoreCheck = { store = nil, realm = nil, faction = nil, ok = false }
+
 local function WTFSyncStore()
     local s = _G.WoWToolsForever_SyncHistory
     if type(s) ~= "table" or type(s.items) ~= "table" then return nil end
     local realm = GetRealmName and GetRealmName()
     local faction = UnitFactionGroup and UnitFactionGroup("player")
-    if type(realm) == "string" and type(s.realm) == "string" and realm:lower() ~= s.realm:lower() then
-        return nil
+    local chk = wtfStoreCheck
+    if chk.store ~= s or chk.realm ~= realm or chk.faction ~= faction then
+        local ok = true
+        if type(realm) == "string" and type(s.realm) == "string" and realm:lower() ~= s.realm:lower() then
+            ok = false
+        elseif type(faction) == "string" and type(s.faction) == "string" and faction:lower() ~= s.faction:lower() then
+            ok = false
+        end
+        chk.store, chk.realm, chk.faction, chk.ok = s, realm, faction, ok
     end
-    if type(faction) == "string" and type(s.faction) == "string" and faction:lower() ~= s.faction:lower() then
-        return nil
-    end
-    return s
+    return chk.ok and s or nil
 end
 
 local function QueryWTF(_, itemID, now)
@@ -512,9 +518,7 @@ local function QueryWTF(_, itemID, now)
 
     local age
     local day0 = tonumber(s.day0)
-    if day0 and cached.maxDay and now > 0 then
-        age = math.max(0, now - (day0 + cached.maxDay * DAY + DAY / 2))
-    end
+    if day0 and cached.maxDay and now > 0 then age = math.max(0, now - (day0 + cached.maxDay * DAY + DAY / 2)) end
     return {
         source = "wtf",
         price = cached.price,
@@ -553,71 +557,151 @@ local function QueryGetAuctionBuyout(link)
 end
 
 local ADAPTERS = {
-    auctionator   = { query = QueryAuctionator,   hasAge = true,  available = function() return ns.AuctionatorAPI() ~= nil end },
-    tsm           = { query = QueryTSM,           hasAge = false, available = function() return (type(TSM_API) == "table" and type(TSM_API.GetCustomPriceValue) == "function") or (type(TSMAPI) == "table" and type(TSMAPI.GetItemValue) == "function") end },
-    recrystallize = { query = QueryRECrystallize, hasAge = true,  available = function() return type(RECrystallize_PriceCheck) == "function" or type(RECrystallize_PriceCheckItemID) == "function" end },
-    aux           = { query = QueryAux,           hasAge = true,  available = function() return _G.aux ~= nil or _G.aux_faction ~= nil or _G.aux_auction_data ~= nil end },
-    ahdb          = { query = QueryAHDB,          hasAge = true,  available = function() return type(AuctionDB) == "table" and type(AuctionDB.AHGetAuctionInfoByLink) == "function" end },
-    auctioneer    = { query = QueryAuctioneer,    hasAge = true,  available = function() return type(AucAdvanced) == "table" and type(AucAdvanced.API) == "table" and type(AucAdvanced.API.GetMarketValue) == "function" end },
-    wtf           = { query = QueryWTF,           hasAge = true,  available = function() return WTFSyncStore() ~= nil end },
-    oe            = { query = QueryOE,            hasAge = true,  available = function() return type(OEMarketInfo) == "function" end },
-    tuj           = { query = QueryTUJ,           hasAge = true,  available = function() return type(TUJMarketInfo) == "function" end },
-    auctionlite   = { query = QueryAuctionLite,   hasAge = false, available = function() return type(AuctionLite) == "table" and type(AuctionLite.GetAuctionValue) == "function" end },
-    buyout        = { query = QueryGetAuctionBuyout, hasAge = false, available = function() return type(GetAuctionBuyout) == "function" end },
+    auctionator = {
+        query = QueryAuctionator,
+        hasAge = true,
+        available = function() return ns.AuctionatorAPI() ~= nil end,
+    },
+    tsm = {
+        query = QueryTSM,
+        hasAge = false,
+        available = function()
+            return (type(TSM_API) == "table" and type(TSM_API.GetCustomPriceValue) == "function")
+                or (type(TSMAPI) == "table" and type(TSMAPI.GetItemValue) == "function")
+        end,
+    },
+    recrystallize = {
+        query = QueryRECrystallize,
+        hasAge = true,
+        available = function()
+            return type(RECrystallize_PriceCheck) == "function" or type(RECrystallize_PriceCheckItemID) == "function"
+        end,
+    },
+    aux = {
+        query = QueryAux,
+        hasAge = true,
+        available = function() return _G.aux ~= nil or _G.aux_faction ~= nil or _G.aux_auction_data ~= nil end,
+    },
+    ahdb = {
+        query = QueryAHDB,
+        hasAge = true,
+        available = function()
+            return type(AuctionDB) == "table" and type(AuctionDB.AHGetAuctionInfoByLink) == "function"
+        end,
+    },
+    auctioneer = {
+        query = QueryAuctioneer,
+        hasAge = true,
+        available = function()
+            return type(AucAdvanced) == "table"
+                and type(AucAdvanced.API) == "table"
+                and type(AucAdvanced.API.GetMarketValue) == "function"
+        end,
+    },
+    wtf = { query = QueryWTF, hasAge = true, available = function() return WTFSyncStore() ~= nil end },
+    oe = {
+        query = QueryOE,
+        hasAge = true,
+        available = function() return type(OEMarketInfo) == "function" end,
+    },
+    tuj = {
+        query = QueryTUJ,
+        hasAge = true,
+        available = function() return type(TUJMarketInfo) == "function" end,
+    },
+    auctionlite = {
+        query = QueryAuctionLite,
+        hasAge = false,
+        available = function() return type(AuctionLite) == "table" and type(AuctionLite.GetAuctionValue) == "function" end,
+    },
+    buyout = {
+        query = QueryGetAuctionBuyout,
+        hasAge = false,
+        available = function() return type(GetAuctionBuyout) == "function" end,
+    },
 }
 
 local ADAPTER_LIST = {
-    "auctionator", "tsm", "recrystallize", "aux", "ahdb",
-    "auctioneer", "wtf", "oe", "tuj", "auctionlite", "buyout",
+    "auctionator",
+    "tsm",
+    "recrystallize",
+    "aux",
+    "ahdb",
+    "auctioneer",
+    "wtf",
+    "oe",
+    "tuj",
+    "auctionlite",
+    "buyout",
 }
+
+-- Auctionator, Auctioneer and AuctionLite register their own GetAuctionBuyout. Querying the generic function
+-- as well would count the same scan twice, so both the source list and the quote collection use this check.
+local BUYOUT_OWNERS = { "auctionator", "auctioneer", "auctionlite" }
+
+local function BuyoutIsRedundant()
+    for _, id in ipairs(BUYOUT_OWNERS) do
+        if ADAPTERS[id].available() then return true end
+    end
+    return false
+end
 
 -- Returns list of currently loaded external/companion AH price sources.
 function ns.DetectedPriceSources()
     local list = {}
     for _, id in ipairs(ADAPTER_LIST) do
         local ad = ADAPTERS[id]
-        if ad and ad.available() then
-            -- Skip generic GetAuctionBuyout when Auctionator/Auctioneer/AuctionLite already registered it,
-            -- unless no named adapter is active.
-            if id ~= "buyout" or #list == 0 then
-                list[#list + 1] = {
-                    id = id,
-                    name = ns.PRICE_SOURCE_LABELS[id] or id,
-                    hasAge = ad.hasAge,
-                }
-            end
+        if ad and ad.available() and (id ~= "buyout" or not BuyoutIsRedundant()) then
+            list[#list + 1] = {
+                id = id,
+                name = ns.PRICE_SOURCE_LABELS[id] or id,
+                hasAge = ad.hasAge,
+            }
         end
     end
     return list
 end
 
-function ns.HasAnyPriceSource()
-    return #ns.DetectedPriceSources() > 0
-end
+function ns.HasAnyPriceSource() return #ns.DetectedPriceSources() > 0 end
 
 -- Queries all available AH price sources for an item link.
 function ns.GetAllPriceQuotes(link)
     local itemID = ns.ItemIDFromLink(link)
     local now = Now()
     local quotes = {}
-    local hasStandardBuyoutOwner = false
+    local skipBuyout = BuyoutIsRedundant()
     for _, id in ipairs(ADAPTER_LIST) do
         local ad = ADAPTERS[id]
-        if ad and ad.available() then
-            -- Avoid double-counting Auctionator/Auctioneer/AuctionLite's own GetAuctionBuyout hook.
-            if id == "buyout" and hasStandardBuyoutOwner then
-                break
-            end
+        if ad and (id ~= "buyout" or not skipBuyout) and ad.available() then
             local q = ad.query(link, itemID, now)
-            if q and q.price and q.price > 0 then
-                quotes[#quotes + 1] = q
-                if id == "auctionator" or id == "auctioneer" or id == "auctionlite" then
-                    hasStandardBuyoutOwner = true
-                end
-            end
+            if q and q.price and q.price > 0 then quotes[#quotes + 1] = q end
         end
     end
     return quotes
+end
+
+-- Scratch lists reused by every ResolvePriceQuotes call (the result is always one of the input quotes).
+local rsRealm, rsRegion, rsKnown, rsUnknown, rsRecent, rsTied, rsInliers, rsPrices = {}, {}, {}, {}, {}, {}, {}, {}
+local rsFreshest = 0
+
+-- Quotes less than 1 hour older than the freshest one tie and fall back to source priority; older ones
+-- rank by age. Anchoring to the freshest quote keeps the comparator a strict weak order (a pairwise
+-- "within 1 hour" check is not transitive and can make table.sort fail).
+local function FreshestFirst(a, b)
+    local aa = a.age or 999999999
+    local ba = b.age or 999999999
+    local aTied, bTied = aa - rsFreshest < 3600, ba - rsFreshest < 3600
+    if aTied ~= bTied then return aTied end
+    if not aTied and aa ~= ba then return aa < ba end
+    return (a.priority or 99) < (b.priority or 99)
+end
+
+local function CopyList(dst, src)
+    wipe(dst)
+    for i = 1, #src do
+        dst[i] = src[i]
+    end
+    return dst
 end
 
 -- Freshness-first, outlier-safe conflict resolver across multiple price quotes.
@@ -627,7 +711,7 @@ function ns.ResolvePriceQuotes(quotes)
 
     -- 1. Prefer realm-local quotes over region-wide averages, unless all realm quotes are ancient (>14d)
     --    and a fresh region quote (<=2d) is available.
-    local realmQuotes, regionQuotes = {}, {}
+    local realmQuotes, regionQuotes = wipe(rsRealm), wipe(rsRegion)
     for _, q in ipairs(quotes) do
         if q.kind == "region" then
             regionQuotes[#regionQuotes + 1] = q
@@ -658,7 +742,7 @@ function ns.ResolvePriceQuotes(quotes)
     if #pool == 1 then return pool[1] end
 
     -- 2. Partition by known scan age vs unknown age.
-    local known, unknown, unknownRecent = {}, {}, {}
+    local known, unknown, unknownRecent = wipe(rsKnown), wipe(rsUnknown), wipe(rsRecent)
     local minAge
     for _, q in ipairs(pool) do
         if type(q.age) == "number" then
@@ -670,22 +754,18 @@ function ns.ResolvePriceQuotes(quotes)
         end
     end
 
-    local tied = {}
+    local tied = wipe(rsTied)
     if #known > 0 then
         local tieWindow = (minAge <= DAY) and TIE_WINDOW_DAY or TIE_WINDOW_OLD
         if minAge <= FRESH_LIMIT then
             -- Fresh known-age data beats unknown-age scanners.
             for _, q in ipairs(known) do
-                if (q.age - minAge) <= tieWindow then
-                    tied[#tied + 1] = q
-                end
+                if (q.age - minAge) <= tieWindow then tied[#tied + 1] = q end
             end
         elseif minAge <= STALE_LIMIT then
             -- Warm known-age (3-7d): tie against recent-hint unknown scanners (e.g. TSM DBRecent).
             for _, q in ipairs(known) do
-                if (q.age - minAge) <= tieWindow then
-                    tied[#tied + 1] = q
-                end
+                if (q.age - minAge) <= tieWindow then tied[#tied + 1] = q end
             end
             for _, q in ipairs(unknownRecent) do
                 tied[#tied + 1] = q
@@ -693,17 +773,15 @@ function ns.ResolvePriceQuotes(quotes)
         else
             -- All known-age data is stale (>7d): prefer active unknown-age realm scanners if present.
             if #unknown > 0 then
-                tied = (#unknownRecent > 0) and unknownRecent or unknown
+                CopyList(tied, (#unknownRecent > 0) and unknownRecent or unknown)
             else
                 for _, q in ipairs(known) do
-                    if (q.age - minAge) <= tieWindow then
-                        tied[#tied + 1] = q
-                    end
+                    if (q.age - minAge) <= tieWindow then tied[#tied + 1] = q end
                 end
             end
         end
     else
-        tied = (#unknownRecent > 0) and unknownRecent or unknown
+        CopyList(tied, (#unknownRecent > 0) and unknownRecent or unknown)
     end
 
     if #tied == 1 then return tied[1] end
@@ -712,42 +790,48 @@ function ns.ResolvePriceQuotes(quotes)
     if #tied == 2 then
         local a, b = tied[1], tied[2]
         local low, high = a, b
-        if b.price < a.price then low, high = b, a end
+        if b.price < a.price then
+            low, high = b, a
+        end
         if high.price >= low.price * OUTLIER_RATIO then
             -- Guard against single-scanner AH bait/troll listings: pick the conservative lower price.
             return low
         end
     elseif #tied >= 3 then
-        local prices = {}
-        for i, q in ipairs(tied) do prices[i] = q.price end
+        local prices = wipe(rsPrices)
+        for i, q in ipairs(tied) do
+            prices[i] = q.price
+        end
         table.sort(prices)
         local mid = math.floor((#prices + 1) / 2)
         local median = (#prices % 2 == 1) and prices[mid] or ((prices[mid] + prices[mid + 1]) / 2)
-        local inliers = {}
+        local inliers = wipe(rsInliers)
         for _, q in ipairs(tied) do
             if q.price <= median * OUTLIER_RATIO and q.price >= median / OUTLIER_RATIO then
                 inliers[#inliers + 1] = q
             end
         end
-        if #inliers > 0 then tied = inliers end
+        if #inliers > 0 then CopyList(tied, inliers) end
     end
 
-    -- Quotes less than 1 hour older than the freshest one tie and fall back to source priority; older ones
-    -- rank by age. Anchoring to the freshest quote keeps the comparator a strict weak order (a pairwise
-    -- "within 1 hour" check is not transitive and can make table.sort fail).
     local freshest = math.huge
     for _, q in ipairs(tied) do
         freshest = math.min(freshest, q.age or 999999999)
     end
-    table.sort(tied, function(a, b)
-        local aa = a.age or 999999999
-        local ba = b.age or 999999999
-        local aTied, bTied = aa - freshest < 3600, ba - freshest < 3600
-        if aTied ~= bTied then return aTied end
-        if not aTied and aa ~= ba then return aa < ba end
-        return (a.priority or 99) < (b.priority or 99)
-    end)
+    rsFreshest = freshest
+    table.sort(tied, FreshestFirst)
     return tied[1]
+end
+
+local warnedSources = {}
+
+-- A forced source whose addon is not loaded must not silently turn every item into vendor value.
+local function WarnMissingSource(mode)
+    if warnedSources[mode] then return end
+    warnedSources[mode] = true
+    if ns.Print and ns.L and ns.L.priceSourceMissing then
+        ns.Print(ns.L.priceSourceMissing:format((ns.PRICE_SOURCE_LABELS and ns.PRICE_SOURCE_LABELS[mode]) or mode))
+    end
 end
 
 -- Returns: price (copper or nil), winningSource (string or nil), ageSeconds (number or nil), quoteCount (number).
@@ -762,11 +846,11 @@ function ns.AuctionPrice(link, forcedSource)
         local ad = ADAPTERS[mode]
         if ad.available() then
             local q = ad.query(link, itemID, now)
-            if q and q.price and q.price > 0 then
-                return q.price, q.source, q.age, 1
-            end
+            if q and q.price and q.price > 0 then return q.price, q.source, q.age, 1 end
+            return nil, nil, nil, 0
         end
-        return nil, nil, nil, 0
+        -- The chosen addon is not installed (or was removed): continue with automatic selection.
+        WarnMissingSource(mode)
     end
 
     local quotes = ns.GetAllPriceQuotes(link)
@@ -775,8 +859,14 @@ function ns.AuctionPrice(link, forcedSource)
     return best.price, best.source, best.age, #quotes
 end
 
-function ns.IsAuctionable(link, quality, classID, bindType)
+-- itemLocation (optional ItemLocationMixin of a bag/equipment slot) lets an already soulbound or equipped
+-- BoE item be recognized: the item template alone cannot tell.
+function ns.IsAuctionable(link, quality, classID, bindType, itemLocation)
     if quality == 0 then return false end
+    if itemLocation and C_Item and C_Item.IsBound then
+        local ok, bound = pcall(C_Item.IsBound, itemLocation)
+        if ok and bound == true then return false end
+    end
     if bindType and NON_AUCTIONABLE_BIND[bindType] then return false end
     if classID and NON_AUCTIONABLE_CLASS[classID] then return false end
     if C_Item then
@@ -794,11 +884,9 @@ end
 
 -- Only call once the item data is loaded.
 -- Returns: value (copper), vendorPrice (copper), quality, source ("auctionator"|"tsm"|...|"custom"|"ignored"|"vendor").
-function ns.ItemValue(link)
+function ns.ItemValue(link, itemLocation)
     local name, _, quality, _, _, _, _, _, _, _, sellPrice, classID, _, bindType = C_Item.GetItemInfo(link)
-    if not name then
-        return 0, 0, nil, "vendor"
-    end
+    if not name then return 0, 0, nil, "vendor" end
     sellPrice = sellPrice or 0
 
     -- Per-item blacklist / override takes highest precedence.
@@ -813,20 +901,18 @@ function ns.ItemValue(link)
         end
     end
 
-    if ns.Setting("priceSource") == "vendor" or not ns.IsAuctionable(link, quality, classID, bindType) then
+    if
+        ns.Setting("priceSource") == "vendor" or not ns.IsAuctionable(link, quality, classID, bindType, itemLocation)
+    then
         return sellPrice, sellPrice, quality, "vendor"
     end
     local ah, src = ns.AuctionPrice(link)
-    if not ah then
-        return sellPrice, sellPrice, quality, "vendor"
-    end
+    if not ah then return sellPrice, sellPrice, quality, "vendor" end
     local minVal = ns.Setting("ahMinValue") or 0
     if minVal > 0 and classID and EQUIP_CLASS[classID] and ah < minVal then
         return sellPrice, sellPrice, quality, "vendor"
     end
     local effective = ns.Setting("deductAhCut") and math.floor(ah * (1 - AH_CUT) + 0.5) or ah
-    if ns.Setting("vendorFloor") and sellPrice >= effective then
-        return sellPrice, sellPrice, quality, "vendor"
-    end
-    return effective, sellPrice, quality, src or "auctionator"
+    if ns.Setting("vendorFloor") and sellPrice >= effective then return sellPrice, sellPrice, quality, "vendor" end
+    return effective, sellPrice, quality, src
 end

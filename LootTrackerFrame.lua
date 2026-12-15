@@ -7,7 +7,7 @@ local TrackerUI = {}
 ns.LootTrackerUI = TrackerUI
 
 local DEFAULT_W, DEFAULT_H = 324, 440
-local MIN_W, MIN_H = 276, 280
+local MIN_W, MIN_H = 316, 280
 local MAX_W, MAX_H = 560, 840
 
 local TITLE_H = 30
@@ -28,14 +28,8 @@ local ICON_BAG = "Interface\\Icons\\INV_Misc_Bag_08"
 local ICON_COIN = "Interface\\Icons\\INV_Misc_Coin_01"
 local ICON_UNKNOWN = "Interface\\Icons\\INV_Misc_QuestionMark"
 
-local QUALITY_RGB = {
-    [0] = { 0.62, 0.62, 0.62, 0.85 },
-    [1] = { 0.50, 0.42, 0.32, 0.90 },
-    [2] = { 0.12, 0.85, 0.12, 0.95 },
-    [3] = { 0.00, 0.48, 0.92, 0.98 },
-    [4] = { 0.68, 0.24, 0.95, 1.00 },
-    [5] = { 1.00, 0.50, 0.00, 1.00 },
-}
+local QUALITY_RGB = ns.StatsUI.QUALITY_RGB
+local FormatRate, KindTag = ns.StatsUI.FormatRate, ns.StatsUI.KindTag
 
 local db
 local frame
@@ -53,44 +47,21 @@ local cardBgPool = {}
 local tilePool = {}
 local feedPool = {}
 
-local function ClampSize(w, h)
-    w = math.max(MIN_W, math.min(MAX_W, math.floor((w or DEFAULT_W) + 0.5)))
-    h = math.max(MIN_H, math.min(MAX_H, math.floor((h or DEFAULT_H) + 0.5)))
-    return w, h
-end
+local function ClampSize(w, h) return ns.StatsUI.ClampWindow(w, h, MIN_W, MIN_H, MAX_W, MAX_H, DEFAULT_W, DEFAULT_H) end
 
 local function SavePlace()
     local lt = ns.LootTracker and ns.LootTracker.GetState()
     if not lt or not frame then return end
     local point, _, relPoint, x, y = frame:GetPoint()
-    if point then
-        lt.pos = { point, relPoint, math.floor(x + 0.5), math.floor(y + 0.5) }
-    end
+    if point then lt.pos = { point, relPoint, math.floor(x + 0.5), math.floor(y + 0.5) } end
     lt.size = { curW, curH }
 end
 
 local function FormatCount(n)
     n = math.floor((n or 0) + 0.5)
     if n >= 100000 then return ("%dk"):format(math.floor(n / 1000)) end
-    if n >= 10000 then return ("%.1fk"):format(n / 1000) end
     if n >= 1000 then return ("%.1fk"):format(n / 1000) end
     return tostring(n)
-end
-
-local function FormatRate(val)
-    if not val or val <= 0 then return "0" end
-    if val >= 10 then return ("%.1f"):format(val) end
-    return ("%.2f"):format(val)
-end
-
-local function KindTag(kind)
-    local L = ns.L
-    if kind == "skinning" then return L.skinning end
-    if kind == "pickpocket" then return L.pickpocket end
-    if kind == "engineering" then return L.engineering end
-    if kind == "object" then return L.trackerObject end
-    if kind == "container" then return L.trackerContainer end
-    return nil
 end
 
 local function ViewportHeight()
@@ -106,9 +77,7 @@ local function UpdateScrollbar()
     local maxScroll = math.max(0, contentHeight - viewH)
     if scrollOffset > maxScroll then scrollOffset = maxScroll end
     if scrollOffset < 0 then scrollOffset = 0 end
-    if scrollFrame.SetVerticalScroll then
-        scrollFrame:SetVerticalScroll(scrollOffset)
-    end
+    if scrollFrame.SetVerticalScroll then scrollFrame:SetVerticalScroll(scrollOffset) end
     if maxScroll <= 0 then
         scrollTrack:Hide()
         scrollThumb:Hide()
@@ -127,40 +96,12 @@ end
 
 local function ShowMobTooltip(owner, mob)
     local L = ns.L
-    local UI = ns.StatsUI
-    GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
-    GameTooltip:SetText(mob.name or "?", 1, 0.82, 0)
-    local tag = KindTag(mob.kind)
-    if tag then
-        GameTooltip:AddLine(tag, 0.55, 0.78, 1)
-    end
-    if mob.zone and mob.zone ~= "" then
-        GameTooltip:AddDoubleLine(L.statsZone, mob.zone, 0.75, 0.75, 0.75, 0.95, 0.92, 0.87)
-    end
-    GameTooltip:AddDoubleLine(L.trackerKills, tostring(mob.kills or 0), 0.75, 0.75, 0.75, 1, 1, 1)
-    GameTooltip:AddDoubleLine(L.statsTotal, ns.Money(mob.val or 0), 0.75, 0.75, 0.75, 1, 0.82, 0)
-    if (mob.kills or 0) > 0 then
-        GameTooltip:AddDoubleLine(L.trackerAvgKill, ns.Money(mob.avgPerKill or 0), 0.75, 0.75, 0.75, 1, 1, 1)
-    end
-    if (mob.coin or 0) > 0 then
-        GameTooltip:AddDoubleLine(L.coins, ns.Money(mob.coin), 0.75, 0.75, 0.75, 1, 1, 1)
-    end
-    if (mob.itemVal or 0) > 0 then
-        GameTooltip:AddDoubleLine(L.trackerItemsVal, ns.Money(mob.itemVal), 0.75, 0.75, 0.75, 1, 1, 1)
-    end
-    if (mob.vval or 0) > 0 then
-        GameTooltip:AddDoubleLine(L.vendorGuaranteed, ns.Money(mob.vval), 0.75, 0.75, 0.75, 0.66, 0.60, 0.54)
-    end
-    if mob.last and mob.last > 0 then
-        GameTooltip:AddDoubleLine(L.trackerLastSeen, date("%m-%d %H:%M", mob.last), 0.75, 0.75, 0.75, 0.66, 0.60, 0.54)
-    end
     local lt = ns.LootTracker.GetState()
-    GameTooltip:AddLine(" ")
-    if lt and lt.scope == "live" then
-        GameTooltip:AddLine(L.trackerCardHintLive, 0.60, 0.60, 0.60)
-    else
-        GameTooltip:AddLine(L.trackerCardHint, 0.60, 0.60, 0.60)
-    end
+    GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+    ns.StatsUI.FillMobTooltip(mob, {
+        extended = true,
+        hint = (lt and lt.scope == "live") and L.trackerCardHintLive or L.trackerCardHint,
+    })
     GameTooltip:Show()
 end
 
@@ -184,8 +125,16 @@ local function ShowTileTooltip(owner, tileData)
         GameTooltip:SetText(it.name or "?", q[1], q[2], q[3])
     end
     GameTooltip:AddLine(" ")
-    GameTooltip:AddDoubleLine(L.trackerDropped, ("%dx (%s / %s)"):format(it.n or 0, FormatRate((it.n or 0) / kills), L.trackerKillUnit),
-        0.75, 0.75, 0.75, 1, 1, 1)
+    GameTooltip:AddDoubleLine(
+        L.trackerDropped,
+        ("%dx (%s / %s)"):format(it.n or 0, FormatRate((it.n or 0) / kills), L.trackerKillUnit),
+        0.75,
+        0.75,
+        0.75,
+        1,
+        1,
+        1
+    )
     if (it.n or 0) > 1 then
         GameTooltip:AddDoubleLine(L.trackerUnitVal, ns.Money((it.v or 0) / it.n), 0.75, 0.75, 0.75, 1, 1, 1)
     end
@@ -198,14 +147,14 @@ local function ShowTileTooltip(owner, tileData)
         if ov then
             local ovTxt = ov.mode == "ignore" and L.overrideIgnored
                 or ov.mode == "vendor" and L.overrideVendor
-                or (ov.mode == "fixed" and L.overrideFixed:format(ns.Money(ov.price or 0))) or ""
-            if ovTxt ~= "" then
-                GameTooltip:AddDoubleLine(L.prices, ovTxt, 0.75, 0.75, 0.75, 1, 0.75, 0.3)
-            end
+                or (ov.mode == "fixed" and L.overrideFixed:format(ns.Money(ov.price or 0)))
+                or ""
+            if ovTxt ~= "" then GameTooltip:AddDoubleLine(L.prices, ovTxt, 0.75, 0.75, 0.75, 1, 0.75, 0.3) end
         end
         GameTooltip:AddLine(" ")
         GameTooltip:AddLine(L.shiftLinkHint, 0.60, 0.60, 0.60)
         GameTooltip:AddLine(L.overrideHint, 0.60, 0.60, 0.60)
+        GameTooltip:AddLine(L.overrideFutureHint, 0.60, 0.60, 0.60, true)
     end
     GameTooltip:Show()
 end
@@ -214,17 +163,23 @@ local function ShowFeedTooltip(owner, ev)
     local L = ns.L
     local UI = ns.StatsUI
     GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
-    GameTooltip:SetText(ev.name or "?", 1, 0.82, 0)
+    GameTooltip:SetText(ns.LootTracker.DisplayName(ev), 1, 0.82, 0)
     if ev.zone and ev.zone ~= "" then
         GameTooltip:AddLine(ev.zone .. " · " .. date("%H:%M:%S", ev.t or 0), 0.66, 0.60, 0.54)
     end
-    if (ev.coin or 0) > 0 then
-        GameTooltip:AddDoubleLine(L.coins, ns.Money(ev.coin), 0.85, 0.85, 0.85, 1, 1, 1)
-    end
+    if (ev.coin or 0) > 0 then GameTooltip:AddDoubleLine(L.coins, ns.Money(ev.coin), 0.85, 0.85, 0.85, 1, 1, 1) end
     for _, it in ipairs(ev.items or {}) do
         local qty = (it.n and it.n > 1) and (" x" .. tostring(it.n)) or ""
-        GameTooltip:AddDoubleLine(UI.ItemText(it.id, it.name, it.q) .. UI.ColorText("a8998a", qty),
-            ns.Money(it.v or 0), 1, 1, 1, 1, 1, 1)
+        GameTooltip:AddDoubleLine(
+            UI.ItemText(it.id, it.name, it.q) .. UI.ColorText("a8998a", qty),
+            ns.Money(it.v or 0),
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+        )
     end
     GameTooltip:AddLine(" ")
     GameTooltip:AddDoubleLine(L.statsTotal, ns.Money(ev.val or 0), 0.85, 0.85, 0.85, 1, 0.82, 0)
@@ -233,7 +188,10 @@ end
 
 local function AcquireCardBg(idx)
     local bg = cardBgPool[idx]
-    if bg then bg:Show() return bg end
+    if bg then
+        bg:Show()
+        return bg
+    end
     local UI = ns.StatsUI
     bg = CreateFrame("Frame", nil, scrollChild)
     bg.box = UI.frameBox(bg, UI.THEME.card, UI.THEME.borderSubtle)
@@ -244,7 +202,10 @@ end
 
 local function AcquireHeader(idx)
     local btn = headerPool[idx]
-    if btn then btn:Show() return btn end
+    if btn then
+        btn:Show()
+        return btn
+    end
     local UI = ns.StatsUI
     local THEME = UI.THEME
     btn = CreateFrame("Button", nil, scrollChild)
@@ -282,12 +243,18 @@ local function AcquireHeader(idx)
         local m = self.mobData
         local lt = ns.LootTracker and ns.LootTracker.GetState()
         if not m or not lt then return end
-        if mouseBtn == "RightButton" and lt.scope == "live" then
-            if m.isSmartGroup then
-                for _, key in ipairs(m.memberKeys or {}) do ns.LootTracker.RemoveLiveMob(key) end
-            else
-                ns.LootTracker.RemoveLiveMob(m.key)
-            end
+        if mouseBtn == "RightButton" then
+            -- Removing a card is permanent for the live tracker, so it asks first. Other scopes are history.
+            if lt.scope ~= "live" then return end
+            ns.StatsUI.Confirm(ns.L.trackerRemoveConfirm:format(ns.StatsUI.MobTitle(m)), function()
+                if m.isSmartGroup then
+                    for _, key in ipairs(m.memberKeys or {}) do
+                        ns.LootTracker.RemoveLiveMob(key)
+                    end
+                else
+                    ns.LootTracker.RemoveLiveMob(m.key)
+                end
+            end)
             return
         end
         lt.collapsed[m.key] = not lt.collapsed[m.key] or nil
@@ -304,7 +271,10 @@ end
 
 local function AcquireTile(idx)
     local tile = tilePool[idx]
-    if tile then tile:Show() return tile end
+    if tile then
+        tile:Show()
+        return tile
+    end
     local UI = ns.StatsUI
     local THEME = UI.THEME
     tile = CreateFrame("Button", nil, scrollChild)
@@ -367,7 +337,10 @@ end
 
 local function AcquireFeedRow(idx)
     local row = feedPool[idx]
-    if row then row:Show() return row end
+    if row then
+        row:Show()
+        return row
+    end
     local UI = ns.StatsUI
     local THEME = UI.THEME
     row = CreateFrame("Button", nil, scrollChild)
@@ -405,10 +378,18 @@ local function AcquireFeedRow(idx)
 end
 
 local function HidePools()
-    for _, w in ipairs(cardBgPool) do w:Hide() end
-    for _, w in ipairs(headerPool) do w:Hide() end
-    for _, w in ipairs(tilePool) do w:Hide() end
-    for _, w in ipairs(feedPool) do w:Hide() end
+    for _, w in ipairs(cardBgPool) do
+        w:Hide()
+    end
+    for _, w in ipairs(headerPool) do
+        w:Hide()
+    end
+    for _, w in ipairs(tilePool) do
+        w:Hide()
+    end
+    for _, w in ipairs(feedPool) do
+        w:Hide()
+    end
 end
 
 local function SetSummary(summary)
@@ -416,7 +397,16 @@ local function SetSummary(summary)
     local UI = ns.StatsUI
     summaryData = summary
     if not summaryLeft or not summaryRight then return end
-    summaryLeft:SetText(L.trackerSummary:format(summary.totalKills or 0, summary.uniqueMobs or 0))
+    local text = L.trackerSummary:format(summary.totalKills or 0, summary.uniqueMobs or 0)
+    -- Gold per hour of the live tracker, once there is at least a minute of data to avoid wild early values.
+    local lt = ns.LootTracker.GetState()
+    if lt and lt.scope == "live" and lt.view ~= "recent" and lt.live and lt.live.started then
+        local elapsed = (time and time() or 0) - lt.live.started
+        if elapsed >= 60 and (summary.totalValue or 0) > 0 then
+            text = text .. " · " .. L.trackerRateFmt:format(UI.ShortMoney((summary.totalValue or 0) / elapsed * 3600))
+        end
+    end
+    summaryLeft:SetText(text)
     summaryRight:SetText(UI.ColorText("ffd100", ns.Money(summary.totalValue or 0)))
 end
 
@@ -425,7 +415,8 @@ local function SyncControls(lt, mobs)
     if scopeBtns then
         for _, b in ipairs(scopeBtns) do
             b.label:SetText(L[b.labelKey] or b.key)
-            b:setActive(lt.scope == b.key)
+            -- The feed always shows the live kills, so Live is the highlighted scope there.
+            b:setActive(((lt.view == "recent") and "live" or lt.scope) == b.key)
         end
     end
     if filterBtn then
@@ -445,18 +436,30 @@ local function SyncControls(lt, mobs)
         sortBtn.label:SetText(sLbl)
         sortBtn:SetShown(lt.view == "grouped")
     end
-    if clearBtn then
-        clearBtn:SetShown(lt.scope == "live")
-    end
+    if clearBtn then clearBtn:SetShown(lt.scope == "live") end
     if collapseBtn then
         local anyExpanded = false
         for _, m in ipairs(mobs or {}) do
-            if not lt.collapsed[m.key] then anyExpanded = true break end
+            if not lt.collapsed[m.key] then
+                anyExpanded = true
+                break
+            end
         end
         collapseBtn.anyExpanded = anyExpanded
         collapseBtn.label:SetText(anyExpanded and "-" or "+")
         collapseBtn:SetShown(lt.view == "grouped")
     end
+end
+
+-- The cards Refresh renders (also used by the collapse-all button, which needs the same keys).
+local function GetCards(lt)
+    local effectiveScope = (lt.view == "recent") and "live" or lt.scope
+    local mobs, summary = ns.LootTracker.Aggregate(effectiveScope, lt.filter)
+    if lt.smartGroup and lt.view ~= "recent" and ns.LootTracker.SmartGroupMobs then
+        mobs = ns.LootTracker.SmartGroupMobs(mobs)
+    end
+    ns.LootTracker.SortMobs(mobs, lt.sort)
+    return mobs, summary
 end
 
 local function RenderGrouped(lt, mobs, innerW)
@@ -468,15 +471,9 @@ local function RenderGrouped(lt, mobs, innerW)
 
     for i, mob in ipairs(mobs) do
         local isCollapsed = lt.collapsed[mob.key] and true or false
-        local tiles = {}
-        if (mob.coin or 0) > 0 then
-            tiles[#tiles + 1] = { isCoin = true, coin = mob.coin, mob = mob }
-        end
-        for _, it in ipairs(mob.itemList or {}) do
-            tiles[#tiles + 1] = { isCoin = false, item = it, mob = mob }
-        end
+        local nTiles = ((mob.coin or 0) > 0 and 1 or 0) + #(mob.itemList or {})
 
-        local gridRows = (not isCollapsed and #tiles > 0) and math.ceil(#tiles / cols) or 0
+        local gridRows = (not isCollapsed and nTiles > 0) and math.ceil(nTiles / cols) or 0
         local bodyH = gridRows > 0 and (GRID_PAD_Y * 2 + gridRows * TILE_SIZE + (gridRows - 1) * TILE_GAP) or 0
         local cardH = CARD_HEAD_H + bodyH
 
@@ -494,19 +491,31 @@ local function RenderGrouped(lt, mobs, innerW)
         head.sep:SetShown(bodyH > 0)
 
         local tag = KindTag(mob.kind)
-        local displayName = mob.name or "?"
-        if tag then
-            displayName = displayName .. " " .. UI.ColorText("66b8ff", "[" .. tag .. "]")
-        end
+        local displayName = UI.MobTitle(mob)
+        if tag then displayName = displayName .. " " .. UI.ColorText("66b8ff", "[" .. tag .. "]") end
         local killBadge = " " .. UI.ColorText("d4a63b", "x" .. tostring(mob.kills or 0))
         head.nameFS:SetText(UI.ColorText("f1eadd", displayName) .. killBadge)
         head.valFS:SetText(ns.Money(mob.val or 0))
 
-        if not isCollapsed and #tiles > 0 then
+        if not isCollapsed and nTiles > 0 then
             local gridTop = y + CARD_HEAD_H + GRID_PAD_Y
-            for tIdx, td in ipairs(tiles) do
+            local hasCoin = (mob.coin or 0) > 0
+            for tIdx = 1, nTiles do
                 tileIdx = tileIdx + 1
                 local tile = AcquireTile(tileIdx)
+                -- The data table belongs to the pooled tile and is refilled, so a refresh allocates nothing.
+                local td = rawget(tile, "td")
+                if not td then
+                    td = {}
+                    rawset(tile, "td", td)
+                end
+                td.mob = mob
+                if hasCoin and tIdx == 1 then
+                    td.isCoin, td.coin, td.item = true, mob.coin, nil
+                else
+                    td.isCoin, td.coin = false, nil
+                    td.item = mob.itemList[tIdx - (hasCoin and 1 or 0)]
+                end
                 tile.tileData = td
                 local col = (tIdx - 1) % cols
                 local row = math.floor((tIdx - 1) / cols)
@@ -524,7 +533,13 @@ local function RenderGrouped(lt, mobs, innerW)
                     tile.qtyBg:Show()
                 else
                     local it = td.item
-                    local tex = (it.id and C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(it.id)) or ICON_UNKNOWN
+                    -- Aggregated items are rebuilt on every data change, so the resolved icon is cached on them.
+                    local tex = it.icon
+                    if not tex then
+                        tex = (it.id and C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(it.id))
+                            or ICON_UNKNOWN
+                        it.icon = tex
+                    end
                     tile.icon:SetTexture(tex)
                     tile.box:setBorder(QUALITY_RGB[it.q or 1] or THEME.borderSubtle)
                     if (it.n or 0) > 1 then
@@ -559,18 +574,20 @@ local function RenderFeed(events, innerW)
         row.timeFS:SetText(date("%H:%M", ev.t or 0))
 
         local icons = ""
-        if (ev.coin or 0) > 0 then
-            icons = icons .. ("|T%s:13:13:0:0:64:64:4:60:4:60|t"):format(ICON_COIN)
-        end
+        if (ev.coin or 0) > 0 then icons = icons .. ("|T%s:13:13:0:0:64:64:4:60:4:60|t"):format(ICON_COIN) end
         local shownIcons = 0
         for _, it in ipairs(ev.items or {}) do
             if shownIcons >= 4 then break end
-            local tex = (it.id and C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(it.id)) or ICON_UNKNOWN
+            local tex = it.icon
+            if not tex then
+                tex = (it.id and C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(it.id)) or ICON_UNKNOWN
+                it.icon = tex
+            end
             icons = icons .. ("|T%s:13:13:0:0:64:64:4:60:4:60|t"):format(tostring(tex))
             shownIcons = shownIcons + 1
         end
         local extra = (#(ev.items or {}) > 4) and UI.ColorText("a8998a", "+" .. tostring(#ev.items - 4)) or ""
-        local nameTxt = UI.ColorText("f1eadd", ev.name or "?")
+        local nameTxt = UI.ColorText("f1eadd", ns.LootTracker.DisplayName(ev))
         row.textFS:SetText(nameTxt .. (icons ~= "" and ("  " .. icons .. extra) or ""))
         row.valFS:SetText(ns.Money(ev.val or 0))
         y = y + FEED_ROW_H
@@ -595,13 +612,17 @@ local function BuildGrip(parent)
         lines[#lines + 1] = ln
     end
     grip:SetScript("OnEnter", function(self)
-        for _, ln in ipairs(lines) do ln:SetColorTexture(THEME.gold[1], THEME.gold[2], THEME.gold[3], 1) end
+        for _, ln in ipairs(lines) do
+            ln:SetColorTexture(THEME.gold[1], THEME.gold[2], THEME.gold[3], 1)
+        end
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:SetText(ns.L.resizeTip, 0.85, 0.85, 0.85)
         GameTooltip:Show()
     end)
     grip:SetScript("OnLeave", function()
-        for _, ln in ipairs(lines) do ln:SetColorTexture(THEME.border[1], THEME.border[2], THEME.border[3], 0.9) end
+        for _, ln in ipairs(lines) do
+            ln:SetColorTexture(THEME.border[1], THEME.border[2], THEME.border[3], 0.9)
+        end
         GameTooltip:Hide()
     end)
     grip:SetScript("OnMouseDown", function(_, button)
@@ -613,11 +634,13 @@ local function BuildGrip(parent)
             return
         end
         if button == "LeftButton" and frame.StartSizing then
+            frame.sizing = true
             frame:StartSizing("BOTTOMRIGHT")
         end
     end)
     grip:SetScript("OnMouseUp", function(_, button)
         if button == "LeftButton" and frame.StopMovingOrSizing then
+            frame.sizing = false
             frame:StopMovingOrSizing()
             curW, curH = ClampSize(frame:GetWidth(), frame:GetHeight())
             frame:SetSize(curW, curH)
@@ -638,13 +661,8 @@ local function BuildFrame()
     end
 
     frame = CreateFrame("Frame", "GoldPerHourLootTrackerFrame", UIParent)
-    if UISpecialFrames then
-        local exists = false
-        for _, n in ipairs(UISpecialFrames) do
-            if n == "GoldPerHourLootTrackerFrame" then exists = true break end
-        end
-        if not exists then table.insert(UISpecialFrames, "GoldPerHourLootTrackerFrame") end
-    end
+    -- Deliberately not in UISpecialFrames: Escape (closing a bag, the map ...) must not hide a floating tracker.
+    frame.sizing = false
     frame:SetSize(curW, curH)
     frame:SetFrameStrata("MEDIUM")
     frame:SetToplevel(true)
@@ -718,13 +736,18 @@ local function BuildFrame()
         end
     end)
     clearBtn:SetScript("OnEnter", function(self)
-        self.hovered = true; self:paint()
+        self.hovered = true
+        self:paint()
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
         GameTooltip:SetText(L.trackerClear, 1, 0.82, 0)
         GameTooltip:AddLine(L.trackerClearTip, 0.85, 0.85, 0.85, true)
         GameTooltip:Show()
     end)
-    clearBtn:SetScript("OnLeave", function(self) self.hovered = false; self:paint(); GameTooltip:Hide() end)
+    clearBtn:SetScript("OnLeave", function(self)
+        self.hovered = false
+        self:paint()
+        GameTooltip:Hide()
+    end)
 
     historyBtn = UI.flatButton(titleBar, "ghost")
     historyBtn:SetSize(22, 20)
@@ -738,13 +761,18 @@ local function BuildFrame()
         if ns.Stats then ns.Stats.Show("loot", "mobs") end
     end)
     historyBtn:SetScript("OnEnter", function(self)
-        self.hovered = true; self:paint()
+        self.hovered = true
+        self:paint()
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
         GameTooltip:SetText(L.trackerHistoryBtn, 1, 0.82, 0)
         GameTooltip:AddLine(L.trackerHistoryTip, 0.85, 0.85, 0.85, true)
         GameTooltip:Show()
     end)
-    historyBtn:SetScript("OnLeave", function(self) self.hovered = false; self:paint(); GameTooltip:Hide() end)
+    historyBtn:SetScript("OnLeave", function(self)
+        self.hovered = false
+        self:paint()
+        GameTooltip:Hide()
+    end)
 
     collapseBtn = UI.flatButton(titleBar, "ghost")
     collapseBtn:SetSize(20, 20)
@@ -754,25 +782,28 @@ local function BuildFrame()
         local state = ns.LootTracker and ns.LootTracker.GetState()
         if not state then return end
         -- Collect the same card keys Refresh renders, including smart-group cards.
-        local effectiveScope = (state.view == "recent") and "live" or state.scope
-        local mobs = ns.LootTracker.Aggregate(effectiveScope, state.filter)
-        if state.smartGroup and state.view ~= "recent" and ns.LootTracker.SmartGroupMobs then
-            mobs = ns.LootTracker.SmartGroupMobs(mobs)
-        end
+        local mobs = GetCards(state)
         if self.anyExpanded then
-            for _, m in ipairs(mobs) do state.collapsed[m.key] = true end
+            for _, m in ipairs(mobs) do
+                state.collapsed[m.key] = true
+            end
         else
             wipe(state.collapsed)
         end
         TrackerUI.Refresh()
     end)
     collapseBtn:SetScript("OnEnter", function(self)
-        self.hovered = true; self:paint()
+        self.hovered = true
+        self:paint()
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
         GameTooltip:SetText(self.anyExpanded and L.trackerCollapseAll or L.trackerExpandAll, 1, 0.82, 0)
         GameTooltip:Show()
     end)
-    collapseBtn:SetScript("OnLeave", function(self) self.hovered = false; self:paint(); GameTooltip:Hide() end)
+    collapseBtn:SetScript("OnLeave", function(self)
+        self.hovered = false
+        self:paint()
+        GameTooltip:Hide()
+    end)
 
     titleFS = titleBar:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     titleFS:SetPoint("LEFT", logo, "RIGHT", 6, 0)
@@ -800,7 +831,13 @@ local function BuildFrame()
     summaryRight:SetWordWrap(false)
 
     summaryLeft = summaryFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    summaryLeft:SetPoint("LEFT", 8, 0)
+    local killsHelp = UI.HelpIcon(
+        summaryFrame,
+        function() return ns.L.trackerKills end,
+        function() return ns.L.trackerKillsHelp end
+    )
+    killsHelp:SetPoint("LEFT", 8, 0)
+    summaryLeft:SetPoint("LEFT", killsHelp, "RIGHT", 4, 0)
     summaryLeft:SetPoint("RIGHT", summaryRight, "LEFT", -6, 0)
     summaryLeft:SetJustifyH("LEFT")
     summaryLeft:SetWordWrap(false)
@@ -816,10 +853,37 @@ local function BuildFrame()
         GameTooltip:AddDoubleLine(loc.trackerUniqueMobs, tostring(s.uniqueMobs or 0), 0.75, 0.75, 0.75, 1, 1, 1)
         GameTooltip:AddDoubleLine(loc.statsTotal, ns.Money(s.totalValue or 0), 0.75, 0.75, 0.75, 1, 0.82, 0)
         GameTooltip:AddDoubleLine(loc.coins, ns.Money(s.totalCoin or 0), 0.75, 0.75, 0.75, 1, 1, 1)
-        GameTooltip:AddDoubleLine(loc.trackerItemsVal, ns.Money(math.max(0, (s.totalValue or 0) - (s.totalCoin or 0))), 0.75, 0.75, 0.75, 1, 1, 1)
-        GameTooltip:AddDoubleLine(loc.vendorGuaranteed, ns.Money(s.totalVendor or 0), 0.75, 0.75, 0.75, 0.66, 0.60, 0.54)
+        GameTooltip:AddDoubleLine(
+            loc.trackerItemsVal,
+            ns.Money(math.max(0, (s.totalValue or 0) - (s.totalCoin or 0))),
+            0.75,
+            0.75,
+            0.75,
+            1,
+            1,
+            1
+        )
+        GameTooltip:AddDoubleLine(
+            loc.vendorGuaranteed,
+            ns.Money(s.totalVendor or 0),
+            0.75,
+            0.75,
+            0.75,
+            0.66,
+            0.60,
+            0.54
+        )
         if (s.totalKills or 0) > 0 then
-            GameTooltip:AddDoubleLine(loc.trackerAvgKill, ns.Money((s.totalValue or 0) / s.totalKills), 0.75, 0.75, 0.75, 1, 1, 1)
+            GameTooltip:AddDoubleLine(
+                loc.trackerAvgKill,
+                ns.Money((s.totalValue or 0) / s.totalKills),
+                0.75,
+                0.75,
+                0.75,
+                1,
+                1,
+                1
+            )
         end
         GameTooltip:Show()
     end)
@@ -842,7 +906,11 @@ local function BuildFrame()
     for _, def in ipairs(scopeDefs) do
         local b = UI.flatButton(row1, "ghost")
         b:SetSize(def.w, 20)
-        if prevScope then b:SetPoint("LEFT", prevScope, "RIGHT", 3, 0) else b:SetPoint("LEFT", 0, 0) end
+        if prevScope then
+            b:SetPoint("LEFT", prevScope, "RIGHT", 3, 0)
+        else
+            b:SetPoint("LEFT", 0, 0)
+        end
         b.key = def.key
         b.labelKey = def.labelKey
         b:SetScript("OnClick", function()
@@ -879,7 +947,11 @@ local function BuildFrame()
     for _, def in ipairs(viewDefs) do
         local b = UI.flatButton(row2, "ghost")
         b:SetSize(def.w, 20)
-        if prevView then b:SetPoint("LEFT", prevView, "RIGHT", 3, 0) else b:SetPoint("LEFT", 0, 0) end
+        if prevView then
+            b:SetPoint("LEFT", prevView, "RIGHT", 3, 0)
+        else
+            b:SetPoint("LEFT", 0, 0)
+        end
         b.key = def.key
         b.labelKey = def.labelKey
         b:SetScript("OnClick", function()
@@ -912,7 +984,10 @@ local function BuildFrame()
         local order = { "recent", "value", "kills" }
         local nextIdx = 1
         for i, v in ipairs(order) do
-            if v == state.sort then nextIdx = (i % #order) + 1 break end
+            if v == state.sort then
+                nextIdx = (i % #order) + 1
+                break
+            end
         end
         state.sort = order[nextIdx]
         TrackerUI.Refresh()
@@ -941,9 +1016,7 @@ local function BuildFrame()
 
     scrollChild = CreateFrame("Frame", nil, scrollFrame)
     scrollChild:SetSize(curW - 30, 100)
-    if scrollFrame.SetScrollChild then
-        scrollFrame:SetScrollChild(scrollChild)
-    end
+    if scrollFrame.SetScrollChild then scrollFrame:SetScrollChild(scrollChild) end
 
     scrollTrack = CreateFrame("Frame", nil, listPanel)
     scrollTrack:SetWidth(6)
@@ -1016,9 +1089,24 @@ local function BuildFrame()
         local nw, nh = ClampSize(w, h)
         if nw ~= curW or nh ~= curH then
             curW, curH = nw, nh
-            if frame:IsShown() then TrackerUI.Refresh() end
+            -- While the grip is dragged only the size is tracked; the mouse-up handler lays everything out once.
+            if frame:IsShown() and not frame.sizing then TrackerUI.Refresh() end
         end
     end)
+
+    -- Long (German) labels are cut inside their button instead of spilling over the neighbour.
+    local fit = {}
+    for _, b in ipairs(scopeBtns) do
+        fit[#fit + 1] = b
+    end
+    for _, b in ipairs(viewBtns) do
+        fit[#fit + 1] = b
+    end
+    fit[#fit + 1], fit[#fit + 2], fit[#fit + 3] = filterBtn, smartBtn, sortBtn
+    for _, b in ipairs(fit) do
+        local w = b.GetWidth and b:GetWidth()
+        if type(w) == "number" and w > 8 then b.label:SetWidth(w - 8) end
+    end
 
     BuildGrip(frame)
     ns.lootTrackerUi = {
@@ -1039,9 +1127,7 @@ end
 function TrackerUI.Init(database)
     db = database
     local lt = ns.LootTracker and ns.LootTracker.GetState()
-    if lt and lt.shown then
-        TrackerUI.Show()
-    end
+    if lt and lt.shown then TrackerUI.Show() end
 end
 
 function TrackerUI.ApplyLanguage()
@@ -1050,18 +1136,15 @@ function TrackerUI.ApplyLanguage()
     TrackerUI.RefreshIfShown()
 end
 
+local RefreshTooltip
+
 function TrackerUI.Refresh()
     if not frame or not db or not ns.LootTracker then return end
     local lt = ns.LootTracker.GetState()
     local L = ns.L
     HidePools()
 
-    local effectiveScope = (lt.view == "recent") and "live" or lt.scope
-    local mobs, summary = ns.LootTracker.Aggregate(effectiveScope, lt.filter)
-    if lt.smartGroup and lt.view ~= "recent" and ns.LootTracker.SmartGroupMobs then
-        mobs = ns.LootTracker.SmartGroupMobs(mobs)
-    end
-    ns.LootTracker.SortMobs(mobs, lt.sort)
+    local mobs, summary = GetCards(lt)
     SetSummary(summary)
     SyncControls(lt, mobs)
     -- Dim non-Live scope buttons when Feed view is active so summary and rows always match.
@@ -1107,12 +1190,37 @@ function TrackerUI.Refresh()
     scrollChild:SetHeight(math.max(ViewportHeight(), contentHeight))
     if scrollFrame.UpdateScrollChildRect then scrollFrame:UpdateScrollChildRect() end
     UpdateScrollbar()
+    RefreshTooltip()
 end
 
-function TrackerUI.RefreshIfShown()
-    if frame and frame:IsShown() then
-        TrackerUI.Refresh()
+-- Pooled widgets are refilled by a refresh, so a tooltip opened on one of them (or on a card that vanished) would
+-- keep describing the old content: show it again for the new data or hide it.
+RefreshTooltip = function()
+    if not (GameTooltip and GameTooltip.GetOwner) then return end
+    local owner = GameTooltip:GetOwner()
+    if not owner then return end
+    for _, pool in ipairs({ headerPool, tilePool, feedPool }) do
+        for _, w in ipairs(pool) do
+            if w == owner then
+                local onEnter = w.GetScript and w:GetScript("OnEnter")
+                if w:IsShown() and onEnter then
+                    onEnter(w)
+                else
+                    GameTooltip:Hide()
+                end
+                return
+            end
+        end
     end
+end
+
+local throttledRefresh
+function TrackerUI.RefreshIfShown(now)
+    if not (frame and frame:IsShown()) then return end
+    -- A resize drag refreshes once on mouse-up instead of on every frame.
+    if frame.sizing then return end
+    throttledRefresh = throttledRefresh or ns.StatsUI.Throttle(TrackerUI.Refresh, 0.2)
+    throttledRefresh(now)
 end
 
 function TrackerUI.Show()
@@ -1139,10 +1247,6 @@ function TrackerUI.Toggle()
     end
 end
 
-function TrackerUI.IsShown()
-    return frame ~= nil and frame:IsShown() or false
-end
+function TrackerUI.IsShown() return frame ~= nil and frame:IsShown() or false end
 
-function TrackerUI.GetFrame()
-    return frame
-end
+function TrackerUI.GetFrame() return frame end

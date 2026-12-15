@@ -8,50 +8,65 @@ local CHART_AXIS_W = 68
 
 -- Exact palette of WoWToolsForever (Lists.lua) so both addons share one coherent visual identity.
 local THEME = {
-    bg            = { 0.055, 0.043, 0.031, 0.97 }, -- #0e0b08
-    bar           = { 0.086, 0.071, 0.051, 1.00 }, -- #16120d
-    tabs          = { 0.067, 0.055, 0.039, 1.00 }, -- #110e0a
-    noteBar       = { 0.078, 0.063, 0.047, 1.00 }, -- #14100c
-    panel         = { 0.043, 0.035, 0.027, 0.98 }, -- #0b0907
-    card          = { 0.098, 0.078, 0.057, 1.00 }, -- #19140f
-    border        = { 0.360, 0.275, 0.157, 1.00 }, -- #5c4628
-    borderHi      = { 0.604, 0.471, 0.251, 1.00 }, -- #9a7840
-    borderSubtle  = { 0.175, 0.141, 0.106, 1.00 }, -- #2d241b
-    outerShadow   = { 0.000, 0.000, 0.000, 0.95 },
-    line          = { 0.184, 0.153, 0.118, 0.95 }, -- #2f271e
-    lineHi        = { 0.280, 0.225, 0.165, 0.95 }, -- #47392a
-    gold          = { 1.000, 0.820, 0.000, 1.00 }, -- #ffd100
-    goldSoft      = { 0.830, 0.650, 0.230, 0.95 }, -- #d4a63b
-    text          = { 0.945, 0.918, 0.867, 1.00 }, -- #f1eadd
-    muted         = { 0.659, 0.600, 0.541, 1.00 }, -- #a8998a
-    dim           = { 0.459, 0.412, 0.361, 1.00 }, -- #75695c
-    stripe        = { 1.000, 0.960, 0.880, 0.030 },
-    hover         = { 1.000, 0.850, 0.450, 0.090 },
-    select        = { 1.000, 0.820, 0.000, 0.140 },
-    tabActive     = { 0.118, 0.094, 0.067, 1.00 }, -- #1e1811
-    tabHover      = { 0.098, 0.078, 0.055, 1.00 },
-    primary       = { 0.431, 0.098, 0.082, 1.00 }, -- #6e1915
-    primaryHover  = { 0.549, 0.133, 0.106, 1.00 }, -- #8c221b
+    bg = { 0.055, 0.043, 0.031, 0.97 }, -- #0e0b08
+    bar = { 0.086, 0.071, 0.051, 1.00 }, -- #16120d
+    tabs = { 0.067, 0.055, 0.039, 1.00 }, -- #110e0a
+    noteBar = { 0.078, 0.063, 0.047, 1.00 }, -- #14100c
+    panel = { 0.043, 0.035, 0.027, 0.98 }, -- #0b0907
+    card = { 0.098, 0.078, 0.057, 1.00 }, -- #19140f
+    border = { 0.360, 0.275, 0.157, 1.00 }, -- #5c4628
+    borderHi = { 0.604, 0.471, 0.251, 1.00 }, -- #9a7840
+    borderSubtle = { 0.175, 0.141, 0.106, 1.00 }, -- #2d241b
+    outerShadow = { 0.000, 0.000, 0.000, 0.95 },
+    line = { 0.184, 0.153, 0.118, 0.95 }, -- #2f271e
+    lineHi = { 0.280, 0.225, 0.165, 0.95 }, -- #47392a
+    gold = { 1.000, 0.820, 0.000, 1.00 }, -- #ffd100
+    goldSoft = { 0.830, 0.650, 0.230, 0.95 }, -- #d4a63b
+    text = { 0.945, 0.918, 0.867, 1.00 }, -- #f1eadd
+    muted = { 0.659, 0.600, 0.541, 1.00 }, -- #a8998a
+    dim = { 0.561, 0.510, 0.447, 1.00 }, -- #8f8272 (>= 4.5:1 on the dashboard background; the original #75695c was 3.7:1)
+    stripe = { 1.000, 0.960, 0.880, 0.030 },
+    hover = { 1.000, 0.850, 0.450, 0.090 },
+    select = { 1.000, 0.820, 0.000, 0.140 },
+    tabActive = { 0.118, 0.094, 0.067, 1.00 }, -- #1e1811
+    tabHover = { 0.098, 0.078, 0.055, 1.00 },
+    primary = { 0.431, 0.098, 0.082, 1.00 }, -- #6e1915
+    primaryHover = { 0.549, 0.133, 0.106, 1.00 }, -- #8c221b
     primaryBorder = { 0.604, 0.471, 0.251, 1.00 },
-    ghost         = { 0.125, 0.102, 0.075, 1.00 }, -- #201a13
-    ghostHover    = { 0.180, 0.145, 0.102, 1.00 }, -- #2e251a
-    ghostBorder   = { 0.290, 0.224, 0.133, 1.00 }, -- #4a3922
-    closeHover    = { 0.560, 0.140, 0.120, 1.00 },
-    track         = { 0.027, 0.022, 0.016, 0.95 },
-    thumb         = { 0.360, 0.275, 0.157, 0.85 },
-    thumbHover    = { 0.604, 0.471, 0.251, 0.95 },
+    ghost = { 0.125, 0.102, 0.075, 1.00 }, -- #201a13
+    ghostHover = { 0.180, 0.145, 0.102, 1.00 }, -- #2e251a
+    ghostBorder = { 0.290, 0.224, 0.133, 1.00 }, -- #4a3922
+    closeHover = { 0.560, 0.140, 0.120, 1.00 },
+    track = { 0.027, 0.022, 0.016, 0.95 },
+    thumb = { 0.360, 0.275, 0.157, 0.85 },
+    thumbHover = { 0.604, 0.471, 0.251, 0.95 },
 }
 
 local CLASS_COLORS = {
-    WARRIOR = "c79c6e", PALADIN = "f58cba", HUNTER = "abd473", ROGUE = "fff569",
-    PRIEST = "ffffff", DEATHKNIGHT = "c41f3b", SHAMAN = "0070de", MAGE = "69ccf0",
-    WARLOCK = "9482c9", MONK = "00ff96", DRUID = "ff7d0a", DEMONHUNTER = "a330c9",
+    WARRIOR = "c79c6e",
+    PALADIN = "f58cba",
+    HUNTER = "abd473",
+    ROGUE = "fff569",
+    PRIEST = "ffffff",
+    DEATHKNIGHT = "c41f3b",
+    SHAMAN = "0070de",
+    MAGE = "69ccf0",
+    WARLOCK = "9482c9",
+    MONK = "00ff96",
+    DRUID = "ff7d0a",
+    DEMONHUNTER = "a330c9",
     EVOKER = "33937f",
 }
 local QUALITY_COLORS = {
-    [0] = "9d9d9d", [1] = "ffffff", [2] = "1eff00", [3] = "0070dd", [4] = "a335ee", [5] = "ff8000",
+    [0] = "9d9d9d",
+    [1] = "ffffff",
+    [2] = "1eff00",
+    [3] = "0070dd",
+    [4] = "a335ee",
+    [5] = "ff8000",
+    [6] = "e6cc80",
+    [7] = "00ccff",
 }
-
 
 ---------------------------------------------------------------------------
 -- Styling Primitives (matching WoWToolsForever/Lists.lua)
@@ -98,7 +113,9 @@ local function frameBox(parent, bg, border, inset)
     end
     box.edges = edges
     function box:setBorder(c)
-        for _, edge in ipairs(self.edges) do colorTex(edge, c) end
+        for _, edge in ipairs(self.edges) do
+            colorTex(edge, c)
+        end
     end
     function box:setBg(c)
         if self.bg then colorTex(self.bg, c) end
@@ -143,15 +160,19 @@ local function flatButton(parent, kind)
         self.active = on and true or false
         self:paint()
     end
-    btn:SetScript("OnEnter", function(self) self.hovered = true; self:paint() end)
-    btn:SetScript("OnLeave", function(self) self.hovered = false; self:paint() end)
+    btn:SetScript("OnEnter", function(self)
+        self.hovered = true
+        self:paint()
+    end)
+    btn:SetScript("OnLeave", function(self)
+        self.hovered = false
+        self:paint()
+    end)
     btn:paint()
     return btn
 end
 
-local function ColorText(hex, text)
-    return ("|cff%s%s|r"):format(hex or "f1eadd", tostring(text or ""))
-end
+local function ColorText(hex, text) return ("|cff%s%s|r"):format(hex or "f1eadd", tostring(text or "")) end
 
 local function SignedMoney(copper)
     if copper == nil then return ColorText("a8998a", "--") end
@@ -194,6 +215,185 @@ local function ItemText(id, name, q)
     return prefix .. ColorText(hex, name or "?")
 end
 
+-- Border colours of the loot tracker's item tiles (quality 0-5).
+local QUALITY_RGB = {
+    [0] = { 0.62, 0.62, 0.62, 0.85 },
+    [1] = { 0.50, 0.42, 0.32, 0.90 },
+    [2] = { 0.12, 0.85, 0.12, 0.95 },
+    [3] = { 0.00, 0.48, 0.92, 0.98 },
+    [4] = { 0.68, 0.24, 0.95, 1.00 },
+    [5] = { 1.00, 0.50, 0.00, 1.00 },
+}
+
+local function FormatRate(val)
+    if not val or val <= 0 then return "0" end
+    if val >= 10 then return ("%.1f"):format(val) end
+    return ("%.2f"):format(val)
+end
+
+-- Label of the special source kinds of a loot tracker card (nil for plain mobs).
+local function KindTag(kind)
+    local L = ns.L
+    if kind == "skinning" then return L.skinning end
+    if kind == "pickpocket" then return L.pickpocket end
+    if kind == "engineering" then return L.engineering end
+    if kind == "object" then return L.trackerObject end
+    if kind == "container" then return L.trackerContainer end
+    return nil
+end
+
+-- Name of a card with the number of grouped variants when it is a smart group.
+local function MobTitle(m)
+    local name = m.name or "?"
+    if m.badge and m.badge > 1 then name = name .. " (" .. tostring(m.badge) .. ")" end
+    return name
+end
+
+-- Clamps a window size into [minW..maxW] x [minH..maxH]; nil falls back to the defaults.
+local function ClampWindow(w, h, minW, minH, maxW, maxH, defW, defH)
+    w = math.max(minW, math.min(maxW, math.floor((w or defW) + 0.5)))
+    h = math.max(minH, math.min(maxH, math.floor((h or defH) + 0.5)))
+    return w, h
+end
+
+-- Tooltip body shared by the dashboard's mob table and the floating tracker. opts.items lists the best drops,
+-- opts.hint is the last (grey) line, opts.extended adds value split and last-seen lines.
+local function FillMobTooltip(m, opts)
+    opts = opts or {}
+    local L = ns.L
+    GameTooltip:SetText(MobTitle(m), 1, 0.82, 0)
+    local tag = KindTag(m.kind)
+    if tag then GameTooltip:AddLine(tag, 0.55, 0.78, 1) end
+    if m.zone and m.zone ~= "" then
+        GameTooltip:AddDoubleLine(L.statsZone, m.zone, 0.75, 0.75, 0.75, 0.95, 0.92, 0.87)
+    end
+    GameTooltip:AddDoubleLine(L.trackerKills, tostring(m.kills or 0), 0.75, 0.75, 0.75, 1, 1, 1)
+    GameTooltip:AddDoubleLine(L.statsTotal, ns.Money(m.val or 0), 0.75, 0.75, 0.75, 1, 0.82, 0)
+    if (m.kills or 0) > 0 then
+        GameTooltip:AddDoubleLine(L.trackerAvgKill, ns.Money(m.avgPerKill or 0), 0.75, 0.75, 0.75, 1, 1, 1)
+    end
+    if (m.coin or 0) > 0 then GameTooltip:AddDoubleLine(L.coins, ns.Money(m.coin), 0.75, 0.75, 0.75, 1, 1, 1) end
+    if opts.extended then
+        if (m.itemVal or 0) > 0 then
+            GameTooltip:AddDoubleLine(L.trackerItemsVal, ns.Money(m.itemVal), 0.75, 0.75, 0.75, 1, 1, 1)
+        end
+        if (m.vval or 0) > 0 then
+            GameTooltip:AddDoubleLine(L.vendorGuaranteed, ns.Money(m.vval), 0.75, 0.75, 0.75, 0.66, 0.60, 0.54)
+        end
+        if m.last and m.last > 0 then
+            GameTooltip:AddDoubleLine(
+                L.trackerLastSeen,
+                date("%m-%d %H:%M", m.last),
+                0.75,
+                0.75,
+                0.75,
+                0.66,
+                0.60,
+                0.54
+            )
+        end
+    end
+    local items = m.itemList or {}
+    if opts.items and #items > 0 then
+        local kills = (m.kills and m.kills > 0) and m.kills or 1
+        GameTooltip:AddLine(" ")
+        for idx = 1, math.min(#items, opts.items) do
+            local it = items[idx]
+            local qty = (" x%d (%s/%s)"):format(it.n or 0, FormatRate((it.n or 0) / kills), L.trackerKillUnit)
+            GameTooltip:AddDoubleLine(
+                ItemText(it.id, it.name, it.q) .. ColorText("a8998a", qty),
+                ns.Money(it.v or 0),
+                1,
+                1,
+                1,
+                1,
+                1,
+                1
+            )
+        end
+    end
+    if opts.hint then
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine(opts.hint, 0.60, 0.60, 0.60)
+    end
+end
+
+-- A small "?" that explains a term in a tooltip, so explanations never take up space on the page.
+-- `text` may be a function (evaluated on hover, so it follows language switches).
+local function HelpIcon(parent, title, text)
+    local btn = CreateFrame("Button", nil, parent)
+    btn:SetSize(12, 12)
+    local fs = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    fs:SetPoint("CENTER", 0, 0)
+    fs:SetText("?")
+    fs:SetTextColor(THEME.goldSoft[1], THEME.goldSoft[2], THEME.goldSoft[3])
+    btn.label = fs
+    btn.helpTitle, btn.helpText = title, text
+    btn:SetScript("OnEnter", function(self)
+        fs:SetTextColor(THEME.gold[1], THEME.gold[2], THEME.gold[3])
+        local t = type(self.helpTitle) == "function" and self.helpTitle() or self.helpTitle
+        local body = type(self.helpText) == "function" and self.helpText() or self.helpText
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        if t and t ~= "" then GameTooltip:SetText(t, 1, 0.82, 0) end
+        if body and body ~= "" then GameTooltip:AddLine(body, 0.85, 0.85, 0.85, true) end
+        GameTooltip:Show()
+    end)
+    btn:SetScript("OnLeave", function()
+        fs:SetTextColor(THEME.goldSoft[1], THEME.goldSoft[2], THEME.goldSoft[3])
+        GameTooltip:Hide()
+    end)
+    return btn
+end
+
+-- Asks before a destructive action; without the popup API (or in tests) the action simply runs.
+local function Confirm(message, onAccept)
+    if StaticPopupDialogs and StaticPopup_Show then
+        StaticPopupDialogs["GOLDPERHOUR_CONFIRM_ACTION"] = StaticPopupDialogs["GOLDPERHOUR_CONFIRM_ACTION"]
+            or {
+                text = "%s",
+                button1 = _G.YES or "Yes",
+                button2 = _G.NO or "No",
+                OnAccept = function(_, data)
+                    if type(data) == "function" then data() end
+                end,
+                timeout = 0,
+                whileDead = true,
+                hideOnEscape = true,
+                preferredIndex = 3,
+            }
+        StaticPopup_Show("GOLDPERHOUR_CONFIRM_ACTION", message, nil, onAccept)
+    else
+        onAccept()
+    end
+end
+
+-- Coalesces a burst of refresh requests: the first one runs at once, the others within `delay` collapse into a single
+-- trailing call. `now` bypasses the wait (a click must feel instant).
+local function Throttle(fn, delay)
+    local last, pending = nil, false
+    return function(now)
+        local t = GetTime and GetTime() or 0
+        if now or not last or (t - last) >= delay then
+            last = t
+            pending = false
+            fn()
+            return
+        end
+        if pending then return end
+        pending = true
+        local run = function()
+            if not pending then return end
+            pending = false
+            last = GetTime and GetTime() or 0
+            fn()
+        end
+        if C_Timer and C_Timer.After then
+            C_Timer.After(delay, run)
+        else
+            run()
+        end
+    end
+end
 
 ---------------------------------------------------------------------------
 -- Interactive Line Chart (matching WoWToolsForever/History.lua)
@@ -307,9 +507,7 @@ local function BuildChart(parent)
         GameTooltip:AddDoubleLine(box.seriesLabel or ns.L.accountTotal, vText, lc[1], lc[2], lc[3], 1, 1, 1)
         if box.hoverFormatSub then
             local subL, subR = box.hoverFormatSub(best)
-            if subL and subR then
-                GameTooltip:AddDoubleLine(subL, subR, 0.72, 0.72, 0.72, 0.92, 0.92, 0.92)
-            end
+            if subL and subR then GameTooltip:AddDoubleLine(subL, subR, 0.72, 0.72, 0.72, 0.92, 0.92, 0.92) end
         end
         GameTooltip:Show()
     end
@@ -319,9 +517,7 @@ local function BuildChart(parent)
         plot.hovered = nil
         plot.marker:Hide()
         plot.hoverDot:Hide()
-        if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(plot) then
-            GameTooltip:Hide()
-        end
+        if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(plot) then GameTooltip:Hide() end
     end
 
     local function OnPlotUpdate()
@@ -351,9 +547,7 @@ local function DrawWealthChart(chartBox, curW, wealthPeriod, wealthPeriods, rawP
     plot.hoverDot:Hide()
     plot.hovered = nil
     plot.pts = nil
-    if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(plot) then
-        GameTooltip:Hide()
-    end
+    if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(plot) then GameTooltip:Hide() end
     chartBox.seriesLabel = labelText
     chartBox.seriesColor = nil
     chartBox.hoverFormatX = nil
@@ -364,7 +558,10 @@ local function DrawWealthChart(chartBox, curW, wealthPeriod, wealthPeriods, rawP
 
     local secs = 0
     for _, p in ipairs(wealthPeriods) do
-        if p.key == wealthPeriod then secs = p.secs break end
+        if p.key == wealthPeriod then
+            secs = p.secs
+            break
+        end
     end
 
     local pts = {}
@@ -426,8 +623,10 @@ local function DrawWealthChart(chartBox, curW, wealthPeriod, wealthPeriods, rawP
     if screenPts[#screenPts].t ~= pts[#pts][1] then
         local pt = pts[#pts]
         screenPts[#screenPts + 1] = {
-            t = pt[1], v = pt[2],
-            px = pw, py = (pt[2] - lo) / (hi - lo) * ph,
+            t = pt[1],
+            v = pt[2],
+            px = pw,
+            py = (pt[2] - lo) / (hi - lo) * ph,
         }
     end
 
@@ -477,9 +676,7 @@ local function DrawSeriesChart(chartBox, curW, rawPts, opts, boxH)
     plot.hoverDot:Hide()
     plot.hovered = nil
     plot.pts = nil
-    if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(plot) then
-        GameTooltip:Hide()
-    end
+    if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(plot) then GameTooltip:Hide() end
 
     local col = opts.color or { THEME.gold[1], THEME.gold[2], THEME.gold[3] }
     chartBox.seriesLabel = opts.seriesLabel or opts.title or ""
@@ -510,15 +707,20 @@ local function DrawSeriesChart(chartBox, curW, rawPts, opts, boxH)
         if pt.v < lo then lo = pt.v end
         if pt.v > hi then hi = pt.v end
     end
-    if opts.zeroBase then lo = 0 end
+    local dataLo = lo
+    if opts.zeroBase then lo = math.min(0, lo) end
     local pad = (hi - lo) * 0.12
-    if pad == 0 then pad = math.max(opts.minPad or 10, hi * 0.1) end
-    if not opts.zeroBase then lo = math.max(0, lo - pad) end
+    if pad == 0 then pad = math.max(opts.minPad or 10, math.abs(hi) * 0.1) end
+    -- Series that never go below zero keep their floor at zero; real negatives (net profit) extend the axis.
+    if not opts.zeroBase then
+        lo = (dataLo >= 0) and math.max(0, lo - pad) or (lo - pad)
+    elseif lo < 0 then
+        lo = lo - pad
+    end
     hi = hi + pad
 
-    local fmtAxis = opts.formatAxis or function(v)
-        return ns.Metrics and ns.Metrics.FormatCompact(v) or tostring(math.floor(v + 0.5))
-    end
+    local fmtAxis = opts.formatAxis
+        or function(v) return ns.Metrics and ns.Metrics.FormatCompact(v) or tostring(math.floor(v + 0.5)) end
 
     for i = 0, 3 do
         local val = lo + (hi - lo) * i / 3
@@ -538,19 +740,48 @@ local function DrawSeriesChart(chartBox, curW, rawPts, opts, boxH)
     plot.marker:SetColorTexture(col[1], col[2], col[3], 0.45)
     plot.hoverDot:SetColorTexture(math.min(1, col[1] + 0.15), math.min(1, col[2] + 0.15), math.min(1, col[3] + 0.15), 1)
 
+    -- Dashed zero line when the axis spans negative values.
+    if lo < 0 and hi > 0 then
+        local zy = (0 - lo) / (hi - lo) * ph
+        local zt = plot.textures:get()
+        zt:SetColorTexture(0.95, 0.60, 0.30, 0.35)
+        zt:ClearAllPoints()
+        zt:SetPoint("BOTTOMLEFT", plot, "BOTTOMLEFT", 0, zy)
+        zt:SetSize(pw, 1)
+    end
+
     local screenPts = {}
     local step = math.max(1, math.ceil(#pts / 80))
-    for i = 1, #pts, step do
-        local pt = pts[i]
-        local px = (pt.x - xMin) / (xMax - xMin) * pw
-        local py = (pt.v - lo) / (hi - lo) * ph
-        screenPts[#screenPts + 1] = { t = pt.x, v = pt.v, label = pt.label, rate = pt.rate, px = px, py = py }
+    -- Thinned curves keep the first point plus the lowest and highest point of every bucket, so peaks survive.
+    local keep = {}
+    for b = 1, #pts, step do
+        keep[b] = true
+        local e = math.min(#pts, b + step - 1)
+        local mi, ma = b, b
+        for i = b, e do
+            if pts[i].v < pts[mi].v then mi = i end
+            if pts[i].v > pts[ma].v then ma = i end
+        end
+        keep[mi] = true
+        keep[ma] = true
+    end
+    for i = 1, #pts do
+        if keep[i] then
+            local pt = pts[i]
+            local px = (pt.x - xMin) / (xMax - xMin) * pw
+            local py = (pt.v - lo) / (hi - lo) * ph
+            screenPts[#screenPts + 1] = { t = pt.x, v = pt.v, label = pt.label, rate = pt.rate, px = px, py = py }
+        end
     end
     local lastRaw = pts[#pts]
     if screenPts[#screenPts].t ~= lastRaw.x then
         screenPts[#screenPts + 1] = {
-            t = lastRaw.x, v = lastRaw.v, label = lastRaw.label, rate = lastRaw.rate,
-            px = pw, py = (lastRaw.v - lo) / (hi - lo) * ph,
+            t = lastRaw.x,
+            v = lastRaw.v,
+            label = lastRaw.label,
+            rate = lastRaw.rate,
+            px = pw,
+            py = (lastRaw.v - lo) / (hi - lo) * ph,
         }
     end
 
@@ -584,11 +815,34 @@ local function DrawSeriesChart(chartBox, curW, rawPts, opts, boxH)
     plot.pts = screenPts
 end
 
-
 ns.StatsUI = {
-    PAD = PAD, CHART_H = CHART_H, CHART_AXIS_W = CHART_AXIS_W,
-    THEME = THEME, CLASS_COLORS = CLASS_COLORS, QUALITY_COLORS = QUALITY_COLORS,
-    colorTex = colorTex, solid = solid, frameBox = frameBox, divider = divider, flatButton = flatButton,
-    ColorText = ColorText, SignedMoney = SignedMoney, ShortMoney = ShortMoney, Duration = Duration, ItemText = ItemText,
-    NewPool = NewPool, BuildChart = BuildChart, DrawWealthChart = DrawWealthChart, DrawSeriesChart = DrawSeriesChart,
+    PAD = PAD,
+    CHART_H = CHART_H,
+    CHART_AXIS_W = CHART_AXIS_W,
+    THEME = THEME,
+    CLASS_COLORS = CLASS_COLORS,
+    QUALITY_COLORS = QUALITY_COLORS,
+    colorTex = colorTex,
+    solid = solid,
+    frameBox = frameBox,
+    divider = divider,
+    flatButton = flatButton,
+    ColorText = ColorText,
+    SignedMoney = SignedMoney,
+    ShortMoney = ShortMoney,
+    Duration = Duration,
+    ItemText = ItemText,
+    QUALITY_RGB = QUALITY_RGB,
+    FormatRate = FormatRate,
+    KindTag = KindTag,
+    MobTitle = MobTitle,
+    ClampWindow = ClampWindow,
+    FillMobTooltip = FillMobTooltip,
+    HelpIcon = HelpIcon,
+    Throttle = Throttle,
+    Confirm = Confirm,
+    NewPool = NewPool,
+    BuildChart = BuildChart,
+    DrawWealthChart = DrawWealthChart,
+    DrawSeriesChart = DrawSeriesChart,
 }

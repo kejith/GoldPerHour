@@ -24,13 +24,19 @@ local UI = ns.StatsUI
 local PAD, CHART_H = UI.PAD, UI.CHART_H
 local THEME, CLASS_COLORS, QUALITY_COLORS = UI.THEME, UI.CLASS_COLORS, UI.QUALITY_COLORS
 local colorTex, solid, frameBox, divider, flatButton = UI.colorTex, UI.solid, UI.frameBox, UI.divider, UI.flatButton
-local ColorText, SignedMoney, ShortMoney, Duration, ItemText = UI.ColorText, UI.SignedMoney, UI.ShortMoney, UI.Duration, UI.ItemText
+local ColorText, SignedMoney, ShortMoney, Duration, ItemText =
+    UI.ColorText, UI.SignedMoney, UI.ShortMoney, UI.Duration, UI.ItemText
 local BuildChart = UI.BuildChart
 
 local TABS = { "overview", "rates", "wealth", "loot", "ah", "cashflow", "settings" }
 local TAB_LABEL_KEYS = {
-    overview = "tabOverview", rates = "tabRates", wealth = "tabWealth", loot = "tabLoot",
-    ah = "tabAh", cashflow = "tabCashflow", settings = "tabSettings",
+    overview = "tabOverview",
+    rates = "tabRates",
+    wealth = "tabWealth",
+    loot = "tabLoot",
+    ah = "tabAh",
+    cashflow = "tabCashflow",
+    settings = "tabSettings",
 }
 local TAB_ALIAS = { today = "overview", history = "loot", perhour = "rates", mobs = "loot", tracker = "loot" }
 local PERIODS = {
@@ -77,10 +83,9 @@ local lastChartData = nil
 local lastSeriesChart = nil
 
 local tabButtons, periodButtons, subButtons, kpiCards, tablePanel, headerBar, headerCols, rowFrames
-local scrollTrack, scrollThumb, footLeft, footRight, titleFS, titleSub, chartBox, settingsBox
+local scrollTrack, scrollThumb, footExport, footLeft, footRight, titleFS, titleSub, chartBox, settingsBox
 local sessionBar, sessionBarBtns
 local mobBar, mobBarBtns
-
 
 local function ClampSize(w, h)
     w = math.max(MIN_W, math.min(MAX_W, math.floor((w or DEFAULT_W) + 0.5)))
@@ -103,22 +108,26 @@ end
 ---------------------------------------------------------------------------
 -- Data Aggregation
 ---------------------------------------------------------------------------
+-- Local midnight of the day containing `ts`. Built from the clock time only, so it works with whatever `date` returns.
+local function LocalMidnight(ts)
+    local h, m, sec = (date("%H:%M:%S", ts) or "00:00:00"):match("(%d+):(%d+):(%d+)")
+    return ts - ((tonumber(h) or 0) * 3600 + (tonumber(m) or 0) * 60 + (tonumber(sec) or 0))
+end
+
+local PERIOD_DAYS_BACK = { today = 0, ["7d"] = 6, ["30d"] = 29 }
+
 local function PeriodCutoffs(periodKey)
-    if periodKey == "all" then return nil, 0 end
-    local nowTs = time()
-    local h, m, s = (date("%H:%M:%S", nowTs) or "00:00:00"):match("(%d+):(%d+):(%d+)")
-    local dayStart = nowTs - ((tonumber(h) or 0) * 3600 + (tonumber(m) or 0) * 60 + (tonumber(s) or 0))
-    if periodKey == "today" then return ns.Ledger.DayKey(nowTs), dayStart end
-    if periodKey == "7d" then return ns.Ledger.DayKey(nowTs - 6 * 86400), dayStart - 6 * 86400 end
-    if periodKey == "30d" then return ns.Ledger.DayKey(nowTs - 29 * 86400), dayStart - 29 * 86400 end
-    return nil, 0
+    local back = PERIOD_DAYS_BACK[periodKey]
+    if not back then return nil, 0 end
+    -- Step back in whole days from the middle of the day, then snap to that day's midnight. A fixed 86400 s step alone
+    -- lands an hour off across a daylight-saving change and would pick the wrong day.
+    local startTs = LocalMidnight(LocalMidnight(time()) - back * 86400 + 43200)
+    return ns.Ledger.DayKey(startTs), startTs
 end
 
 local function SaleNet(e)
     local amt = e.amount or 0
-    if e.gross and e.gross > 0 then
-        return math.max(0, e.gross - (e.cut or 0))
-    end
+    if e.gross and e.gross > 0 then return math.max(0, e.gross - (e.cut or 0)) end
     return math.max(0, amt - (e.deposit or 0))
 end
 
@@ -130,12 +139,33 @@ local function ItemQualityByID(id)
     return 1
 end
 
+-- Name of an item for the override record; nil when the client has not cached it yet.
+local function ItemNameByID(id)
+    if not id then return nil end
+    if C_Item and C_Item.GetItemNameByID then
+        local ok, name = pcall(C_Item.GetItemNameByID, id)
+        if ok and type(name) == "string" then return name end
+    end
+    if GetItemInfo then
+        local ok, name = pcall(GetItemInfo, id)
+        if ok and type(name) == "string" then return name end
+    end
+    return nil
+end
+
 local function AggregatePeriod(periodKey)
     local out = {
-        days = 0, lootTotal = 0, vendorTotal = 0, lootByCat = {},
-        income = 0, expense = 0, incomeByKind = {}, expenseByKind = {},
+        days = 0,
+        lootTotal = 0,
+        vendorTotal = 0,
+        lootByCat = {},
+        income = 0,
+        expense = 0,
+        incomeByKind = {},
+        expenseByKind = {},
         ah = { sales = 0, gross = 0, cut = 0, deposit = 0, net = 0, buys = 0, buyTotal = 0 },
-        items = {}, zones = {},
+        items = {},
+        zones = {},
     }
     if not db or not db.daily then return out end
     local cutoffKey = PeriodCutoffs(periodKey)
@@ -143,9 +173,7 @@ local function AggregatePeriod(periodKey)
     -- Iterate days in chronological order so item category/quality stay deterministic (newest wins).
     local dayKeys = {}
     for dayKey, d in pairs(db.daily) do
-        if type(d) == "table" and (not cutoffKey or dayKey >= cutoffKey) then
-            dayKeys[#dayKeys + 1] = dayKey
-        end
+        if type(d) == "table" and (not cutoffKey or dayKey >= cutoffKey) then dayKeys[#dayKeys + 1] = dayKey end
     end
     table.sort(dayKeys)
 
@@ -204,6 +232,7 @@ local function AggregatePeriod(periodKey)
     return out
 end
 
+-- A stat in the one-line strip. `sub` is an explanation: it is not shown on the card, only behind its "?" tooltip.
 local function SetKpi(idx, title, value, sub)
     local card = kpiCards[idx]
     if not card then return end
@@ -211,12 +240,14 @@ local function SetKpi(idx, title, value, sub)
         card:Hide()
         return
     end
+    card.titleText = title
+    card.subText = sub or ""
     card.title:SetText(title)
     card.value:SetText(value or "")
     card.sub:SetText(sub or "")
+    if card.help then card.help:SetShown(card.subText ~= "") end
     card:Show()
 end
-
 
 ---------------------------------------------------------------------------
 -- Inset Scrollable Table (matching WoWToolsForever's panel, stripes & thin scrollbar)
@@ -247,6 +278,8 @@ local runsBar, runsBarBtn, exportModal
 local tableSearchBox, tableFilterText = nil, ""
 local sortCol, sortDesc = nil, true
 local rawTableRows = {}
+local currentTableSig, currentEmptyText = nil, nil
+local suppressSearchEvent = false
 
 -- Coin icons from GetMoneyString become g/s/c so plain text (chat, CSV, sort keys) keeps its denominations.
 local COIN_LETTERS = { Gold = "g", Silver = "s", Copper = "c" }
@@ -277,47 +310,74 @@ local function SortKeyOfCell(text)
     return 0, clean:lower()
 end
 
+-- Sort key and lower-case search text of a row, computed once per row (the rows are rebuilt on every refresh).
+-- A renderer can supply exact numeric keys in `row.sort[col]`; otherwise the key is parsed from the cell text.
+local function RowSortKey(row, col)
+    local keys = row._keys
+    if not keys then
+        keys = {}
+        row._keys = keys
+    end
+    local k = keys[col]
+    if k == nil then
+        local explicit = row.sort and row.sort[col]
+        if type(explicit) == "number" then
+            k = { 1, explicit }
+        else
+            local t, v = SortKeyOfCell(row.cells and row.cells[col] or "")
+            k = { t, v }
+        end
+        keys[col] = k
+    end
+    return k[1], k[2]
+end
+
+local function RowSearchText(row)
+    local text = row._text
+    if not text then
+        local parts = {}
+        for _, cell in ipairs(row.cells or {}) do
+            parts[#parts + 1] = StripCodes(cell)
+        end
+        text = table.concat(parts, "\t"):lower()
+        row._text = text
+    end
+    return text
+end
+
 local function ApplyTableFilterAndSort()
     local needle = (tableFilterText or ""):lower():match("^%s*(.-)%s*$")
     local filtered = {}
+    local hasSections = false
     for _, row in ipairs(rawTableRows or {}) do
+        if row.isSection then hasSections = true end
         if needle == "" then
             filtered[#filtered + 1] = row
-        elseif not row.isSection and row.cells then
-            local matched = false
-            for _, cell in ipairs(row.cells) do
-                if StripCodes(cell):lower():find(needle, 1, true) then
-                    matched = true
-                    break
-                end
-            end
-            if matched then filtered[#filtered + 1] = row end
+        elseif not row.isSection and row.cells and RowSearchText(row):find(needle, 1, true) then
+            filtered[#filtered + 1] = row
         end
     end
-    if sortCol and sortCol >= 1 and sortCol <= MAX_COLS and #filtered > 1 then
-        -- Only sort when there are no section rows (Overview keeps grouped sections intact).
-        local hasSections = false
-        for _, r in ipairs(filtered) do
-            if r.isSection then hasSections = true break end
-        end
-        if not hasSections then
-            table.sort(filtered, function(a, b)
-                local ta, va = SortKeyOfCell(a.cells and a.cells[sortCol] or "")
-                local tb, vb = SortKeyOfCell(b.cells and b.cells[sortCol] or "")
-                if ta ~= tb then return ta > tb end
-                if va == vb then return false end
-                if sortDesc then return va > vb else return va < vb end
-            end)
-        end
+    -- Only sort when there are no section rows (Overview keeps grouped sections intact).
+    if sortCol and sortCol >= 1 and sortCol <= MAX_COLS and #filtered > 1 and not hasSections then
+        local col, desc = sortCol, sortDesc
+        table.sort(filtered, function(a, b)
+            local ta, va = RowSortKey(a, col)
+            local tb, vb = RowSortKey(b, col)
+            if ta ~= tb then return ta > tb end
+            if va == vb then return false end
+            if desc then
+                return va > vb
+            else
+                return va < vb
+            end
+        end)
     end
     currentRows = filtered
 end
 
 local function CsvEscape(s)
     local t = StripCodes(s)
-    if t:find('[,"\n]') then
-        return '"' .. t:gsub('"', '""') .. '"'
-    end
+    if t:find('[,"\n]') then return '"' .. t:gsub('"', '""') .. '"' end
     return t
 end
 
@@ -352,9 +412,22 @@ function Stats.ShowExportModal(titleText, csvText)
         boxFrame:SetPoint("BOTTOMRIGHT", -12, 32)
         frameBox(boxFrame, THEME.panel, THEME.borderSubtle, 0)
 
-        local eb = CreateFrame("EditBox", nil, boxFrame)
-        eb:SetPoint("TOPLEFT", 6, -6)
-        eb:SetPoint("BOTTOMRIGHT", -6, 6)
+        -- The text can be far longer than the box, so the edit box lives in a scroll frame.
+        local scroll = CreateFrame("ScrollFrame", nil, boxFrame)
+        scroll:SetPoint("TOPLEFT", 6, -6)
+        scroll:SetPoint("BOTTOMRIGHT", -6, 6)
+        scroll:EnableMouseWheel(true)
+        local eb = CreateFrame("EditBox", nil, scroll)
+        eb:SetWidth(470)
+        if scroll.SetScrollChild then scroll:SetScrollChild(eb) end
+        scroll:SetScript("OnMouseWheel", function(self, delta)
+            local range = self.GetVerticalScrollRange and self:GetVerticalScrollRange()
+            local cur = self.GetVerticalScroll and self:GetVerticalScroll()
+            if type(range) == "number" and type(cur) == "number" and self.SetVerticalScroll then
+                self:SetVerticalScroll(math.max(0, math.min(range, cur - delta * 40)))
+            end
+        end)
+        m.scroll = scroll
         if eb.SetMultiLine then eb:SetMultiLine(true) end
         if eb.SetAutoFocus then eb:SetAutoFocus(true) end
         if eb.SetFontObject then eb:SetFontObject("GameFontHighlightSmall") end
@@ -365,9 +438,7 @@ function Stats.ShowExportModal(titleText, csvText)
         hint:SetPoint("BOTTOMLEFT", 12, 10)
         m.hint = hint
 
-        if UISpecialFrames then
-            table.insert(UISpecialFrames, "GoldPerHourExportFrame")
-        end
+        if UISpecialFrames then table.insert(UISpecialFrames, "GoldPerHourExportFrame") end
         m:Hide()
         exportModal = m
         Stats.exportModal = m
@@ -376,6 +447,7 @@ function Stats.ShowExportModal(titleText, csvText)
     exportModal.hint:SetText(ns.L.exportHint)
     exportModal.eb:SetText(csvText or "")
     exportModal:Show()
+    if exportModal.scroll.SetVerticalScroll then exportModal.scroll:SetVerticalScroll(0) end
     if exportModal.eb.HighlightText then exportModal.eb:HighlightText() end
     if exportModal.eb.SetFocus then exportModal.eb:SetFocus() end
     return csvText
@@ -408,7 +480,7 @@ local function RenderTableView()
     if not currentTableTop or not currentTableCols then return end
     local topY, cols = currentTableTop, currentTableCols
     local bottomY = FOOT_H + PAD
-    local panelH = math.max(48, curH - (-topY) - bottomY)
+    local panelH = math.max(48, curH - -topY - bottomY)
     local visibleCount = math.max(1, math.min(MAX_ROWS, math.floor((panelH - 28) / ROW_HEIGHT)))
     currentVisibleCount = visibleCount
 
@@ -433,9 +505,7 @@ local function RenderTableView()
             h:SetPoint("LEFT", headerBar, "LEFT", x, 0)
             h:SetWidth(math.max(16, w - 8))
             local lbl = def.label or ""
-            if sortCol == c then
-                lbl = lbl .. (sortDesc and " ▼" or " ▲")
-            end
+            if sortCol == c then lbl = lbl .. (sortDesc and " v" or " ^") end
             if h.fs then
                 h.fs:SetJustifyH(def.align or "LEFT")
                 h.fs:SetText(lbl)
@@ -496,7 +566,13 @@ local function RenderTableView()
                 rf.cols[1]:SetPoint("LEFT", rf, "LEFT", 10, 0)
                 rf.cols[1]:SetWidth(innerW)
                 rf.cols[1]:SetJustifyH("LEFT")
-                rf.cols[1]:SetText(ColorText("75695c", ns.L.nothing .. " — " .. ns.L.emptyLootHint))
+                local empty
+                if tableFilterText ~= "" and #rawTableRows > 0 then
+                    empty = ns.L.noMatches
+                else
+                    empty = currentEmptyText or ns.L.emptyLootHint
+                end
+                rf.cols[1]:SetText(ColorText("8f8272", ns.L.nothing .. " - " .. empty))
                 rf.cols[1]:Show()
                 for c = 2, MAX_COLS do
                     if rf.cols[c] then rf.cols[c]:Hide() end
@@ -509,19 +585,71 @@ local function RenderTableView()
         end
     end
 
+    -- A tooltip open on a row must follow the row's new content (or go away with the row).
+    local owner = GameTooltip and GameTooltip.GetOwner and GameTooltip:GetOwner()
+    if owner then
+        for i = 1, MAX_ROWS do
+            local rf = rowFrames[i]
+            if rf == owner then
+                if rf.entry and rf:IsShown() then
+                    local onEnter = rf:GetScript("OnEnter")
+                    if onEnter then onEnter(rf) end
+                else
+                    GameTooltip:Hide()
+                end
+                break
+            end
+        end
+    end
+
     UpdateScrollbar(visibleCount, #currentRows)
-    local footerBarActive = (sessionBar and sessionBar:IsShown()) or (mobBar and mobBar:IsShown()) or (runsBar and runsBar:IsShown())
+    local ownExport = (sessionBar and sessionBar:IsShown()) or (runsBar and runsBar:IsShown())
+    if footExport then footExport:SetShown(not ownExport and #rawTableRows > 0) end
+    local footerBarActive = (sessionBar and sessionBar:IsShown())
+        or (mobBar and mobBar:IsShown())
+        or (runsBar and runsBar:IsShown())
     if hasScroll and not footerBarActive then
-        footLeft:SetText(ns.L.scrollHint:format(scrollOffset + 1, math.min(#currentRows, scrollOffset + visibleCount), #currentRows))
+        footLeft:SetText(
+            ns.L.scrollHint:format(scrollOffset + 1, math.min(#currentRows, scrollOffset + visibleCount), #currentRows)
+        )
     else
         footLeft:SetText("")
     end
 end
 
-local function ConfigureTable(topY, cols, dataRows)
+-- A table is identified by its column labels. Switching to another table starts with a clean sort and filter; a
+-- refresh of the same table keeps them.
+local function TableSignature(cols)
+    local parts = {}
+    for _, def in ipairs(cols or {}) do
+        parts[#parts + 1] = def.label or ""
+    end
+    return table.concat(parts, "|")
+end
+
+local function ResetTableState()
+    sortCol, sortDesc = nil, true
+    scrollOffset = 0
+    if tableFilterText ~= "" then
+        tableFilterText = ""
+        if tableSearchBox then
+            suppressSearchEvent = true
+            tableSearchBox:SetText("")
+            suppressSearchEvent = false
+        end
+    end
+end
+
+local function ConfigureTable(topY, cols, dataRows, emptyText)
+    local sig = TableSignature(cols)
+    if sig ~= currentTableSig then
+        currentTableSig = sig
+        ResetTableState()
+    end
     rawTableRows = dataRows or {}
     currentTableTop = topY
     currentTableCols = cols
+    currentEmptyText = emptyText
     ApplyTableFilterAndSort()
     RenderTableView()
 end
@@ -576,9 +704,7 @@ local function SetPeriodBar(mode)
         or (mode == "rates" and RATES_PERIODS)
         or (mode == "daily" and PERIODS)
         or nil
-    local cur = (mode == "wealth") and wealthPeriod
-        or (mode == "rates" and ratesPeriod)
-        or activePeriod
+    local cur = (mode == "wealth") and wealthPeriod or (mode == "rates" and ratesPeriod) or activePeriod
     for i = 1, 4 do
         local btn = periodButtons[i]
         local def = list and list[i]
@@ -601,13 +727,17 @@ end
 -- Tab Renderers
 ---------------------------------------------------------------------------
 local CONTENT_TOP = -(TITLE_H + TABS_H + BAR_H + 10)
-local KPI_H = 64
+local KPI_H = 36
+local SEARCH_W = 148
+local tableSearchWrap
 
 local function LayoutKpis(count)
     local n = count or currentKpiCount or 4
     currentKpiCount = n
-    local gap = 8
-    local w = math.floor((curW - 2 * PAD - (n - 1) * gap) / n)
+    local gap = 6
+    -- The filter box sits at the right end of the strip, so it never covers a column header.
+    local stripW = curW - 2 * PAD - SEARCH_W - gap
+    local w = math.floor((stripW - (n - 1) * gap) / n)
     for i = 1, 4 do
         local card = kpiCards[i]
         if i <= n then
@@ -616,10 +746,14 @@ local function LayoutKpis(count)
             card:SetSize(w, KPI_H)
         end
     end
+    if tableSearchWrap then
+        tableSearchWrap:ClearAllPoints()
+        tableSearchWrap:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -PAD, CONTENT_TOP - math.floor((KPI_H - 22) / 2))
+    end
 end
 
 local function WealthChartBoxHeight(chartTop)
-    local availH = curH - (-chartTop) - (FOOT_H + PAD)
+    local availH = curH - -chartTop - (FOOT_H + PAD)
     return math.max(112, math.min(CHART_H + 34, availH - 130))
 end
 
@@ -651,10 +785,14 @@ local function SampleGoldValue(s)
     if type(s.g) == "number" then return s.g end
     local sum = 0
     if type(s.c) == "table" then
-        for _, v in pairs(s.c) do sum = sum + (tonumber(v) or 0) end
+        for _, v in pairs(s.c) do
+            sum = sum + (tonumber(v) or 0)
+        end
         return sum
     end
-    for i = 2, #s do sum = sum + (tonumber(s[i]) or 0) end
+    for i = 2, #s do
+        sum = sum + (tonumber(s[i]) or 0)
+    end
     return sum
 end
 
@@ -668,16 +806,16 @@ local function NextSessionCategory(cur)
     local list = ns.SESSION_CATEGORIES or {}
     if not cur or cur == "" then return list[1] or "farming" end
     for i, c in ipairs(list) do
-        if c == cur then
-            return list[i + 1] or ""
-        end
+        if c == cur then return list[i + 1] or "" end
     end
     return ""
 end
 
 local function HistorySessionSnapshot(h)
     local goldTotal = 0
-    for _, v in pairs(h.gold or {}) do goldTotal = goldTotal + (tonumber(v) or 0) end
+    for _, v in pairs(h.gold or {}) do
+        goldTotal = goldTotal + (tonumber(v) or 0)
+    end
     return {
         scope = "history",
         id = h.id,
@@ -779,7 +917,7 @@ local function RenderRates()
     local fmtVal = isGold and ns.Money or fmt
     local fmtAxis = isGold and ShortMoney or fmt
     local fmtRate = function(r)
-        if not r then return ColorText("75695c", "--") end
+        if not r then return ColorText("8f8272", "--") end
         return ColorText(style.hex, (isGold and ns.Money(r) or fmt(r)) .. "/h")
     end
 
@@ -790,38 +928,73 @@ local function RenderRates()
     if histEntry then
         local nm = (histEntry.name and histEntry.name ~= "") and histEntry.name
             or date("%m-%d %H:%M", histEntry.started or histEntry.archived or 0)
-        scopeLabel = nm .. (histEntry.category and histEntry.category ~= "" and (" [" .. SessionCatLabel(histEntry.category) .. "]") or "")
+        scopeLabel = nm
+            .. (
+                histEntry.category
+                    and histEntry.category ~= ""
+                    and (" [" .. SessionCatLabel(histEntry.category) .. "]")
+                or ""
+            )
         UpdateSessionBar(histEntry, false, true)
     else
-        scopeLabel = L["period" .. ratesPeriod:gsub("^%l", string.upper)] or ratesPeriod
-        if ratesPeriod == "7d" then scopeLabel = L.period7d
-        elseif ratesPeriod == "30d" then scopeLabel = L.period30d
-        elseif ratesPeriod == "global" then scopeLabel = L.periodGlobal
-        elseif ratesPeriod == "session" then scopeLabel = L.periodSession end
-        UpdateSessionBar(ratesPeriod == "session" and ns.HasActiveSession and ns.HasActiveSession() and db.session or nil, false, false)
+        local scopeKey = ({
+            ["7d"] = "period7d",
+            ["30d"] = "period30d",
+            global = "periodGlobal",
+            session = "periodSession",
+            today = "periodToday",
+            all = "periodAll",
+        })[ratesPeriod]
+        scopeLabel = scopeKey and L[scopeKey] or ratesPeriod
+        UpdateSessionBar(
+            ratesPeriod == "session" and ns.HasActiveSession and ns.HasActiveSession() and db.session or nil,
+            false,
+            false
+        )
     end
 
     if histEntry or ratesPeriod == "global" or ratesPeriod == "session" then
         local snap = histEntry and HistorySessionSnapshot(histEntry)
-            or (M and M.Snapshot(ratesPeriod)) or {
-                scope = ratesPeriod, elapsed = 0, goldTotal = 0, goldByCat = {},
-                xp = 0, xpSources = {}, levels = 0, level = 0, xpCurrent = 0, xpMax = 0, xpRested = 0, maxLevel = 60,
-                honor = 0, honorSources = {}, hk = 0, pvpRank = 0, pvpRankPoints = 0, pvpRankThreshold = 0,
-                rep = 0, repFactions = {}, samples = {},
+            or (M and M.Snapshot(ratesPeriod))
+            or {
+                scope = ratesPeriod,
+                elapsed = 0,
+                goldTotal = 0,
+                goldByCat = {},
+                xp = 0,
+                xpSources = {},
+                levels = 0,
+                level = 0,
+                xpCurrent = 0,
+                xpMax = 0,
+                xpRested = 0,
+                maxLevel = 60,
+                honor = 0,
+                honorSources = {},
+                hk = 0,
+                pvpRank = 0,
+                pvpRankPoints = 0,
+                pvpRankThreshold = 0,
+                rep = 0,
+                repFactions = {},
+                samples = {},
             }
         local elapsed = snap.elapsed or 0
-        local rateOf = function(val)
-            return elapsed >= 60 and ((val or 0) / elapsed * 3600) or nil
-        end
+        local rateOf = function(val) return elapsed >= 60 and ((val or 0) / elapsed * 3600) or nil end
 
         -- Build cumulative curve from samples + live endpoint
         for _, s in ipairs(snap.samples or {}) do
             local t = (type(s) == "table" and (s.t or s[1])) or 0
             local v
-            if metric == "gold" then v = SampleGoldValue(s)
-            elseif metric == "xp" then v = s.xp or 0
-            elseif metric == "honor" then v = s.h or 0
-            else v = s.r or 0 end
+            if metric == "gold" then
+                v = SampleGoldValue(s)
+            elseif metric == "xp" then
+                v = s.xp or 0
+            elseif metric == "honor" then
+                v = s.h or 0
+            else
+                v = s.r or 0
+            end
             chartPts[#chartPts + 1] = { x = t, v = v, rate = t >= 60 and (v / t * 3600) or nil }
         end
         local curTotal = metric == "gold" and (snap.goldTotal or 0)
@@ -840,11 +1013,19 @@ local function RenderRates()
         end
 
         local curRate = rateOf(curTotal)
-        local expCopper = (histEntry and histEntry.expenses) or (ratesPeriod == "session" and db.session and db.session.expenses) or 0
+        local expCopper = (histEntry and histEntry.expenses)
+            or (ratesPeriod == "session" and db.session and db.session.expenses)
+            or 0
         local kpi2Sub = Duration(elapsed)
         if metric == "gold" and expCopper > 0 then
             local netVal = curTotal - expCopper
-            kpi2Sub = L.netProfit .. ": " .. SignedMoney(netVal) .. " · " .. L.sessionExpenses .. ": -" .. ShortMoney(expCopper)
+            kpi2Sub = L.netProfit
+                .. ": "
+                .. SignedMoney(netVal)
+                .. " · "
+                .. L.sessionExpenses
+                .. ": -"
+                .. ShortMoney(expCopper)
         end
         SetKpi(1, (L[style.labelKey] or metric) .. " / h", fmtRate(curRate), scopeLabel .. " · " .. Duration(elapsed))
         SetKpi(2, L.statsTotal, fmtVal(curTotal), kpi2Sub)
@@ -856,12 +1037,20 @@ local function RenderRates()
             end
             table.sort(catList, function(a, b) return a.v > b.v end)
             local topCat = catList[1]
-            SetKpi(3, L.statsCategory, topCat and (L[topCat.cat] or topCat.cat) or "--",
-                topCat and ns.Money(topCat.v) or "")
+            SetKpi(
+                3,
+                L.statsCategory,
+                topCat and (L[topCat.cat] or topCat.cat) or "--",
+                topCat and ns.Money(topCat.v) or ""
+            )
             local otherSnap = M and M.Snapshot(ratesPeriod == "global" and "session" or "global")
             local otherLbl = ratesPeriod == "global" and L.periodSession or L.periodGlobal
-            SetKpi(4, otherLbl, otherSnap and ns.Money(otherSnap.goldTotal or 0) or ns.Money(0),
-                otherSnap and Duration(otherSnap.elapsed or 0) or "")
+            SetKpi(
+                4,
+                otherLbl,
+                otherSnap and ns.Money(otherSnap.goldTotal or 0) or ns.Money(0),
+                otherSnap and Duration(otherSnap.elapsed or 0) or ""
+            )
 
             for _, entry in ipairs(catList) do
                 local share = curTotal > 0 and (entry.v / curTotal) or 0
@@ -889,11 +1078,22 @@ local function RenderRates()
             if not isMax and curRate and curRate > 0 and (snap.xpMax or 0) > 0 then
                 ttlStr = eta(math.max(0, snap.xpMax - (snap.xpCurrent or 0)) / curRate * 3600)
             end
-            local pct = (snap.xpMax and snap.xpMax > 0) and math.floor((snap.xpCurrent or 0) / snap.xpMax * 100 + 0.5) or 0
-            SetKpi(3, L.timeToLevel, ColorText(style.hex, ttlStr),
-                (snap.level or 0) > 0 and (L.levelLabel:format(snap.level) .. (pct > 0 and (" · " .. pct .. "%") or "")) or "")
-            SetKpi(4, L.restedXp, fmt(snap.xpRested or 0),
-                (snap.levels or 0) > 0 and L.levelsGained:format(snap.levels) or "")
+            local pct = (snap.xpMax and snap.xpMax > 0) and math.floor((snap.xpCurrent or 0) / snap.xpMax * 100 + 0.5)
+                or 0
+            SetKpi(
+                3,
+                L.timeToLevel,
+                ColorText(style.hex, ttlStr),
+                (snap.level or 0) > 0
+                        and (L.levelLabel:format(snap.level) .. (pct > 0 and (" · " .. pct .. "%") or ""))
+                    or ""
+            )
+            SetKpi(
+                4,
+                L.restedXp,
+                fmt(snap.xpRested or 0),
+                (snap.levels or 0) > 0 and L.levelsGained:format(snap.levels) or ""
+            )
 
             local src = snap.xpSources or {}
             for _, pair in ipairs({ { "mob", L.srcMobs }, { "quest", L.srcQuests }, { "other", L.srcOther } }) do
@@ -901,8 +1101,14 @@ local function RenderRates()
                 if v > 0 then
                     local share = curTotal > 0 and (v / curTotal) or 0
                     rows[#rows + 1] = {
-                        barShare = share, barColor = style.color,
-                        cells = { pair[2], fmt(v), fmtRate(rateOf(v)), ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))) },
+                        barShare = share,
+                        barColor = style.color,
+                        cells = {
+                            pair[2],
+                            fmt(v),
+                            fmtRate(rateOf(v)),
+                            ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))),
+                        },
                     }
                 end
             end
@@ -916,10 +1122,14 @@ local function RenderRates()
             local hkRate = rateOf(snap.hk or 0)
             SetKpi(3, L.honorableKills, tostring(snap.hk or 0), hkRate and (fmt(hkRate) .. "/h") or "")
             local rankSub = (snap.pvpRankThreshold or 0) > 0
-                and ("%s / %s"):format(fmt(snap.pvpRankPoints or 0), fmt(snap.pvpRankThreshold))
+                    and ("%s / %s"):format(fmt(snap.pvpRankPoints or 0), fmt(snap.pvpRankThreshold))
                 or ""
-            SetKpi(4, L.pvpRankLabel:format(snap.pvpRank or 0),
-                (snap.pvpRank or 0) > 0 and tostring(snap.pvpRank) or "--", rankSub)
+            SetKpi(
+                4,
+                L.pvpRankLabel:format(snap.pvpRank or 0),
+                (snap.pvpRank or 0) > 0 and tostring(snap.pvpRank) or "--",
+                rankSub
+            )
 
             local src = snap.honorSources or {}
             for _, pair in ipairs({ { "hk", L.honorableKills }, { "bonus", L.srcHonorBonus }, { "other", L.srcOther } }) do
@@ -927,8 +1137,14 @@ local function RenderRates()
                 if v > 0 then
                     local share = curTotal > 0 and (v / curTotal) or 0
                     rows[#rows + 1] = {
-                        barShare = share, barColor = style.color,
-                        cells = { pair[2], fmt(v), fmtRate(rateOf(v)), ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))) },
+                        barShare = share,
+                        barColor = style.color,
+                        cells = {
+                            pair[2],
+                            fmt(v),
+                            fmtRate(rateOf(v)),
+                            ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))),
+                        },
                     }
                 end
             end
@@ -941,8 +1157,12 @@ local function RenderRates()
         else -- rep
             local facs = M and M.SortedFactions(snap.repFactions) or {}
             local topF = facs[1]
-            SetKpi(3, L.statsFaction, topF and (topF.name or "--") or "--",
-                topF and ((topF.standing or "") .. (topF.gained and (" · +" .. fmt(topF.gained)) or "")) or "")
+            SetKpi(
+                3,
+                L.statsFaction,
+                topF and (topF.name or "--") or "--",
+                topF and ((topF.standing or "") .. (topF.gained and (" · +" .. fmt(topF.gained)) or "")) or ""
+            )
             local topEta = "--"
             if topF and M then
                 local _, rem = M.FactionProgress(topF)
@@ -957,7 +1177,8 @@ local function RenderRates()
                 local _, rem = M.FactionProgress(f)
                 local fEta = (rem > 0 and fr and fr > 0) and eta(rem / fr * 3600) or "--"
                 rows[#rows + 1] = {
-                    barShare = share, barColor = style.color,
+                    barShare = share,
+                    barColor = style.color,
                     cells = {
                         f.name or "?",
                         ColorText("a8998a", f.standing or ""),
@@ -1000,9 +1221,7 @@ local function RenderRates()
         local cutoffKey = PeriodCutoffs(ratesPeriod)
         local dayKeys = {}
         for dayKey, d in pairs(db.daily or {}) do
-            if type(d) == "table" and (not cutoffKey or dayKey >= cutoffKey) then
-                dayKeys[#dayKeys + 1] = dayKey
-            end
+            if type(d) == "table" and (not cutoffKey or dayKey >= cutoffKey) then dayKeys[#dayKeys + 1] = dayKey end
         end
         table.sort(dayKeys)
 
@@ -1012,7 +1231,9 @@ local function RenderRates()
             local dt = d.activeTime or 0
             local dv = 0
             if metric == "gold" then
-                for _, lb in pairs(d.loot or {}) do dv = dv + (lb.v or 0) end
+                for _, lb in pairs(d.loot or {}) do
+                    dv = dv + (lb.v or 0)
+                end
             elseif metric == "xp" then
                 dv = d.xp or 0
             elseif metric == "honor" then
@@ -1035,7 +1256,7 @@ local function RenderRates()
             SetKpi(4, L.honorableKills, tostring(sumHK), "")
         else
             local avgDay = #dayKeys > 0 and (sumVal / #dayKeys) or 0
-            SetKpi(4, L.statsDay .. " Ø", fmtVal(avgDay), "")
+            SetKpi(4, L.avgPrefix .. " " .. L.statsDay, fmtVal(avgDay), "")
         end
 
         -- Newest day first in the table
@@ -1049,7 +1270,7 @@ local function RenderRates()
                 cells = {
                     pt.label,
                     fmtVal(pt.v),
-                    dt > 0 and Duration(dt) or ColorText("75695c", "--"),
+                    dt > 0 and Duration(dt) or ColorText("8f8272", "--"),
                     fmtRate(pt.rate),
                 },
             }
@@ -1110,15 +1331,18 @@ local function RenderOverview()
 
     SetKpi(1, L.accountTotal, ns.Money(accTotal), L.period24h .. ": " .. SignedMoney(dDay))
     SetKpi(2, L.lootTotal, ns.Money(p.lootTotal), L.vendorGuaranteed .. ": " .. ns.Money(p.vendorTotal))
-    SetKpi(3, L.net, SignedMoney(p.income - p.expense), ColorText("4ce64c", "+" .. ShortMoney(p.income)) .. " / " .. ColorText("f05454", "-" .. ShortMoney(p.expense)))
+    SetKpi(
+        3,
+        L.net,
+        SignedMoney(p.income - p.expense),
+        ColorText("4ce64c", "+" .. ShortMoney(p.income)) .. " / " .. ColorText("f05454", "-" .. ShortMoney(p.expense))
+    )
     SetKpi(4, L.ahSales, ns.Money(p.ah.net), L.salesCount:format(p.ah.sales))
 
     local list = {}
     local catEntries = {}
     for cat, v in pairs(p.lootByCat or {}) do
-        if v > 0 then
-            catEntries[#catEntries + 1] = { cat = cat, v = v }
-        end
+        if v > 0 then catEntries[#catEntries + 1] = { cat = cat, v = v } end
     end
     table.sort(catEntries, function(a, b)
         if a.v ~= b.v then return a.v > b.v end
@@ -1135,7 +1359,12 @@ local function RenderOverview()
         local share = p.lootTotal > 0 and (v / p.lootTotal) or 0
         local meta = ns.CategoryMeta and ns.CategoryMeta(cat)
         list[#list + 1] = {
-            cells = { (L[cat] or cat), ColorText("a8998a", L.lootLabel or L.loot), ns.Money(v), ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))) },
+            cells = {
+                (L[cat] or cat),
+                ColorText("a8998a", L.lootLabel or L.loot),
+                ns.Money(v),
+                ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))),
+            },
             barShare = share,
             barColor = meta and meta.color or nil,
         }
@@ -1144,34 +1373,60 @@ local function RenderOverview()
         list[#list + 1] = { isSection = true, cells = { ColorText("ffd100", L.secOverviewCashflow), "", "", "" } }
     end
     for _, pair in ipairs({
-        { "ah", L.cfAh }, { "dungeon", L.cfDungeon }, { "loot", L.cfLoot }, { "quest", L.cfQuest },
-        { "vendor", L.cfVendor }, { "trade", L.cfTrade }, { "mail", L.cfMail }, { "other", L.cfOther },
+        { "ah", L.cfAh },
+        { "dungeon", L.cfDungeon },
+        { "loot", L.cfLoot },
+        { "quest", L.cfQuest },
+        { "vendor", L.cfVendor },
+        { "trade", L.cfTrade },
+        { "mail", L.cfMail },
+        { "other", L.cfOther },
     }) do
         local v = p.incomeByKind[pair[1]] or 0
         if v > 0 then
             local share = p.income > 0 and (v / p.income) or 0
             list[#list + 1] = {
-                cells = { pair[2], ColorText("4ce64c", L.income), ColorText("4ce64c", "+" .. ns.Money(v)), ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))) },
-                barShare = share, barColor = { 0.25, 0.75, 0.30 },
+                cells = {
+                    pair[2],
+                    ColorText("4ce64c", L.income),
+                    ColorText("4ce64c", "+" .. ns.Money(v)),
+                    ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))),
+                },
+                barShare = share,
+                barColor = { 0.25, 0.75, 0.30 },
             }
         end
     end
     for _, pair in ipairs({
-        { "repair", L.cfRepair }, { "ahBuy", L.cfAhBuy }, { "ahDeposit", L.cfAhDeposit },
-        { "vendor", L.cfVendorBuy }, { "taxi", L.cfTaxi }, { "trainer", L.cfTrainer },
-        { "mail", L.cfMailOut }, { "trade", L.cfTradeOut }, { "other", L.cfOtherOut },
+        { "repair", L.cfRepair },
+        { "ahBuy", L.cfAhBuy },
+        { "ahDeposit", L.cfAhDeposit },
+        { "vendor", L.cfVendorBuy },
+        { "taxi", L.cfTaxi },
+        { "trainer", L.cfTrainer },
+        { "mail", L.cfMailOut },
+        { "trade", L.cfTradeOut },
+        { "other", L.cfOtherOut },
     }) do
         local v = p.expenseByKind[pair[1]] or 0
         if v > 0 then
             local share = p.expense > 0 and (v / p.expense) or 0
             list[#list + 1] = {
-                cells = { pair[2], ColorText("f05454", L.expense), ColorText("f05454", "-" .. ns.Money(v)), ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))) },
-                barShare = share, barColor = { 0.85, 0.28, 0.28 },
+                cells = {
+                    pair[2],
+                    ColorText("f05454", L.expense),
+                    ColorText("f05454", "-" .. ns.Money(v)),
+                    ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))),
+                },
+                barShare = share,
+                barColor = { 0.85, 0.28, 0.28 },
             }
         end
     end
     local items = {}
-    for _, it in pairs(p.items) do items[#items + 1] = it end
+    for _, it in pairs(p.items) do
+        items[#items + 1] = it
+    end
     table.sort(items, function(a, b) return a.v > b.v end)
     if #items > 0 then
         list[#list + 1] = { isSection = true, cells = { ColorText("ffd100", L.secOverviewTopItems), "", "", "" } }
@@ -1181,7 +1436,12 @@ local function RenderOverview()
         local share = p.lootTotal > 0 and (it.v / p.lootTotal) or 0
         list[#list + 1] = {
             itemID = it.id,
-            cells = { ItemText(it.id, it.name, it.q) .. ColorText("a8998a", " x" .. tostring(it.n)), L[it.cat] or "", ns.Money(it.v), ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))) },
+            cells = {
+                ItemText(it.id, it.name, it.q) .. ColorText("a8998a", " x" .. tostring(it.n)),
+                L[it.cat] or "",
+                ns.Money(it.v),
+                ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))),
+            },
         }
     end
 
@@ -1217,12 +1477,13 @@ local function RenderWealth()
     local sub1
     if selectedEntry then
         local pct = total > 0 and math.floor((curVal / total) * 100 + 0.5) or 0
-        sub1 = (selectedEntry.realm and selectedEntry.realm ~= "")
-            and (("%d%% · %s"):format(pct, selectedEntry.realm))
+        sub1 = (selectedEntry.realm and selectedEntry.realm ~= "") and (("%d%% · %s"):format(pct, selectedEntry.realm))
             or ("%d%%"):format(pct)
     else
         local charCount = 0
-        for _ in pairs(db.wealth.chars or {}) do charCount = charCount + 1 end
+        for _ in pairs(db.wealth.chars or {}) do
+            charCount = charCount + 1
+        end
         sub1 = bankMoney > 0 and (L.accountBank .. ": " .. ShortMoney(bankMoney)) or L.charsCount:format(charCount)
         if transitTotal > 0 then sub1 = sub1 .. " · +" .. ShortMoney(transitTotal) end
     end
@@ -1245,7 +1506,14 @@ local function RenderWealth()
     local chars = {}
     for key, c in pairs(db.wealth.chars or {}) do
         if type(c) == "table" then
-            chars[#chars + 1] = { key = key, name = c.name or key, realm = c.realm or "", class = c.class, money = c.money or 0, history = c.history }
+            chars[#chars + 1] = {
+                key = key,
+                name = c.name or key,
+                realm = c.realm or "",
+                class = c.class,
+                money = c.money or 0,
+                history = c.history,
+            }
         end
     end
     table.sort(chars, function(a, b)
@@ -1267,17 +1535,35 @@ local function RenderWealth()
                 Stats.Refresh()
             end,
             barShare = share,
-            cells = { nameTxt, ns.Money(c.money), ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))), SignedMoney(cd24), SignedMoney(cd7) },
+            cells = {
+                nameTxt,
+                ns.Money(c.money),
+                ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))),
+                SignedMoney(cd24),
+                SignedMoney(cd7),
+            },
         }
     end
     if bankMoney > 0 then
         list[#list + 1] = {
-            cells = { ColorText("ffd100", L.accountBank), ns.Money(bankMoney), ColorText("a8998a", total > 0 and ("%d%%"):format(math.floor(bankMoney / total * 100 + 0.5)) or ""), "", "" },
+            cells = {
+                ColorText("ffd100", L.accountBank),
+                ns.Money(bankMoney),
+                ColorText("a8998a", total > 0 and ("%d%%"):format(math.floor(bankMoney / total * 100 + 0.5)) or ""),
+                "",
+                "",
+            },
         }
     end
     for _, tr in ipairs(db.wealth.transit or {}) do
         list[#list + 1] = {
-            cells = { ColorText("7fa7e0", L.inTransit .. ": " .. (tr.from or "?") .. " -> " .. (tr.to or "?")), ns.Money(tr.amount or 0), "", "", "" },
+            cells = {
+                ColorText("7fa7e0", L.inTransit .. ": " .. (tr.from or "?") .. " -> " .. (tr.to or "?")),
+                ns.Money(tr.amount or 0),
+                "",
+                "",
+                "",
+            },
         }
     end
 
@@ -1294,9 +1580,7 @@ local function BuildRunTooltip(r)
     return function()
         local L = ns.L
         GameTooltip:SetText(r.instance or "?", 1, 0.82, 0)
-        if r.difficulty and r.difficulty ~= "" then
-            GameTooltip:AddLine(r.difficulty, 0.75, 0.75, 0.75)
-        end
+        if r.difficulty and r.difficulty ~= "" then GameTooltip:AddLine(r.difficulty, 0.75, 0.75, 0.75) end
         GameTooltip:AddDoubleLine(L.coins, ns.Money(r.coin or 0), 0.85, 0.85, 0.85, 1, 1, 1)
         GameTooltip:AddDoubleLine(L.lootTotal, ns.Money(r.lootValue or 0), 0.85, 0.85, 0.85, 1, 1, 1)
         local items = {}
@@ -1304,7 +1588,9 @@ local function BuildRunTooltip(r)
             if #r.items > 0 then
                 items = r.items
             else
-                for _, it in pairs(r.items) do items[#items + 1] = it end
+                for _, it in pairs(r.items) do
+                    items[#items + 1] = it
+                end
                 table.sort(items, function(a, b) return (a.value or 0) > (b.value or 0) end)
             end
         end
@@ -1313,8 +1599,16 @@ local function BuildRunTooltip(r)
             for idx = 1, math.min(#items, 8) do
                 local it = items[idx]
                 local qty = (it.count and it.count > 1) and (" x" .. tostring(it.count)) or ""
-                GameTooltip:AddDoubleLine(ItemText(it.id, it.name, it.quality) .. ColorText("a8998a", qty),
-                    ns.Money(it.value or 0), 1, 1, 1, 1, 1, 1)
+                GameTooltip:AddDoubleLine(
+                    ItemText(it.id, it.name, it.quality) .. ColorText("a8998a", qty),
+                    ns.Money(it.value or 0),
+                    1,
+                    1,
+                    1,
+                    1,
+                    1,
+                    1
+                )
             end
         end
     end
@@ -1352,51 +1646,11 @@ local function UpdateMobBar(shown, isDetail)
     mobBar:Show()
 end
 
-local function FormatMobRate(val)
-    if not val or val <= 0 then return "0" end
-    if val >= 10 then return ("%.1f"):format(val) end
-    return ("%.2f"):format(val)
-end
-
-local function MobKindTag(kind)
-    local L = ns.L
-    if kind == "skinning" then return L.skinning end
-    if kind == "pickpocket" then return L.pickpocket end
-    if kind == "engineering" then return L.engineering end
-    if kind == "object" then return L.trackerObject end
-    if kind == "container" then return L.trackerContainer end
-    return nil
-end
+-- The loot tracker's formatting and tooltip are shared with the floating window (StatsWidgets).
+local FormatMobRate, MobKindTag = UI.FormatRate, UI.KindTag
 
 local function BuildMobTooltip(m)
-    return function()
-        local L = ns.L
-        GameTooltip:SetText(m.name or "?", 1, 0.82, 0)
-        local tag = MobKindTag(m.kind)
-        if tag then GameTooltip:AddLine(tag, 0.55, 0.78, 1) end
-        if m.zone and m.zone ~= "" then
-            GameTooltip:AddDoubleLine(L.statsZone, m.zone, 0.75, 0.75, 0.75, 0.95, 0.92, 0.87)
-        end
-        GameTooltip:AddDoubleLine(L.trackerKills, tostring(m.kills or 0), 0.75, 0.75, 0.75, 1, 1, 1)
-        GameTooltip:AddDoubleLine(L.statsTotal, ns.Money(m.val or 0), 0.75, 0.75, 0.75, 1, 0.82, 0)
-        GameTooltip:AddDoubleLine(L.trackerAvgKill, ns.Money(m.avgPerKill or 0), 0.75, 0.75, 0.75, 1, 1, 1)
-        if (m.coin or 0) > 0 then
-            GameTooltip:AddDoubleLine(L.coins, ns.Money(m.coin), 0.75, 0.75, 0.75, 1, 1, 1)
-        end
-        local items = m.itemList or {}
-        if #items > 0 then
-            local kills = (m.kills and m.kills > 0) and m.kills or 1
-            GameTooltip:AddLine(" ")
-            for idx = 1, math.min(#items, 10) do
-                local it = items[idx]
-                local qty = (" x%d (%s/k)"):format(it.n or 0, FormatMobRate((it.n or 0) / kills))
-                GameTooltip:AddDoubleLine(ItemText(it.id, it.name, it.q) .. ColorText("a8998a", qty),
-                    ns.Money(it.v or 0), 1, 1, 1, 1, 1, 1)
-            end
-        end
-        GameTooltip:AddLine(" ")
-        GameTooltip:AddLine(L.trackerMobHint, 0.6, 0.6, 0.6)
-    end
+    return function() UI.FillMobTooltip(m, { extended = true, items = 10, hint = ns.L.trackerMobHint }) end
 end
 
 local function RenderLoot()
@@ -1409,19 +1663,22 @@ local function RenderLoot()
     SetPeriodBar("daily")
     LayoutKpis(4)
     local view = subView.loot or "items"
-    SetSubButtons({
-        { key = "items", label = L.subTopItems },
-        { key = "mobs", label = L.subMobs },
-        { key = "zones", label = L.subZones },
-        { key = "runs", label = L.subRuns },
-        { key = "drops", label = L.subDrops },
-        { key = "sessions", label = L.subSessions },
-    }, view, function(k)
-        subView.loot = k
-        if k ~= "mobs" then selectedMobKey = nil end
-    end)
+    SetSubButtons(
+        {
+            { key = "items", label = L.subTopItems },
+            { key = "mobs", label = L.subMobs },
+            { key = "zones", label = L.subZones },
+            { key = "runs", label = L.subRuns },
+            { key = "drops", label = L.subDrops },
+            { key = "sessions", label = L.subSessions },
+        },
+        view,
+        function(k)
+            subView.loot = k
+            if k ~= "mobs" then selectedMobKey = nil end
+        end
+    )
 
-    local p = AggregatePeriod(activePeriod)
     local cutoffDay, cutoffTs = PeriodCutoffs(activePeriod)
 
     local list = {}
@@ -1438,24 +1695,53 @@ local function RenderLoot()
         local detailMob = nil
         if selectedMobKey then
             for _, m in ipairs(mobs) do
-                if m.key == selectedMobKey then detailMob = m break end
+                if m.key == selectedMobKey then
+                    detailMob = m
+                    break
+                end
             end
             if not detailMob then selectedMobKey = nil end
         end
 
         if detailMob then
             local kills = (detailMob.kills and detailMob.kills > 0) and detailMob.kills or 1
-            SetKpi(1, detailMob.name or "?", tostring(detailMob.kills or 0) .. " " .. L.trackerKills, detailMob.zone or "")
-            SetKpi(2, L.statsTotal, ns.Money(detailMob.val or 0), L.trackerAvgKill .. ": " .. ns.Money(detailMob.avgPerKill or 0))
-            SetKpi(3, L.coins, ns.Money(detailMob.coin or 0), L.vendorGuaranteed .. ": " .. ns.Money(detailMob.vval or 0))
-            SetKpi(4, L.trackerItemsVal, ns.Money(detailMob.itemVal or 0), tostring(#(detailMob.itemList or {})) .. " " .. L.statsItem)
+            SetKpi(
+                1,
+                UI.MobTitle(detailMob),
+                tostring(detailMob.kills or 0) .. " " .. L.trackerKills,
+                detailMob.zone or ""
+            )
+            SetKpi(
+                2,
+                L.statsTotal,
+                ns.Money(detailMob.val or 0),
+                L.trackerAvgKill .. ": " .. ns.Money(detailMob.avgPerKill or 0)
+            )
+            SetKpi(
+                3,
+                L.coins,
+                ns.Money(detailMob.coin or 0),
+                L.vendorGuaranteed .. ": " .. ns.Money(detailMob.vval or 0)
+            )
+            SetKpi(
+                4,
+                L.trackerItemsVal,
+                ns.Money(detailMob.itemVal or 0),
+                tostring(#(detailMob.itemList or {})) .. " " .. L.statsItem
+            )
 
             if (detailMob.coin or 0) > 0 then
+                local coinPerKill = (detailMob.coin or 0) / kills
                 list[#list + 1] = {
+                    onTooltip = function()
+                        GameTooltip:SetText(L.coins, 1, 0.82, 0)
+                        GameTooltip:AddDoubleLine(L.coinPerKill, ns.Money(coinPerKill), 0.75, 0.75, 0.75, 1, 1, 1)
+                    end,
                     cells = {
-                        ("|TInterface\\Icons\\INV_Misc_Coin_01:15:15:0:0:64:64:4:60:4:60|t ") .. ColorText("ffd100", L.coins),
+                        "|TInterface\\Icons\\INV_Misc_Coin_01:15:15:0:0:64:64:4:60:4:60|t "
+                            .. ColorText("ffd100", L.coins),
                         "-",
-                        ns.Money((detailMob.coin or 0) / kills),
+                        "-",
                         ns.Money(detailMob.coin or 0),
                         ColorText("a8998a", ns.Money(detailMob.coin or 0)),
                     },
@@ -1487,16 +1773,28 @@ local function RenderLoot()
 
         local topMob = mobs[1]
         SetKpi(1, L.lootTotal, ns.Money(summary.totalValue), L.coins .. ": " .. ns.Money(summary.totalCoin))
-        SetKpi(2, L.trackerKills, tostring(summary.totalKills), L.trackerUniqueMobs .. ": " .. tostring(summary.uniqueMobs))
-        SetKpi(3, L.trackerAvgKill,
-            summary.totalKills > 0 and ns.Money(summary.totalValue / summary.totalKills) or ColorText("75695c", "--"),
-            L.vendorGuaranteed .. ": " .. ns.Money(summary.totalVendor))
-        SetKpi(4, L.trackerTopMob, topMob and topMob.name or ColorText("75695c", "--"),
-            topMob and ns.Money(topMob.val) or "")
+        SetKpi(
+            2,
+            L.trackerKills,
+            tostring(summary.totalKills),
+            L.kpiKillsHelp .. "\n" .. L.trackerUniqueMobs .. ": " .. tostring(summary.uniqueMobs)
+        )
+        SetKpi(
+            3,
+            L.trackerAvgKill,
+            summary.totalKills > 0 and ns.Money(summary.totalValue / summary.totalKills) or ColorText("8f8272", "--"),
+            L.vendorGuaranteed .. ": " .. ns.Money(summary.totalVendor)
+        )
+        SetKpi(
+            4,
+            L.trackerTopMob,
+            topMob and UI.MobTitle(topMob) or ColorText("8f8272", "--"),
+            topMob and ns.Money(topMob.val) or ""
+        )
 
         for _, m in ipairs(mobs) do
             local tag = MobKindTag(m.kind)
-            local nameCell = m.name or "?"
+            local nameCell = UI.MobTitle(m)
             if tag then nameCell = nameCell .. " " .. ColorText("66b8ff", "[" .. tag .. "]") end
             local share = summary.totalValue > 0 and ((m.val or 0) / summary.totalValue) or 0
             list[#list + 1] = {
@@ -1510,8 +1808,8 @@ local function RenderLoot()
                 cells = {
                     nameCell,
                     tostring(m.kills or 0),
-                    (m.coin or 0) > 0 and ns.Money(m.coin) or ColorText("75695c", "-"),
-                    (m.itemVal or 0) > 0 and ns.Money(m.itemVal) or ColorText("75695c", "-"),
+                    (m.coin or 0) > 0 and ns.Money(m.coin) or ColorText("8f8272", "-"),
+                    (m.itemVal or 0) > 0 and ns.Money(m.itemVal) or ColorText("8f8272", "-"),
                     ns.Money(m.val or 0),
                     ns.Money(m.avgPerKill or 0),
                 },
@@ -1525,34 +1823,38 @@ local function RenderLoot()
             { label = L.trackerItemsVal, w = 0.14, align = "RIGHT" },
             { label = L.statsTotal, w = 0.15, align = "RIGHT" },
             { label = L.trackerAvgKill, w = 0.15, align = "RIGHT" },
-        }, list)
+        }, list, L.emptyMobs)
         footLeft:SetText("")
         return
     end
 
+    local p = AggregatePeriod(activePeriod)
     local filteredRuns = {}
     if db.activeRun and (db.activeRun.started or 0) >= cutoffTs then
         local ar = db.activeRun
         local arTotal = (ar.coin or 0) + (ar.lootValue or 0)
         local arElapsed = math.max(0, time() - (ar.started or time()))
         filteredRuns[#filteredRuns + 1] = {
-            started = ar.started, elapsed = arElapsed, instance = ar.instance, difficulty = ar.difficulty,
-            coin = ar.coin, lootValue = ar.lootValue, total = arTotal, items = ar.items, isActive = true,
+            started = ar.started,
+            elapsed = arElapsed,
+            instance = ar.instance,
+            difficulty = ar.difficulty,
+            coin = ar.coin,
+            lootValue = ar.lootValue,
+            total = arTotal,
+            items = ar.items,
+            isActive = true,
         }
     end
     for i = #(db.runs or {}), 1, -1 do
         local r = db.runs[i]
-        if r and (r.started or 0) >= cutoffTs then
-            filteredRuns[#filteredRuns + 1] = r
-        end
+        if r and (r.started or 0) >= cutoffTs then filteredRuns[#filteredRuns + 1] = r end
     end
 
     local filteredDrops = {}
     for i = #(db.drops or {}), 1, -1 do
         local dr = db.drops[i]
-        if dr and (dr.t or 0) >= cutoffTs then
-            filteredDrops[#filteredDrops + 1] = dr
-        end
+        if dr and (dr.t or 0) >= cutoffTs then filteredDrops[#filteredDrops + 1] = dr end
     end
 
     SetKpi(1, L.lootTotal, ns.Money(p.lootTotal), L.statsDays .. ": " .. tostring(p.days))
@@ -1562,12 +1864,20 @@ local function RenderLoot()
 
     if view == "items" then
         local items = {}
-        for _, it in pairs(p.items) do items[#items + 1] = it end
+        for _, it in pairs(p.items) do
+            items[#items + 1] = it
+        end
         table.sort(items, function(a, b) return a.v > b.v end)
         for _, it in ipairs(items) do
             list[#list + 1] = {
                 itemID = it.id,
-                cells = { ItemText(it.id, it.name, it.q), L[it.cat] or "", tostring(it.n), ns.Money(it.v), ColorText("a8998a", ns.Money(it.vv)) },
+                cells = {
+                    ItemText(it.id, it.name, it.q),
+                    L[it.cat] or "",
+                    tostring(it.n),
+                    ns.Money(it.v),
+                    ColorText("a8998a", ns.Money(it.vv)),
+                },
             }
         end
         ConfigureTable(tableTop, {
@@ -1579,14 +1889,22 @@ local function RenderLoot()
         }, list)
     elseif view == "zones" then
         local zones = {}
-        for _, z in pairs(p.zones) do zones[#zones + 1] = z end
+        for _, z in pairs(p.zones) do
+            zones[#zones + 1] = z
+        end
         table.sort(zones, function(a, b) return a.v > b.v end)
         for _, z in ipairs(zones) do
-            local gph = (z.t >= 60) and ns.Money(z.v / z.t * 3600) or ColorText("75695c", "--")
+            local gph = (z.t >= 60) and ns.Money(z.v / z.t * 3600) or ColorText("8f8272", "--")
             local share = p.lootTotal > 0 and (z.v / p.lootTotal) or 0
             list[#list + 1] = {
                 barShare = share,
-                cells = { z.zone, ns.Money(z.v), z.c > 0 and ns.Money(z.c) or ColorText("75695c", "-"), z.t > 0 and Duration(z.t) or ColorText("75695c", "-"), gph },
+                cells = {
+                    z.zone,
+                    ns.Money(z.v),
+                    z.c > 0 and ns.Money(z.c) or ColorText("8f8272", "-"),
+                    z.t > 0 and Duration(z.t) or ColorText("8f8272", "-"),
+                    gph,
+                },
             }
         end
         ConfigureTable(tableTop, {
@@ -1603,12 +1921,19 @@ local function RenderLoot()
             if lo.nextHourIn > 0 then
                 subTxt = subTxt .. " · " .. L.lockoutsNextFree:format(Duration(lo.nextHourIn))
             end
-            SetKpi(3, L.lockoutsLabel,
-                ColorText(lo.hourly >= lo.hourlyLimit and "f05454" or "ffd100", L.lockoutsHourly:format(lo.hourly, lo.hourlyLimit)),
-                subTxt)
+            SetKpi(
+                3,
+                L.lockoutsLabel,
+                ColorText(
+                    lo.hourly >= lo.hourlyLimit and "f05454" or "ffd100",
+                    L.lockoutsHourly:format(lo.hourly, lo.hourlyLimit)
+                ),
+                subTxt
+            )
         end
         for _, r in ipairs(filteredRuns) do
-            local gph = (r.elapsed and r.elapsed >= 60) and ns.Money((r.total or 0) / r.elapsed * 3600) or ColorText("75695c", "--")
+            local gph = (r.elapsed and r.elapsed >= 60) and ns.Money((r.total or 0) / r.elapsed * 3600)
+                or ColorText("8f8272", "--")
             local instName = r.instance or "?"
             if r.difficulty and r.difficulty ~= "" then
                 instName = instName .. ColorText("a8998a", " (" .. r.difficulty .. ")")
@@ -1618,7 +1943,13 @@ local function RenderLoot()
             end
             list[#list + 1] = {
                 onTooltip = BuildRunTooltip(r),
-                cells = { ColorText("a8998a", date("%m-%d %H:%M", r.started or 0)), instName, Duration(r.elapsed), ns.Money(r.total or 0), gph },
+                cells = {
+                    ColorText("a8998a", date("%m-%d %H:%M", r.started or 0)),
+                    instName,
+                    Duration(r.elapsed),
+                    ns.Money(r.total or 0),
+                    gph,
+                },
             }
         end
         if runsBar then
@@ -1637,7 +1968,13 @@ local function RenderLoot()
             local qty = (dr.count and dr.count > 1) and ColorText("a8998a", " x" .. tostring(dr.count)) or ""
             list[#list + 1] = {
                 itemID = dr.id,
-                cells = { ColorText("a8998a", date("%m-%d %H:%M", dr.t or 0)), ItemText(dr.id, dr.name, dr.quality) .. qty, dr.zone or "?", ColorText("a8998a", dr.char or ""), ns.Money(dr.value or 0) },
+                cells = {
+                    ColorText("a8998a", date("%m-%d %H:%M", dr.t or 0)),
+                    ItemText(dr.id, dr.name, dr.quality) .. qty,
+                    dr.zone or "?",
+                    ColorText("a8998a", dr.char or ""),
+                    ns.Money(dr.value or 0),
+                },
             }
         end
         ConfigureTable(tableTop, {
@@ -1648,17 +1985,23 @@ local function RenderLoot()
             { label = L.statsValue, w = 0.17, align = "RIGHT" },
         }, list)
     else
-        local fmt = ns.Metrics and ns.Metrics.FormatCompact or function(v) return tostring(math.floor((v or 0) + 0.5)) end
+        local fmt = ns.Metrics and ns.Metrics.FormatCompact
+            or function(v) return tostring(math.floor((v or 0) + 0.5)) end
         local selectedEntry = nil
         for i = #(db.history or {}), 1, -1 do
             local h = db.history[i]
             local ts = h and (h.started or h.archived or 0) or 0
             if h and ts >= cutoffTs then
                 local tot = 0
-                for _, v in pairs(h.gold or {}) do tot = tot + v end
-                local gph = (h.elapsed and h.elapsed >= 60) and ns.Money(tot / h.elapsed * 3600) or ColorText("75695c", "--")
+                for _, v in pairs(h.gold or {}) do
+                    tot = tot + v
+                end
+                local gph = (h.elapsed and h.elapsed >= 60) and ns.Money(tot / h.elapsed * 3600)
+                    or ColorText("8f8272", "--")
                 local zNames = {}
-                for zn in pairs(h.zones or {}) do zNames[#zNames + 1] = zn end
+                for zn in pairs(h.zones or {}) do
+                    zNames[#zNames + 1] = zn
+                end
                 table.sort(zNames)
                 local zoneStr = #zNames > 0 and table.concat(zNames, ", ") or ""
                 local namePart
@@ -1666,16 +2009,22 @@ local function RenderLoot()
                     namePart = ColorText("ffd100", h.name)
                     if zoneStr ~= "" then namePart = namePart .. ColorText("a8998a", " · " .. zoneStr) end
                 else
-                    namePart = zoneStr ~= "" and zoneStr or ColorText("75695c", "-")
+                    namePart = zoneStr ~= "" and zoneStr or ColorText("8f8272", "-")
                 end
                 if h.category and h.category ~= "" then
                     namePart = ColorText("66b8ff", "[" .. SessionCatLabel(h.category) .. "] ") .. namePart
                 end
                 local mParts = {}
-                if (h.xp or 0) > 0 then mParts[#mParts + 1] = ColorText("b87aff", fmt(h.xp) .. " " .. L.metricXpShort) end
-                if (h.honor or 0) > 0 then mParts[#mParts + 1] = ColorText("f05454", fmt(h.honor) .. " " .. L.metricHonorShort) end
-                if (h.rep or 0) > 0 then mParts[#mParts + 1] = ColorText("42d4ba", fmt(h.rep) .. " " .. L.metricRepShort) end
-                local metricsStr = #mParts > 0 and table.concat(mParts, " ") or ColorText("75695c", "-")
+                if (h.xp or 0) > 0 then
+                    mParts[#mParts + 1] = ColorText("b87aff", fmt(h.xp) .. " " .. L.metricXpShort)
+                end
+                if (h.honor or 0) > 0 then
+                    mParts[#mParts + 1] = ColorText("f05454", fmt(h.honor) .. " " .. L.metricHonorShort)
+                end
+                if (h.rep or 0) > 0 then
+                    mParts[#mParts + 1] = ColorText("42d4ba", fmt(h.rep) .. " " .. L.metricRepShort)
+                end
+                local metricsStr = #mParts > 0 and table.concat(mParts, " ") or ColorText("8f8272", "-")
                 local isSel = (selectedHistoryId ~= nil and h.id == selectedHistoryId)
                 if isSel then selectedEntry = h end
                 list[#list + 1] = {
@@ -1685,23 +2034,67 @@ local function RenderLoot()
                         Stats.Refresh()
                     end,
                     onTooltip = function()
-                        GameTooltip:SetText((h.name and h.name ~= "") and h.name or date("%Y-%m-%d %H:%M", ts), 1, 0.82, 0)
+                        GameTooltip:SetText(
+                            (h.name and h.name ~= "") and h.name or date("%Y-%m-%d %H:%M", ts),
+                            1,
+                            0.82,
+                            0
+                        )
                         if h.category and h.category ~= "" then
-                            GameTooltip:AddDoubleLine(L.statsCategory, SessionCatLabel(h.category), 0.75, 0.75, 0.75, 0.45, 0.78, 1)
+                            GameTooltip:AddDoubleLine(
+                                L.statsCategory,
+                                SessionCatLabel(h.category),
+                                0.75,
+                                0.75,
+                                0.75,
+                                0.45,
+                                0.78,
+                                1
+                            )
                         end
                         GameTooltip:AddDoubleLine(L.statsDuration, Duration(h.elapsed), 0.75, 0.75, 0.75, 1, 1, 1)
                         GameTooltip:AddDoubleLine(L.grossLoot, ns.Money(tot), 0.75, 0.75, 0.75, 1, 1, 1)
                         if (h.expenses or 0) > 0 then
-                            GameTooltip:AddDoubleLine(L.sessionExpenses, ColorText("f05454", "-" .. ns.Money(h.expenses)), 0.75, 0.75, 0.75, 1, 1, 1)
-                            GameTooltip:AddDoubleLine(L.netProfit, SignedMoney(tot - h.expenses), 0.75, 0.75, 0.75, 1, 1, 1)
+                            GameTooltip:AddDoubleLine(
+                                L.sessionExpenses,
+                                ColorText("f05454", "-" .. ns.Money(h.expenses)),
+                                0.75,
+                                0.75,
+                                0.75,
+                                1,
+                                1,
+                                1
+                            )
+                            GameTooltip:AddDoubleLine(
+                                L.netProfit,
+                                SignedMoney(tot - h.expenses),
+                                0.75,
+                                0.75,
+                                0.75,
+                                1,
+                                1,
+                                1
+                            )
                         end
-                        if (h.xp or 0) > 0 then GameTooltip:AddDoubleLine(L.metricXp, fmt(h.xp), 0.78, 0.56, 1, 1, 1, 1) end
-                        if (h.honor or 0) > 0 then GameTooltip:AddDoubleLine(L.metricHonor, fmt(h.honor), 0.96, 0.45, 0.45, 1, 1, 1) end
-                        if (h.rep or 0) > 0 then GameTooltip:AddDoubleLine(L.metricRep, fmt(h.rep), 0.28, 0.88, 0.78, 1, 1, 1) end
+                        if (h.xp or 0) > 0 then
+                            GameTooltip:AddDoubleLine(L.metricXp, fmt(h.xp), 0.78, 0.56, 1, 1, 1, 1)
+                        end
+                        if (h.honor or 0) > 0 then
+                            GameTooltip:AddDoubleLine(L.metricHonor, fmt(h.honor), 0.96, 0.45, 0.45, 1, 1, 1)
+                        end
+                        if (h.rep or 0) > 0 then
+                            GameTooltip:AddDoubleLine(L.metricRep, fmt(h.rep), 0.28, 0.88, 0.78, 1, 1, 1)
+                        end
                         GameTooltip:AddLine(" ")
                         GameTooltip:AddLine(L.sessionHint, 0.6, 0.6, 0.6)
                     end,
-                    cells = { ColorText("a8998a", date("%m-%d %H:%M", ts)), namePart, Duration(h.elapsed), gph, metricsStr },
+                    cells = {
+                        ColorText("a8998a", date("%m-%d %H:%M", ts)),
+                        namePart,
+                        Duration(h.elapsed),
+                        gph,
+                        metricsStr,
+                    },
                 }
             end
         end
@@ -1713,10 +2106,8 @@ local function RenderLoot()
             { label = L.statsDuration, w = 0.10, align = "RIGHT" },
             { label = L.statsPerHour, w = 0.17, align = "RIGHT" },
             { label = L.statsMetrics, w = 0.25, align = "RIGHT" },
-        }, list)
-        if not selectedEntry and #list > 0 and #list <= currentVisibleCount then
-            footLeft:SetText(L.sessionHint)
-        end
+        }, list, L.emptyHistory)
+        if not selectedEntry and #list > 0 and #list <= currentVisibleCount then footLeft:SetText(L.sessionHint) end
     end
 end
 
@@ -1744,10 +2135,20 @@ local function RenderAH()
         listedCount = listedCount + (ap.listedCount or 0)
     end
 
-    SetKpi(1, L.ahSales, ColorText("4ce64c", ns.Money(p.ah.net)), L.salesCount:format(p.ah.sales) .. " · " .. L.gross .. ": " .. ShortMoney(p.ah.gross))
+    SetKpi(
+        1,
+        L.ahSales,
+        ColorText("4ce64c", ns.Money(p.ah.net)),
+        L.salesCount:format(p.ah.sales) .. " · " .. L.gross .. ": " .. ShortMoney(p.ah.gross)
+    )
     SetKpi(2, L.ahCut, ColorText("f05454", ns.Money(p.ah.cut)), "")
     SetKpi(3, L.ahBuys, ns.Money(p.ah.buyTotal), L.buysCount:format(p.ah.buys))
-    SetKpi(4, L.ahPending, ns.Money(pendingMail), L.ahListed:format(listedCount) .. " (" .. ShortMoney(listedCopper) .. ")")
+    SetKpi(
+        4,
+        L.ahPending,
+        ns.Money(pendingMail),
+        L.ahListed:format(listedCount) .. " (" .. ShortMoney(listedCopper) .. ")"
+    )
 
     local list = {}
     local tableTop = CONTENT_TOP - KPI_H - 10
@@ -1796,14 +2197,22 @@ local function RenderAH()
             end
         end
         local top = {}
-        for _, agg in pairs(byItem) do top[#top + 1] = agg end
+        for _, agg in pairs(byItem) do
+            top[#top + 1] = agg
+        end
         table.sort(top, function(a, b) return a.net > b.net end)
         for _, it in ipairs(top) do
             local avg = it.count > 0 and math.floor(it.net / it.count + 0.5) or 0
             local q = ItemQualityByID(it.itemID)
             list[#list + 1] = {
                 itemID = it.itemID,
-                cells = { ItemText(it.itemID, it.name, q), tostring(it.count), ns.Money(avg), ColorText("f05454", ShortMoney(it.cut)), ColorText("4ce64c", ns.Money(it.net)) },
+                cells = {
+                    ItemText(it.itemID, it.name, q),
+                    tostring(it.count),
+                    ns.Money(avg),
+                    ColorText("f05454", ShortMoney(it.cut)),
+                    ColorText("4ce64c", ns.Money(it.net)),
+                },
             }
         end
         ConfigureTable(tableTop, {
@@ -1839,8 +2248,27 @@ local function RenderCashflow()
     SetKpi(3, L.net, SignedMoney(p.income - p.expense), "")
     SetKpi(4, nil)
 
-    local inLabels = { ah = L.cfAh, dungeon = L.cfDungeon, loot = L.cfLoot, quest = L.cfQuest, vendor = L.cfVendor, trade = L.cfTrade, mail = L.cfMail, other = L.cfOther }
-    local outLabels = { repair = L.cfRepair, ahBuy = L.cfAhBuy, ahDeposit = L.cfAhDeposit, vendor = L.cfVendorBuy, taxi = L.cfTaxi, trainer = L.cfTrainer, mail = L.cfMailOut, trade = L.cfTradeOut, other = L.cfOtherOut }
+    local inLabels = {
+        ah = L.cfAh,
+        dungeon = L.cfDungeon,
+        loot = L.cfLoot,
+        quest = L.cfQuest,
+        vendor = L.cfVendor,
+        trade = L.cfTrade,
+        mail = L.cfMail,
+        other = L.cfOther,
+    }
+    local outLabels = {
+        repair = L.cfRepair,
+        ahBuy = L.cfAhBuy,
+        ahDeposit = L.cfAhDeposit,
+        vendor = L.cfVendorBuy,
+        taxi = L.cfTaxi,
+        trainer = L.cfTrainer,
+        mail = L.cfMailOut,
+        trade = L.cfTradeOut,
+        other = L.cfOtherOut,
+    }
 
     local list = {}
     local tableTop = CONTENT_TOP - KPI_H - 10
@@ -1849,8 +2277,15 @@ local function RenderCashflow()
             if v > 0 then
                 local share = p.income > 0 and (v / p.income) or 0
                 list[#list + 1] = {
-                    sortV = v, barShare = share, barColor = { 0.25, 0.75, 0.30 },
-                    cells = { inLabels[k] or k, ColorText("4ce64c", L.income), ColorText("4ce64c", "+" .. ns.Money(v)), ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))) },
+                    sortV = v,
+                    barShare = share,
+                    barColor = { 0.25, 0.75, 0.30 },
+                    cells = {
+                        inLabels[k] or k,
+                        ColorText("4ce64c", L.income),
+                        ColorText("4ce64c", "+" .. ns.Money(v)),
+                        ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))),
+                    },
                 }
             end
         end
@@ -1858,8 +2293,15 @@ local function RenderCashflow()
             if v > 0 then
                 local share = p.expense > 0 and (v / p.expense) or 0
                 list[#list + 1] = {
-                    sortV = -v, barShare = share, barColor = { 0.85, 0.28, 0.28 },
-                    cells = { outLabels[k] or k, ColorText("f05454", L.expense), ColorText("f05454", "-" .. ns.Money(v)), ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))) },
+                    sortV = -v,
+                    barShare = share,
+                    barColor = { 0.85, 0.28, 0.28 },
+                    cells = {
+                        outLabels[k] or k,
+                        ColorText("f05454", L.expense),
+                        ColorText("f05454", "-" .. ns.Money(v)),
+                        ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))),
+                    },
                 }
             end
         end
@@ -1869,17 +2311,28 @@ local function RenderCashflow()
             { label = L.statsCategory, w = 0.18, align = "LEFT" },
             { label = L.statsAmount, w = 0.26, align = "RIGHT" },
             { label = L.statsShare, w = 0.14, align = "RIGHT" },
-        }, list)
+        }, list, L.emptyCashflow)
     elseif view == "ledger" then
         for i = #(db.ledger or {}), 1, -1 do
             local e = db.ledger[i]
             if e and (e.t or 0) >= cutoffTs then
-                local lbl = (e.dir == "in" and inLabels[e.kind] or outLabels[e.kind]) or e.kind or "?"
-                local det = e.item and ((e.count and e.count > 1) and (e.item .. " x" .. e.count) or e.item) or e.counterparty or e.note or "-"
+                local labels = (e.dir == "in") and inLabels or outLabels
+                local lbl = labels[e.kind] or e.kind or "?"
+                local det = e.item and ((e.count and e.count > 1) and (e.item .. " x" .. e.count) or e.item)
+                    or e.counterparty
+                    or e.note
+                    or "-"
                 local amt = e.dir == "in" and SignedMoney(e.amount or 0) or SignedMoney(-(e.amount or 0))
                 list[#list + 1] = {
                     itemID = e.itemID,
-                    cells = { ColorText("a8998a", date("%m-%d %H:%M", e.t or 0)), lbl, ColorText("a8998a", det), ColorText("a8998a", e.char or ""), amt },
+                    sort = { [1] = e.t or 0, [5] = (e.dir == "in" and 1 or -1) * (e.amount or 0) },
+                    cells = {
+                        ColorText("a8998a", date("%m-%d %H:%M", e.t or 0)),
+                        lbl,
+                        ColorText("a8998a", det),
+                        ColorText("a8998a", e.char or ""),
+                        amt,
+                    },
                 }
             end
         end
@@ -1889,7 +2342,7 @@ local function RenderCashflow()
             { label = L.statsDetails, w = 0.28, align = "LEFT" },
             { label = L.statsCharacter, w = 0.16, align = "LEFT" },
             { label = L.statsAmount, w = 0.18, align = "RIGHT" },
-        }, list)
+        }, list, L.emptyLedger)
     else
         local days = {}
         for dayKey, d in pairs(db.daily or {}) do
@@ -1901,12 +2354,24 @@ local function RenderCashflow()
         for _, item in ipairs(days) do
             local d = item.d
             local lootV, inc, exp = 0, 0, 0
-            for _, lb in pairs(d.loot or {}) do lootV = lootV + (lb.v or 0) end
-            for _, v in pairs((d.cashflow and d.cashflow.income) or {}) do inc = inc + v end
-            for _, v in pairs((d.cashflow and d.cashflow.expense) or {}) do exp = exp + v end
+            for _, lb in pairs(d.loot or {}) do
+                lootV = lootV + (lb.v or 0)
+            end
+            for _, v in pairs((d.cashflow and d.cashflow.income) or {}) do
+                inc = inc + v
+            end
+            for _, v in pairs((d.cashflow and d.cashflow.expense) or {}) do
+                exp = exp + v
+            end
             local ahNet = (d.ah and d.ah.net) or 0
             list[#list + 1] = {
-                cells = { item.key, ns.Money(lootV), ahNet > 0 and ns.Money(ahNet) or ColorText("75695c", "-"), ColorText("4ce64c", ShortMoney(inc)) .. " / " .. ColorText("f05454", ShortMoney(exp)), SignedMoney(inc - exp) },
+                cells = {
+                    item.key,
+                    ns.Money(lootV),
+                    ahNet > 0 and ns.Money(ahNet) or ColorText("8f8272", "-"),
+                    ColorText("4ce64c", ShortMoney(inc)) .. " / " .. ColorText("f05454", ShortMoney(exp)),
+                    SignedMoney(inc - exp),
+                },
             }
         end
         ConfigureTable(tableTop, {
@@ -1915,7 +2380,7 @@ local function RenderCashflow()
             { label = L.ahSales, w = 0.18, align = "RIGHT" },
             { label = L.income .. " / " .. L.expense, w = 0.24, align = "RIGHT" },
             { label = L.net, w = 0.20, align = "RIGHT" },
-        }, list)
+        }, list, L.emptyDays)
     end
 end
 
@@ -1924,11 +2389,14 @@ local function RenderSettings()
     lastChartData = nil
     lastSeriesChart = nil
     tablePanel:Hide()
+    if footExport then footExport:Hide() end
     UpdateSessionBar(nil)
     currentTableTop = nil
     SetPeriodBar(nil)
     SetSubButtons(nil)
-    for i = 1, 4 do SetKpi(i, nil) end
+    for i = 1, 4 do
+        SetKpi(i, nil)
+    end
     footLeft:SetText("")
     settingsBox:Show()
     settingsBox.layout()
@@ -2006,6 +2474,17 @@ local function BuildSettingsBox(parent)
         end)
     end
 
+    -- Every setting explains itself behind a "?" (tip key = "tip" .. the label key without its "set" prefix).
+    local function SettingTipKey(labelKey)
+        local key = "tip" .. labelKey:sub(4)
+        return ns.L[key] and key or nil
+    end
+
+    local function AddHelp(labelKey, tipKey)
+        if not tipKey or not ns.L[tipKey] then return nil end
+        return UI.HelpIcon(sc, function() return ns.L[labelKey] end, function() return ns.L[tipKey] end)
+    end
+
     local function AddCheck(labelKey, getFn, setFn, tipKey)
         local cb = CreateFrame("CheckButton", nil, sc)
         cb:SetSize(15, 15)
@@ -2038,39 +2517,97 @@ local function BuildSettingsBox(parent)
         end)
         cb:SetScript("OnEnter", function(self) self.box:setBorder(THEME.borderHi) end)
         cb:SetScript("OnLeave", function(self) self.box:setBorder(THEME.border) end)
+        tipKey = tipKey or SettingTipKey(labelKey)
         AttachTip(cb, tipKey)
+        local help = AddHelp(labelKey, tipKey)
+        if help then help:SetPoint("TOPLEFT", sc, "TOPLEFT", 300, y - 1) end
         updaters[#updaters + 1] = sync
-        checkItems[#checkItems + 1] = { cb = cb, text = text, labelKey = labelKey }
+        checkItems[#checkItems + 1] = { cb = cb, text = text, labelKey = labelKey, help = help, y = y }
         y = y - 22
     end
 
     y = AddSection("secHud", false, y)
     AddCheck("setShown", function() return not db.hidden end, function(v) db.hidden = not v or nil end)
-    AddCheck("setTrackerShown",
-        function() return ns.LootTrackerUI and ns.LootTrackerUI.IsShown() end,
-        function(v)
-            if ns.LootTrackerUI then
-                if v then ns.LootTrackerUI.Show() else ns.LootTrackerUI.Hide() end
+    AddCheck("setTrackerShown", function() return ns.LootTrackerUI and ns.LootTrackerUI.IsShown() end, function(v)
+        if ns.LootTrackerUI then
+            if v then
+                ns.LootTrackerUI.Show()
+            else
+                ns.LootTrackerUI.Hide()
             end
-        end)
-    AddCheck("setHudLock", function() return ns.Setting("hudLocked") end, function(v) db.settings.hudLocked = v end, "tipHudLock")
-    AddCheck("setHudAutoHide", function() return ns.Setting("hudAutoHideBar") end, function(v) db.settings.hudAutoHideBar = v end, "tipHudAutoHide")
-    AddCheck("setHudCompact", function() return ns.Setting("hudCompact") end, function(v) db.settings.hudCompact = v end)
-    AddCheck("setHudDarkTheme", function() return ns.Setting("hudDarkTheme") end, function(v) db.settings.hudDarkTheme = v end)
-    AddCheck("setMinimapButton", function() return ns.Setting("minimapButton") end, function(v) db.settings.minimapButton = v end)
+        end
+    end)
+    AddCheck(
+        "setHudLock",
+        function() return ns.Setting("hudLocked") end,
+        function(v) db.settings.hudLocked = v end,
+        "tipHudLock"
+    )
+    AddCheck(
+        "setHudAutoHide",
+        function() return ns.Setting("hudAutoHideBar") end,
+        function(v) db.settings.hudAutoHideBar = v end,
+        "tipHudAutoHide"
+    )
+    AddCheck(
+        "setHudCompact",
+        function() return ns.Setting("hudCompact") end,
+        function(v) db.settings.hudCompact = v end
+    )
+    AddCheck(
+        "setHudDarkTheme",
+        function() return ns.Setting("hudDarkTheme") end,
+        function(v) db.settings.hudDarkTheme = v end
+    )
+    AddCheck(
+        "setMinimapButton",
+        function() return ns.Setting("minimapButton") end,
+        function(v) db.settings.minimapButton = v end
+    )
     AddCheck("setHudGold", function() return ns.Setting("showHudGold") end, function(v) db.settings.showHudGold = v end)
     AddCheck("setHudXp", function() return ns.Setting("showHudXp") end, function(v) db.settings.showHudXp = v end)
-    AddCheck("setHudHonor", function() return ns.Setting("showHudHonor") end, function(v) db.settings.showHudHonor = v end)
+    AddCheck(
+        "setHudHonor",
+        function() return ns.Setting("showHudHonor") end,
+        function(v) db.settings.showHudHonor = v end
+    )
     AddCheck("setHudRep", function() return ns.Setting("showHudRep") end, function(v) db.settings.showHudRep = v end)
 
     y = AddSection("secTracking", false, y - 4)
-    AddCheck("setResume", function() return ns.Setting("resumeAfterReload") end, function(v) db.settings.resumeAfterReload = v end)
+    AddCheck(
+        "setResume",
+        function() return ns.Setting("resumeAfterReload") end,
+        function(v) db.settings.resumeAfterReload = v end
+    )
     AddCheck("setAutoStart", function() return ns.Setting("autoStart") end, function(v) db.settings.autoStart = v end)
-    AddCheck("setTrackAlways", function() return ns.Setting("trackAlways") end, function(v) db.settings.trackAlways = v end)
-    AddCheck("setAfkAutoPause", function() return ns.Setting("afkAutoPause") end, function(v) db.settings.afkAutoPause = v end, "tipAfkAutoPause")
-    AddCheck("setDropAlertSound", function() return ns.Setting("dropAlertSound") end, function(v) db.settings.dropAlertSound = v end, "tipDropAlert")
-    AddCheck("setDropAlertToast", function() return ns.Setting("dropAlertToast") end, function(v) db.settings.dropAlertToast = v end, "tipDropAlert")
-    AddCheck("setAnnounceReset", function() return ns.Setting("announceReset") end, function(v) db.settings.announceReset = v end)
+    AddCheck(
+        "setTrackAlways",
+        function() return ns.Setting("trackAlways") end,
+        function(v) db.settings.trackAlways = v end
+    )
+    AddCheck(
+        "setAfkAutoPause",
+        function() return ns.Setting("afkAutoPause") end,
+        function(v) db.settings.afkAutoPause = v end,
+        "tipAfkAutoPause"
+    )
+    AddCheck(
+        "setDropAlertSound",
+        function() return ns.Setting("dropAlertSound") end,
+        function(v) db.settings.dropAlertSound = v end,
+        "tipDropAlert"
+    )
+    AddCheck(
+        "setDropAlertToast",
+        function() return ns.Setting("dropAlertToast") end,
+        function(v) db.settings.dropAlertToast = v end,
+        "tipDropAlert"
+    )
+    AddCheck(
+        "setAnnounceReset",
+        function() return ns.Setting("announceReset") end,
+        function(v) db.settings.announceReset = v end
+    )
 
     local resetGlobalBtn = flatButton(sc, "ghost")
     resetGlobalBtn:SetPoint("TOPLEFT", 14, y - 4)
@@ -2097,10 +2634,69 @@ local function BuildSettingsBox(parent)
     clearOvBtn:SetSize(112, 22)
     clearOvBtn.label:SetText(ns.L.clearOverridesBtn)
     clearOvBtn:SetScript("OnClick", function()
-        if db then db.itemOverrides = {} end
-        ns.Print(ns.L.overridesCleared)
-        Stats.RefreshIfShown()
+        local count = ns.ListItemOverrides and #ns.ListItemOverrides() or 0
+        UI.Confirm(ns.L.clearOverridesConfirm:format(count), function()
+            if db then db.itemOverrides = {} end
+            ns.Print(ns.L.overridesCleared)
+            Stats.RefreshIfShown(true)
+        end)
     end)
+    AttachTip(clearOvBtn, "tipClearOverrides")
+
+    -- Forget a character that no longer exists. Left-click forgets the shown one, right-click picks the next.
+    local forgetBtn = flatButton(sc, "ghost")
+    forgetBtn:SetPoint("TOPLEFT", 14, y - 32)
+    forgetBtn:SetSize(190, 22)
+    forgetBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    local forgetKey
+    local function ForgetCandidates()
+        local list = {}
+        local me = ns.CharKey and ns.CharKey()
+        for key in pairs((db and db.wealth and db.wealth.chars) or {}) do
+            if key ~= me then list[#list + 1] = key end
+        end
+        table.sort(list)
+        return list
+    end
+    local function SyncForget()
+        local list = ForgetCandidates()
+        local found = false
+        for _, k in ipairs(list) do
+            if k == forgetKey then
+                found = true
+                break
+            end
+        end
+        if not found then forgetKey = list[1] end
+        forgetBtn.label:SetText(forgetKey and ns.L.forgetCharBtn:format(forgetKey) or ns.L.forgetCharNone)
+        if forgetBtn.SetEnabled then forgetBtn:SetEnabled(forgetKey ~= nil) end
+        if forgetBtn.SetAlpha then forgetBtn:SetAlpha(forgetKey and 1 or 0.45) end
+    end
+    forgetBtn:SetScript("OnClick", function(_, mouseBtn)
+        if not forgetKey then return end
+        if mouseBtn == "RightButton" then
+            local list = ForgetCandidates()
+            for i, k in ipairs(list) do
+                if k == forgetKey then
+                    forgetKey = list[(i % #list) + 1]
+                    break
+                end
+            end
+            SyncForget()
+            return
+        end
+        local key = forgetKey
+        UI.Confirm(ns.L.forgetCharConfirm:format(key), function()
+            if ns.Wealth and ns.Wealth.ForgetCharacter and ns.Wealth.ForgetCharacter(key) then
+                ns.Print(ns.L.forgetCharDone:format(key))
+            end
+            SyncForget()
+            Stats.RefreshIfShown(true)
+        end)
+    end)
+    AttachTip(forgetBtn, "forgetCharTip")
+    updaters[#updaters + 1] = SyncForget
+    y = y - 32
 
     local ry = -10
     local function AddCycler(labelKey, valuesList, getFn, setFn, fmtFn, tipKey)
@@ -2120,14 +2716,15 @@ local function BuildSettingsBox(parent)
         lbl:SetText(ns.L[labelKey] or labelKey)
         lbl:SetTextColor(THEME.muted[1], THEME.muted[2], THEME.muted[3])
 
-        local function sync()
-            btn.label:SetText(fmtFn(getFn()))
-        end
+        local function sync() btn.label:SetText(fmtFn(getFn())) end
         btn:SetScript("OnClick", function(_, mouseBtn)
             local cur = getFn()
             local idx = 1
             for i, v in ipairs(valuesList) do
-                if v == cur then idx = i break end
+                if v == cur then
+                    idx = i
+                    break
+                end
             end
             local nextIdx
             if mouseBtn == "RightButton" then
@@ -2139,84 +2736,130 @@ local function BuildSettingsBox(parent)
             sync()
             if ns.ApplyLiveSettings then ns.ApplyLiveSettings() end
         end)
+        tipKey = tipKey or SettingTipKey(labelKey)
         AttachTip(btn, tipKey)
+        local help = AddHelp(labelKey, tipKey)
+        if help then
+            help:SetParent(row)
+            help:SetPoint("RIGHT", btn, "LEFT", -6, 0)
+            lbl:ClearAllPoints()
+            lbl:SetPoint("LEFT", 0, 0)
+            lbl:SetPoint("RIGHT", help, "LEFT", -2, 0)
+        end
         updaters[#updaters + 1] = sync
         cyclerItems[#cyclerItems + 1] = { row = row, lbl = lbl, btn = btn, labelKey = labelKey }
         ry = ry - 26
     end
 
     ry = AddSection("secPricing", true, ry)
-    AddCycler("setPriceSource", ns.PRICE_SOURCE_ORDER or { "auto", "auctionator", "vendor" },
+    AddCycler(
+        "setPriceSource",
+        ns.PRICE_SOURCE_ORDER or { "auto", "auctionator", "vendor" },
         function() return ns.Setting("priceSource") end,
         function(v) db.settings.priceSource = v end,
         function(v)
             if v == "auto" then return ns.L.setPriceAuto end
             if v == "vendor" then return ns.L.setPriceVendor end
             return (ns.PRICE_SOURCE_LABELS and ns.PRICE_SOURCE_LABELS[v]) or v
-        end, "tipPriceSource")
+        end,
+        "tipPriceSource"
+    )
 
     -- Pricing checkboxes on right column beneath price source
-    AddCycler("setAhCut", { true, false },
+    AddCycler(
+        "setAhCut",
+        { true, false },
         function() return ns.Setting("deductAhCut") end,
         function(v) db.settings.deductAhCut = v end,
-        function(v) return v and "−5%" or ns.L.optOff end, "tipAhCut")
+        function(v) return v and ns.L.ahCutLabel or ns.L.optOff end,
+        "tipAhCut"
+    )
 
-    AddCycler("setVendorFloor", { true, false },
+    AddCycler(
+        "setVendorFloor",
+        { true, false },
         function() return ns.Setting("vendorFloor") end,
         function(v) db.settings.vendorFloor = v end,
-        function(v) return v and ns.L.optOn or ns.L.optOff end, "tipVendorFloor")
+        function(v) return v and ns.L.optOn or ns.L.optOff end,
+        "tipVendorFloor"
+    )
 
-    AddCycler("setAhMinValue", { 0, 5000, 10000, 50000, 100000 },
+    AddCycler(
+        "setAhMinValue",
+        { 0, 5000, 10000, 50000, 100000 },
         function() return ns.Setting("ahMinValue") end,
         function(v) db.settings.ahMinValue = v end,
-        function(v) return v == 0 and ns.L.optOff or ShortMoney(v) end)
+        function(v) return v == 0 and ns.L.optOff or ShortMoney(v) end
+    )
 
-    AddCycler("setDropQuality", { 2, 3, 4, 5 },
+    AddCycler(
+        "setDropQuality",
+        { 2, 3, 4, 5 },
         function() return ns.Setting("minDropQuality") end,
         function(v) db.settings.minDropQuality = v end,
-        function(v) return ColorText(QUALITY_COLORS[v], ns.L["q" .. tostring(v)] or tostring(v)) end, "tipDropAlert")
+        function(v) return ColorText(QUALITY_COLORS[v], ns.L["q" .. tostring(v)] or tostring(v)) end,
+        "tipDropAlert"
+    )
 
-    AddCycler("setDropValue", { 0, 10000, 50000, 100000, 500000 },
+    AddCycler(
+        "setDropValue",
+        { 0, 10000, 50000, 100000, 500000 },
         function() return ns.Setting("minDropValue") end,
         function(v) db.settings.minDropValue = v end,
-        function(v) return v == 0 and ns.L.optOff or ShortMoney(v) end, "tipDropAlert")
+        function(v) return v == 0 and ns.L.optOff or ShortMoney(v) end,
+        "tipDropAlert"
+    )
 
     ry = AddSection("secSystem", true, ry - 4)
-    AddCycler("setLanguage", { "auto", "en", "de" },
-        function() return ns.Setting("language") end,
-        function(v)
-            db.settings.language = v
-            if ns.ApplyLanguage then ns.ApplyLanguage() end
-        end,
-        function(v) return v == "en" and ns.L.langEn or v == "de" and ns.L.langDe or ns.L.langAuto end)
+    AddCycler("setLanguage", { "auto", "en", "de" }, function() return ns.Setting("language") end, function(v)
+        db.settings.language = v
+        if ns.ApplyLanguage then ns.ApplyLanguage() end
+    end, function(v) return v == "en" and ns.L.langEn or v == "de" and ns.L.langDe or ns.L.langAuto end)
 
-    AddCycler("setHudMetric", { "gold", "xp", "honor", "rep" },
+    AddCycler(
+        "setHudMetric",
+        { "gold", "xp", "honor", "rep" },
         function() return ns.Setting("hudMetric") end,
         function(v) db.settings.hudMetric = v end,
         function(v)
-            local map = { gold = ns.L.metricGold, xp = ns.L.metricXpShort, honor = ns.L.metricHonor, rep = ns.L.metricRep }
+            local map =
+                { gold = ns.L.metricGold, xp = ns.L.metricXpShort, honor = ns.L.metricHonor, rep = ns.L.metricRep }
             return map[v] or v
-        end)
+        end
+    )
 
-    AddCycler("setScale", { 0.8, 0.9, 1, 1.1, 1.25, 1.5 },
+    AddCycler(
+        "setScale",
+        { 0.8, 0.9, 1, 1.1, 1.25, 1.5 },
         function() return ns.Setting("scale") end,
         function(v) db.settings.scale = v end,
-        function(v) return ("%d%%"):format(math.floor(v * 100 + 0.5)) end)
+        function(v) return ("%d%%"):format(math.floor(v * 100 + 0.5)) end
+    )
 
-    AddCycler("setTooltipItems", { 4, 6, 10, 15, 20 },
+    AddCycler(
+        "setTooltipItems",
+        { 4, 6, 10, 15, 20 },
         function() return ns.Setting("tooltipItems") end,
         function(v) db.settings.tooltipItems = v end,
-        function(v) return tostring(v) end)
+        function(v) return tostring(v) end
+    )
 
-    AddCycler("setWealthInterval", { 60, 300, 900, 1800 },
+    AddCycler(
+        "setWealthInterval",
+        { 60, 300, 900, 1800 },
         function() return ns.Setting("wealthInterval") end,
         function(v) db.settings.wealthInterval = v end,
-        function(v) return ns.L.optMinutes:format(math.floor(v / 60)) end)
+        function(v) return ns.L.optMinutes:format(math.floor(v / 60)) end
+    )
 
-    AddCycler("setIdleMinutes", { 0, 3, 5, 10, 15 },
+    AddCycler(
+        "setIdleMinutes",
+        { 0, 3, 5, 10, 15 },
         function() return ns.Setting("idlePauseMinutes") end,
         function(v) db.settings.idlePauseMinutes = v end,
-        function(v) return v == 0 and ns.L.optOff or ns.L.optMinutes:format(v) end, "tipAfkAutoPause")
+        function(v) return v == 0 and ns.L.optOff or ns.L.optMinutes:format(v) end,
+        "tipAfkAutoPause"
+    )
 
     local statusPrices = box:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     statusPrices:SetPoint("BOTTOMLEFT", 16, 22)
@@ -2234,7 +2877,9 @@ local function BuildSettingsBox(parent)
         local detected = ns.DetectedPriceSources and ns.DetectedPriceSources() or {}
         if #detected > 0 then
             local names = {}
-            for _, s in ipairs(detected) do names[#names + 1] = s.name end
+            for _, s in ipairs(detected) do
+                names[#names + 1] = s.name
+            end
             statusPrices:SetText(ColorText("8ec07c", ns.L.priceSourcesActive:format(table.concat(names, ", "))))
         else
             statusPrices:SetText(ColorText("f05454", ns.L.priceSourcesNone))
@@ -2243,7 +2888,8 @@ local function BuildSettingsBox(parent)
         local ovCount = ns.ListItemOverrides and #ns.ListItemOverrides() or 0
         local syncTxt
         if type(lr) == "table" and lr.id then
-            local desc = lr.error and ns.L.syncStatusError:format(tostring(lr.error)) or tostring(lr.action or ns.L.syncStatusOk)
+            local desc = lr.error and ns.L.syncStatusError:format(tostring(lr.error))
+                or tostring(lr.action or ns.L.syncStatusOk)
             syncTxt = ns.L.syncStatusLast:format(lr.id, desc)
         else
             syncTxt = ns.L.syncStatusNone
@@ -2261,10 +2907,12 @@ local function BuildSettingsBox(parent)
         local rightW = math.max(240, innerW - gap - leftW)
         local btnW = math.min(156, math.max(120, math.floor(rightW * 0.48)))
         for _, item in ipairs(checkItems) do
-            item.text:SetWidth(math.max(100, leftW - 28))
-            if item.cb.SetHitRectInsets then
-                item.cb:SetHitRectInsets(0, -math.max(80, leftW - 20), -3, -3)
+            item.text:SetWidth(math.max(100, leftW - 46))
+            if item.help then
+                item.help:ClearAllPoints()
+                item.help:SetPoint("TOPLEFT", sc, "TOPLEFT", 14 + leftW - 20, item.y - 1)
             end
+            if item.cb.SetHitRectInsets then item.cb:SetHitRectInsets(0, -math.max(80, leftW - 20), -3, -3) end
         end
         for _, item in ipairs(cyclerItems) do
             item.row:SetWidth(rightW)
@@ -2291,7 +2939,9 @@ local function BuildSettingsBox(parent)
     end
 
     box.refresh = function()
-        for _, fn in ipairs(updaters) do fn() end
+        for _, fn in ipairs(updaters) do
+            fn()
+        end
     end
     return box
 end
@@ -2338,9 +2988,7 @@ local function RelayoutOnResize()
         return
     end
     LayoutKpis(currentKpiCount)
-    if activeTab == "wealth" or activeTab == "rates" then
-        LayoutWealthChart()
-    end
+    if activeTab == "wealth" or activeTab == "rates" then LayoutWealthChart() end
     RenderTableView()
 end
 
@@ -2381,7 +3029,9 @@ local function BuildGrip()
         RelayoutOnResize()
     end)
     grip:SetScript("OnEnter", function(self)
-        for _, dot in ipairs(dots) do colorTex(dot, THEME.gold) end
+        for _, dot in ipairs(dots) do
+            colorTex(dot, THEME.gold)
+        end
         if type(SetCursor) == "function" then pcall(SetCursor, "UI_RESIZE_CURSOR") end
         if GameTooltip then
             GameTooltip:SetOwner(self, "ANCHOR_TOPLEFT")
@@ -2390,7 +3040,9 @@ local function BuildGrip()
         end
     end)
     grip:SetScript("OnLeave", function()
-        for _, dot in ipairs(dots) do colorTex(dot, THEME.border) end
+        for _, dot in ipairs(dots) do
+            colorTex(dot, THEME.border)
+        end
         if type(SetCursor) == "function" then pcall(SetCursor, nil) end
         if GameTooltip then GameTooltip:Hide() end
     end)
@@ -2426,35 +3078,34 @@ local function BuildSessionBar()
     end)
     btnResume:SetScript("OnClick", function()
         local t = sessionBar.target
-        if t and t.id and ns.ResumeArchivedSession then
-            ns.ResumeArchivedSession(t.id)
-        end
+        if t and t.id and ns.ResumeArchivedSession then ns.ResumeArchivedSession(t.id) end
     end)
     btnRename:SetScript("OnClick", function()
         local t = sessionBar.target
-        if t and StaticPopup_Show then
-            StaticPopup_Show("GOLDPERHOUR_RENAME_SESSION", nil, nil, t)
-        end
+        if t and StaticPopup_Show then StaticPopup_Show("GOLDPERHOUR_RENAME_SESSION", nil, nil, t) end
     end)
     btnCat:SetScript("OnClick", function()
         local t = sessionBar.target
-        if t and ns.EditSession then
-            ns.EditSession(t, nil, NextSessionCategory(t.category), false, true)
-        end
+        if t and ns.EditSession then ns.EditSession(t, nil, NextSessionCategory(t.category), false, true) end
     end)
-    btnExport:SetScript("OnClick", function()
-        Stats.ExportCurrentCSV()
-    end)
+    btnExport:SetScript("OnClick", function() Stats.ExportCurrentCSV() end)
     btnReport:SetScript("OnClick", function()
         local t = sessionBar.target
         if not t then return end
         local tot = 0
-        for _, v in pairs(t.gold or (db and db.gold) or {}) do tot = tot + v end
+        for _, v in pairs(t.gold or (db and db.gold) or {}) do
+            tot = tot + v
+        end
         -- The live session has no elapsed field; db.elapsed only holds the time banked at the last pause.
         local elapsed = t.elapsed or (ns.SessionElapsed and ns.SessionElapsed()) or (db and db.elapsed) or 0
         local gph = elapsed >= 60 and (tot / elapsed * 3600) or 0
         local label = (t.name and t.name ~= "") and t.name or ns.L.session
-        local line = ns.L.chatReportSummary:format(label, StripCodes(ns.Money(tot)), StripCodes(ns.Money(gph)), Duration(elapsed))
+        local line = ns.L.chatReportSummary:format(
+            label,
+            StripCodes(ns.Money(tot)),
+            StripCodes(ns.Money(gph)),
+            Duration(elapsed)
+        )
         if type(SendChatMessage) == "function" then
             if IsInRaid and IsInRaid() then
                 pcall(SendChatMessage, line, "RAID")
@@ -2477,7 +3128,15 @@ local function BuildSessionBar()
             end
         end
     end)
-    sessionBarBtns = { graphs = btnGraphs, resume = btnResume, rename = btnRename, cat = btnCat, export = btnExport, report = btnReport, del = btnDel }
+    sessionBarBtns = {
+        graphs = btnGraphs,
+        resume = btnResume,
+        rename = btnRename,
+        cat = btnCat,
+        export = btnExport,
+        report = btnReport,
+        del = btnDel,
+    }
 
     runsBar = CreateFrame("Frame", nil, frame)
     runsBar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", PAD, 7)
@@ -2529,6 +3188,7 @@ local function BuildFrame()
     local PAD, THEME = UI.PAD, UI.THEME
     local colorTex, solid, frameBox, divider, flatButton, BuildChart =
         UI.colorTex, UI.solid, UI.frameBox, UI.divider, UI.flatButton, UI.BuildChart
+    -- Bound locally (not module upvalues): BuildFrame is close to the 60-upvalue limit of the game's Lua 5.1.
     local MIN_W, MIN_H, MAX_W, MAX_H = 740, 500, 1280, 920
     local TITLE_H, TABS_H, BAR_H, FOOT_H, ROW_HEIGHT, MAX_ROWS = 36, 30, 30, 34, 22, 36
     local LOGO = "Interface\\Icons\\INV_Misc_Coin_01"
@@ -2580,9 +3240,7 @@ local function BuildFrame()
     frameBox(frame, THEME.bg, THEME.border, 0)
     frame:Hide()
 
-    if type(UISpecialFrames) == "table" then
-        table.insert(UISpecialFrames, "GoldPerHourStatsFrame")
-    end
+    if type(UISpecialFrames) == "table" then table.insert(UISpecialFrames, "GoldPerHourStatsFrame") end
 
     -- Title bar (36px)
     local titleBg = solid(frame, "BACKGROUND", THEME.bar, -4)
@@ -2663,8 +3321,14 @@ local function BuildFrame()
         tab.label:SetJustifyH("CENTER")
         tab.label:SetWordWrap(false)
         tab.label:SetText(L[TAB_LABEL_KEYS[key]] or key)
-        tab:SetScript("OnEnter", function(self) self.hovered = true; PaintTab(self) end)
-        tab:SetScript("OnLeave", function(self) self.hovered = false; PaintTab(self) end)
+        tab:SetScript("OnEnter", function(self)
+            self.hovered = true
+            PaintTab(self)
+        end)
+        tab:SetScript("OnLeave", function(self)
+            self.hovered = false
+            PaintTab(self)
+        end)
         tab:SetScript("OnClick", function()
             activeTab = key
             scrollOffset = 0
@@ -2709,7 +3373,7 @@ local function BuildFrame()
     end
     LayoutContextBar()
 
-    -- 4 KPI Cards (THEME.card + THEME.borderSubtle + goldSoft top edge)
+    -- Compact stat strip: up to 4 cells, title above value; explanations live behind the "?" glyph.
     kpiCards = {}
     for i = 1, 4 do
         local card = CreateFrame("Frame", nil, frame)
@@ -2720,25 +3384,26 @@ local function BuildFrame()
         topAccent:SetHeight(1)
 
         card.title = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        card.title:SetPoint("TOPLEFT", 10, -8)
-        card.title:SetPoint("TOPRIGHT", -10, -8)
+        card.title:SetPoint("TOPLEFT", 8, -5)
+        card.title:SetPoint("TOPRIGHT", -20, -5)
         card.title:SetJustifyH("LEFT")
         card.title:SetWordWrap(false)
         card.title:SetTextColor(THEME.muted[1], THEME.muted[2], THEME.muted[3])
 
-        card.value = card:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-        card.value:SetPoint("TOPLEFT", 10, -24)
-        card.value:SetPoint("TOPRIGHT", -10, -24)
+        card.value = card:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        card.value:SetPoint("TOPLEFT", 8, -18)
+        card.value:SetPoint("TOPRIGHT", -6, -18)
         card.value:SetJustifyH("LEFT")
         card.value:SetWordWrap(false)
         card.value:SetTextColor(THEME.text[1], THEME.text[2], THEME.text[3])
 
+        -- Kept for the text of the explanation; never displayed.
         card.sub = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        card.sub:SetPoint("TOPLEFT", 10, -45)
-        card.sub:SetPoint("TOPRIGHT", -10, -45)
-        card.sub:SetJustifyH("LEFT")
-        card.sub:SetWordWrap(false)
-        card.sub:SetTextColor(THEME.dim[1], THEME.dim[2], THEME.dim[3])
+        card.sub:Hide()
+
+        card.help = UI.HelpIcon(card, function() return card.titleText end, function() return card.subText end)
+        card.help:SetPoint("TOPRIGHT", -5, -4)
+        card.help:Hide()
         kpiCards[i] = card
     end
 
@@ -2783,23 +3448,23 @@ local function BuildFrame()
         headerCols[c] = hb
     end
 
-    -- Inline filter EditBox inside top-right of tablePanel (compact search for any table)
+    -- Filter box at the right end of the stat strip (child of the table panel, so it follows the panel's visibility).
     local searchWrap = CreateFrame("Frame", nil, tablePanel)
-    searchWrap:SetSize(140, 18)
-    searchWrap:SetPoint("TOPRIGHT", headerBar, "TOPRIGHT", -6, -3)
-    searchWrap:SetFrameLevel((headerBar:GetFrameLevel() or 1) + 4)
+    searchWrap:SetSize(SEARCH_W, 22)
+    searchWrap:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -PAD, CONTENT_TOP - math.floor((KPI_H - 22) / 2))
     frameBox(searchWrap, THEME.bg, THEME.borderSubtle, 0)
     local sb = CreateFrame("EditBox", nil, searchWrap)
-    sb:SetPoint("TOPLEFT", 5, -1)
-    sb:SetPoint("BOTTOMRIGHT", -5, 1)
+    sb:SetPoint("TOPLEFT", 6, -2)
+    sb:SetPoint("BOTTOMRIGHT", -6, 2)
     if sb.SetAutoFocus then sb:SetAutoFocus(false) end
     if sb.SetFontObject then sb:SetFontObject("GameFontHighlightSmall") end
     local ph = searchWrap:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    ph:SetPoint("LEFT", 5, 0)
+    ph:SetPoint("LEFT", 6, 0)
     ph:SetText(L.searchPlaceholder)
     sb:SetScript("OnTextChanged", function(self)
         local txt = self:GetText() or ""
         ph:SetShown(txt == "")
+        if suppressSearchEvent then return end
         if txt ~= tableFilterText then
             tableFilterText = txt
             scrollOffset = 0
@@ -2812,7 +3477,9 @@ local function BuildFrame()
         self:ClearFocus()
     end)
     tableSearchBox = sb
+    tableSearchWrap = searchWrap
     Stats.tableSearchBox = sb
+    Stats.searchPlaceholder = ph
 
     scrollTrack = CreateFrame("Frame", nil, tablePanel)
     scrollTrack:SetPoint("TOPRIGHT", tablePanel, "TOPRIGHT", -2, -27)
@@ -2840,9 +3507,7 @@ local function BuildFrame()
         end
     end
 
-    scrollTrack:SetScript("OnEnter", function()
-        colorTex(scrollThumb, THEME.thumbHover)
-    end)
+    scrollTrack:SetScript("OnEnter", function() colorTex(scrollThumb, THEME.thumbHover) end)
     scrollTrack:SetScript("OnLeave", function()
         if not scrollTrack.dragging then colorTex(scrollThumb, THEME.thumb) end
     end)
@@ -2856,9 +3521,7 @@ local function BuildFrame()
     scrollTrack:SetScript("OnMouseUp", function()
         scrollTrack.dragging = false
         scrollTrack:SetScript("OnUpdate", nil)
-        if not (scrollTrack.IsMouseOver and scrollTrack:IsMouseOver()) then
-            colorTex(scrollThumb, THEME.thumb)
-        end
+        if not (scrollTrack.IsMouseOver and scrollTrack:IsMouseOver()) then colorTex(scrollThumb, THEME.thumb) end
     end)
     scrollTrack:SetScript("OnHide", function()
         scrollTrack.dragging = false
@@ -2901,11 +3564,12 @@ local function BuildFrame()
             if btn == "RightButton" and self.entry.itemID and ns.SetItemOverride then
                 local id = self.entry.itemID
                 local cur = ns.GetItemOverride(id)
+                local name = ItemNameByID(id)
                 if not cur then
-                    ns.SetItemOverride(id, "ignore")
+                    ns.SetItemOverride(id, "ignore", nil, name)
                     ns.Print(ns.L.overrideSet:format(id, ns.L.overrideIgnored))
                 elseif cur.mode == "ignore" then
-                    ns.SetItemOverride(id, "vendor")
+                    ns.SetItemOverride(id, "vendor", nil, name)
                     ns.Print(ns.L.overrideSet:format(id, ns.L.overrideVendor))
                 else
                     ns.SetItemOverride(id, "clear")
@@ -2932,7 +3596,8 @@ local function BuildFrame()
                 if ov then
                     local ovTxt = ov.mode == "ignore" and ns.L.overrideIgnored
                         or ov.mode == "vendor" and ns.L.overrideVendor
-                        or (ov.mode == "fixed" and ns.L.overrideFixed:format(ns.Money(ov.price or 0))) or ""
+                        or (ov.mode == "fixed" and ns.L.overrideFixed:format(ns.Money(ov.price or 0)))
+                        or ""
                     if ovTxt ~= "" then
                         GameTooltip:AddLine(" ")
                         GameTooltip:AddDoubleLine(ns.L.prices, ovTxt, 0.75, 0.75, 0.75, 1, 0.75, 0.3)
@@ -2964,6 +3629,14 @@ local function BuildFrame()
     footLeft:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", PAD, 11)
     footLeft:SetTextColor(THEME.dim[1], THEME.dim[2], THEME.dim[3])
 
+    -- One export button for every table tab (the session and runs bars bring their own).
+    footExport = flatButton(frame, "ghost")
+    footExport:SetSize(84, 20)
+    footExport:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -150, 7)
+    footExport.label:SetText(L.exportBtn)
+    footExport:SetScript("OnClick", function() Stats.ExportCurrentCSV() end)
+    footExport:Hide()
+
     footRight = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     footRight:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -26, 11)
     footRight:SetJustifyH("RIGHT")
@@ -2976,9 +3649,16 @@ local function BuildFrame()
     BuildGrip()
 
     ns.statsUi = {
-        frame = frame, tabs = tabButtons, kpis = kpiCards, rows = rowFrames,
-        chart = chartBox, settings = settingsBox, sessionBar = sessionBar, sessionBtns = sessionBarBtns,
-        mobBar = mobBar, mobBtns = mobBarBtns,
+        frame = frame,
+        tabs = tabButtons,
+        kpis = kpiCards,
+        rows = rowFrames,
+        chart = chartBox,
+        settings = settingsBox,
+        sessionBar = sessionBar,
+        sessionBtns = sessionBarBtns,
+        mobBar = mobBar,
+        mobBtns = mobBarBtns,
     }
 end
 
@@ -2993,11 +3673,11 @@ local function RegisterBlizzardSettings()
     hdr:SetText("GoldPerHour")
     local desc = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     desc:SetPoint("TOPLEFT", hdr, "BOTTOMLEFT", 0, -8)
-    desc:SetText("Open the full GoldPerHour Dashboard & Settings (/gph settings).")
+    desc:SetText(ns.L.blizzOptionsDesc)
     local openBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
     openBtn:SetSize(200, 24)
     openBtn:SetPoint("TOPLEFT", desc, "BOTTOMLEFT", 0, -14)
-    openBtn:SetText("Open GoldPerHour Settings")
+    openBtn:SetText(ns.L.blizzOptionsBtn)
     openBtn:SetScript("OnClick", function() Stats.Show("settings") end)
     if Settings and Settings.RegisterCanvasLayoutCategory and Settings.RegisterAddOnCategory then
         local ok, cat = pcall(Settings.RegisterCanvasLayoutCategory, panel, "GoldPerHour")
@@ -3019,15 +3699,14 @@ function Stats.ApplyLanguage()
     if tabButtons then
         for _, key in ipairs(TABS) do
             local tab = tabButtons[key]
-            if tab and tab.label then
-                tab.label:SetText(L[TAB_LABEL_KEYS[key]] or key)
-            end
+            if tab and tab.label then tab.label:SetText(L[TAB_LABEL_KEYS[key]] or key) end
         end
     end
-    if settingsBox and settingsBox.applyLanguage then
-        settingsBox.applyLanguage()
-    end
-    Stats.RefreshIfShown()
+    if settingsBox and settingsBox.applyLanguage then settingsBox.applyLanguage() end
+    if Stats.searchPlaceholder then Stats.searchPlaceholder:SetText(L.searchPlaceholder) end
+    if runsBar and runsBar.exportBtn then runsBar.exportBtn.label:SetText(L.exportBtn) end
+    if footExport then footExport.label:SetText(L.exportBtn) end
+    Stats.RefreshIfShown(true)
 end
 
 function Stats.Refresh()
@@ -3038,18 +3717,25 @@ function Stats.Refresh()
 
     local accTotal = ns.Wealth.Total()
     local charMoney = ns.Wealth.CharMoney()
-    titleSub:SetText(ns.L.wealthChar .. ": " .. ns.Money(charMoney) .. "   |   " .. ns.L.wealthAccount .. ": " .. ns.Money(accTotal))
-    footRight:SetText("GoldPerHour " .. tostring(db.version or ""))
+    titleSub:SetText(
+        ns.L.wealthChar .. ": " .. ns.Money(charMoney) .. "   |   " .. ns.L.wealthAccount .. ": " .. ns.Money(accTotal)
+    )
+    footRight:SetText(ns.L.statsFooterFmt:format(tostring(db.version or "")))
     UpdateMobBar(false)
     if runsBar then runsBar:Hide() end
 
     RENDERERS[activeTab]()
 end
 
-function Stats.RefreshIfShown()
-    if frame and frame:IsShown() then
-        Stats.Refresh()
-    end
+-- Data changes arrive in bursts (a loot window, a kill, a ledger entry): coalesce them into one redraw. Clicks pass
+-- `now` so the window answers immediately. A redraw during a resize drag would be thrown away by the next frame.
+local throttledRefresh = UI.Throttle(function()
+    if frame and frame:IsShown() and not rawget(frame, "sizing") then Stats.Refresh() end
+end, 0.2)
+
+function Stats.RefreshIfShown(now)
+    if not frame or not frame:IsShown() then return end
+    throttledRefresh(now)
 end
 
 function Stats.Show(tab, sub)
@@ -3094,14 +3780,8 @@ function Stats.Hide()
     if frame then frame:Hide() end
 end
 
-function Stats.IsShown()
-    return frame ~= nil and frame:IsShown() or false
-end
+function Stats.IsShown() return frame ~= nil and frame:IsShown() or false end
 
-function Stats.ActiveTab()
-    return activeTab
-end
+function Stats.ActiveTab() return activeTab end
 
-function Stats.GetFrame()
-    return frame
-end
+function Stats.GetFrame() return frame end

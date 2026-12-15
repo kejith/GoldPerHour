@@ -65,7 +65,11 @@ Shift-clicking any item row in the dashboard inserts its item link into chat.
 | `/gph sources` | Show detected AH price addons |
 | `/gph lockouts` | Print current 5/hour and 30/24h instance lockout counters |
 | `/gph export` | Open the CSV export modal (the dashboard session bar also has a Chat Report button) |
-| `/gph herbid <spellID>`, `/gph miningid <spellID>` | Count an additional spell as herbalism or mining |
+| `/gph herbid <spellID>`, `/gph miningid <spellID>` | Count an additional spell as herbalism or mining (`-<id>` or `remove <id>` drops it again, `list` shows them) |
+| `/gph status`, `/gph help` | One-line chat readout of the current session; grouped command overview |
+| `/gph list`, `/gph resume [id]` | List the latest archived sessions with ids; resume one (no id: the newest) |
+| `/gph cat [list\|<category>]` | Categorize the session; unknown categories are rejected and `list` shows the valid ones |
+| `/gph testalert` | Fire a test notable-drop alert (sound and toast) |
 | `/gph debug` | Toggle diagnostic chat output |
 | `/gph capture [views... \| stop]` | Automated PNG screenshot capture for documentation |
 
@@ -76,11 +80,12 @@ Running sessions pause on logout, resume automatically after `/reload` (when `re
 The addon writes to `GoldPerHourDB` (account SavedVariables `GoldPerHour.lua`) on `/reload` or logout:
 
 - `gold`, `coin`, `items`, `elapsed`, `session`: Running session (`started`, `lastActive`, `zones`, `chars`, `samples` with per-category gold curves)
-- `history`: Archived sessions (up to 100)
+- `history`: Archived sessions (up to 200; samples are thinned to 96 points and items to the 50 most valuable per category)
 - `daily`: Per-day loot, zones, chars, cashflow, and AH buckets (item detail lists pruned after 90 days; aggregates preserved)
 - `ledger`, `runs`, `drops`, `ahPending`, `activeRun`: Transaction log (max 1,000), dungeon/raid runs (max 200), notable drops (max 200), and pending AH mail/listings
 - `wealth`: Per-character gold & compacted history (<=7d full, 7–30d hourly, >30d daily), Warband account bank, alt mail in transit, and account history
-- `settings`: `scale`, `tooltipItems`, `priceSource`, `resumeAfterReload`, `autoStart`, `deductAhCut`, `vendorFloor`, `ahMinValue`, `wealthInterval`, `minDropQuality`, `minDropValue`, `trackAlways`, `language`
+- `settings`: every key of the `DEFAULTS` table in `GoldPerHour.lua` (HUD: `scale`, `showHud*`, `hudMetric`, `hudLocked`, `hudAutoHideBar`, `hudCompact`, `hudDarkTheme`, `minimapButton`; tracking: `resumeAfterReload`, `autoStart`, `trackAlways`, `afkAutoPause`, `idlePauseMinutes`, `announceReset`; valuation: `priceSource`, `deductAhCut`, `vendorFloor`, `ahMinValue`; alerts: `minDropQuality`, `minDropValue`, `dropAlertSound`, `dropAlertToast`; other: `tooltipItems`, `wealthInterval`, `language`). Unknown keys are pruned on load.
+- `global` (always-on per-character tracker), `lockouts`, `mobNames`, `lootTracker` (live card state), `itemOverrides`, `herbSpells`, `miningSpells`, `nextSessionId`, `schemaVersion`, `version`, `updated`, `resume`, `lastRequestId`, and UI state (`hidden`, `pos`, `toastPos`, `minimapAngle`)
 - `lastRequest`: Execution status of the latest desktop app request
 
 Requests arrive through `AppRequest.lua` in the addon folder and execute once per monotonic `id` on the next `/reload`:
@@ -91,10 +96,11 @@ GoldPerHour_AppRequest = { id = 1, action = "reset", settings = { scale = 1.2, a
 
 ## Development
 
-`tests/test_addon.py` runs the addon in Lua against a stubbed WoW API (sessions, dynamic categories, valuation, always-on ledger, AH/cashflow, wealth/transit/compaction, locales, HUD & 6-tab dashboard, capture, and `.toc` validation):
+`tests/test_*.py` run the addon in Lua against a stubbed WoW API (sessions, dynamic categories, valuation, always-on ledger, AH/cashflow, wealth/transit/compaction, locales, HUD & 7-tab dashboard, capture, and `.toc` validation):
 
 ```bash
-uv run tests/test_addon.py
+just check-fast   # all tests/test_*.py
+just check        # plus stylua --check and the changelog check (what CI runs)
 ```
 
 `--dump <file>` writes the state at the end of the main scenario as a SavedVariables file used as test fixture data by `wow-tools-forever` (`scripts/fixtures/goldperhour`).
@@ -105,7 +111,7 @@ Texts live in `Locales.lua`. English is the default; additional locales only lis
 
 Releases are automated via GitHub Actions. Raise `## Version:` in `GoldPerHour.toc`, add a matching `## [<version>] - YYYY-MM-DD` section to `CHANGELOG.md`, and push to `main`:
 
-1. CI runs `tests/test_addon.py`, builds the zip with the [BigWigs packager](https://github.com/BigWigsMods/packager), and checks it via `tests/check_package.py`.
+1. CI runs the `tests/test_*.py` suites, `stylua --check` and the changelog check, builds the zip with the [BigWigs packager](https://github.com/BigWigsMods/packager), and checks it via `tests/check_package.py`.
 2. If the version has no tag yet, CI creates `v<version>` and triggers `release.yml`.
 3. `release.yml` extracts that version's section from `CHANGELOG.md` (or uses the optional `workflow_dispatch` `changelog` input, falling back to git commits if omitted) and publishes `GoldPerHour-v<version>.zip` with Markdown release notes to GitHub Releases and CurseForge (and Wago when configured). `.pkgmeta` defines excluded development files.
 
