@@ -474,14 +474,7 @@ local rawTableRows = {}
 local currentTableSig, currentEmptyText = nil, nil
 local suppressSearchEvent = false
 
--- Coin icons from GetMoneyString become g/s/c so plain text (chat, CSV, sort keys) keeps its denominations.
-local COIN_LETTERS = { Gold = "g", Silver = "s", Copper = "c" }
-
-local function StripCodes(s)
-    if type(s) ~= "string" then return tostring(s or "") end
-    s = s:gsub("|T[^|]-(%a+)Icon[^|]-|t", function(coin) return COIN_LETTERS[coin] end)
-    return (s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", ""):gsub("|H.-|h(.-)|h", "%1"))
-end
+local StripCodes = ns.Csv.StripCodes
 
 -- "12g 34s 56c", "12.3g", "-5s" or a bare coin letter chain, as produced by ns.Money / ShortMoney after StripCodes.
 -- Anything else (item names such as "12 grunts") is not money, so its digits are not read as coins.
@@ -606,12 +599,6 @@ local function ApplyTableFilterAndSort()
     currentRows = filtered
 end
 
-local function CsvEscape(s)
-    local t = StripCodes(s)
-    if t:find('[,"\n]') then return '"' .. t:gsub('"', '""') .. '"' end
-    return t
-end
-
 function Stats.ShowExportModal(titleText, csvText)
     if not exportModal then
         local m = CreateFrame("Frame", "GoldPerHourExportFrame", UIParent)
@@ -681,6 +668,13 @@ function Stats.ShowExportModal(titleText, csvText)
             end
         end)
         m.eb = eb
+        -- Read-only in effect: typing or pasting restores the exported text and selects it again.
+        eb:SetScript("OnTextChanged", function(self, userInput)
+            if userInput and m.csv and self.GetText and self:GetText() ~= m.csv then
+                self:SetText(m.csv)
+                if self.HighlightText then self:HighlightText() end
+            end
+        end)
 
         local hint = m:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
         hint:SetPoint("BOTTOMLEFT", 12, 10)
@@ -693,7 +687,8 @@ function Stats.ShowExportModal(titleText, csvText)
     end
     exportModal.hdr:SetText(titleText or ns.L.exportTitle)
     exportModal.hint:SetText(ns.L.exportHint)
-    exportModal.eb:SetText(csvText or "")
+    exportModal.csv = csvText or ""
+    exportModal.eb:SetText(exportModal.csv)
     exportModal:Show()
     if exportModal.scroll.SetVerticalScroll then exportModal.scroll:SetVerticalScroll(0) end
     if exportModal.eb.HighlightText then exportModal.eb:HighlightText() end
@@ -702,24 +697,7 @@ function Stats.ShowExportModal(titleText, csvText)
 end
 
 function Stats.ExportCurrentCSV()
-    local lines = {}
-    if currentTableCols and #currentTableCols > 0 then
-        local hdr = {}
-        for _, col in ipairs(currentTableCols) do
-            hdr[#hdr + 1] = CsvEscape(col.label or "")
-        end
-        lines[#lines + 1] = table.concat(hdr, ",")
-    end
-    for _, row in ipairs(currentRows or {}) do
-        if not row.isSection and row.cells then
-            local colsOut = {}
-            for c = 1, #(currentTableCols or {}) do
-                colsOut[#colsOut + 1] = CsvEscape(row.cells[c] or "")
-            end
-            lines[#lines + 1] = table.concat(colsOut, ",")
-        end
-    end
-    local csv = table.concat(lines, "\n")
+    local csv = ns.Csv.Build(currentTableCols, currentRows)
     Stats.ShowExportModal(ns.L.exportTitle, csv)
     return csv
 end
@@ -1764,6 +1742,31 @@ local function RenderOverview()
         end
     end
 
+    -- Current bag state (not part of the period): free slots and the vendor value of the gray items.
+    local bagSummary = #list > 0 and ns.Bags.Get() or nil
+    if bagSummary and bagSummary.total > 0 then
+        list[#list + 1] = { isSection = true, cells = { ColorText("ffd100", L.secOverviewBags), "", "", "" } }
+        list[#list + 1] = {
+            cells = {
+                L.bagsFree,
+                "",
+                ("%d / %d"):format(bagSummary.free, bagSummary.total),
+                "",
+            },
+        }
+        if bagSummary.junkValue > 0 then
+            list[#list + 1] = {
+                raw = { [3] = bagSummary.junkValue },
+                cells = {
+                    L.bagsJunk,
+                    ColorText("a8998a", tostring(bagSummary.junkItems)),
+                    ns.Money(bagSummary.junkValue),
+                    "",
+                },
+            }
+        end
+    end
+
     ConfigureTable(CONTENT_TOP - KPI_H - 10, {
         { label = L.statsSource, w = 0.44, align = "LEFT" },
         { label = L.statsCategory, w = 0.18, align = "LEFT" },
@@ -2354,6 +2357,7 @@ local function RenderLoot()
                     itemID = it.id,
                     -- The cell reads "~0.50" under low confidence: sort on the number, not on the text.
                     sort = { [3] = (it.n or 0) / kills },
+                    raw = { [4] = it.v or 0, [5] = it.vv or 0 },
                     cells = {
                         ItemText(it.id, it.name, it.q),
                         tostring(it.n or 0),
@@ -2409,6 +2413,12 @@ local function RenderLoot()
                     Stats.Refresh()
                 end,
                 onTooltip = BuildMobTooltip(m),
+                raw = {
+                    [3] = m.coin or 0,
+                    [4] = m.itemVal or 0,
+                    [5] = m.val or 0,
+                    [6] = math.floor((m.avgPerKill or 0) + 0.5),
+                },
                 cells = {
                     nameCell,
                     tostring(m.kills or 0),
@@ -2475,6 +2485,7 @@ local function RenderLoot()
         for _, it in ipairs(items) do
             list[#list + 1] = {
                 itemID = it.id,
+                raw = { [4] = it.v, [5] = it.vv },
                 cells = {
                     ItemText(it.id, it.name, it.q),
                     L[it.cat] or "",
@@ -2584,6 +2595,11 @@ local function RenderLoot()
             list[#list + 1] = {
                 onTooltip = BuildRunTooltip(r),
                 sort = { [1] = r.started or 0, [3] = r.elapsed or 0 },
+                raw = {
+                    [4] = r.total or 0,
+                    [5] = (r.elapsed and r.elapsed >= 60) and math.floor((r.total or 0) / r.elapsed * 3600 + 0.5)
+                        or false,
+                },
                 cells = {
                     ColorText("a8998a", date("%m-%d %H:%M", r.started or 0)),
                     instName,
@@ -2807,6 +2823,9 @@ local function RenderLoot()
                         GameTooltip:AddLine(L.sessionCompareHint, 0.6, 0.6, 0.6)
                     end,
                     sort = { [1] = ts, [3] = h.elapsed or 0 },
+                    raw = {
+                        [4] = (h.elapsed and h.elapsed >= 60) and math.floor(tot / h.elapsed * 3600 + 0.5) or false,
+                    },
                     cells = {
                         ColorText("a8998a", date("%m-%d %H:%M", ts)),
                         namePart,
@@ -2881,6 +2900,7 @@ local function RenderAH()
                 list[#list + 1] = {
                     itemID = e.itemID,
                     sort = { [1] = e.t or 0, [4] = e.cut or 0, [5] = SaleNet(e) },
+                    raw = { [4] = (e.cut and e.cut > 0) and -e.cut or false },
                     cells = {
                         ColorText("a8998a", date("%m-%d %H:%M", e.t or 0)),
                         ItemText(e.itemID, e.item or L.cfAh, q) .. ColorText("a8998a", qty),
@@ -3030,6 +3050,7 @@ local function RenderCashflow()
                 local share = p.income > 0 and (v / p.income) or 0
                 list[#list + 1] = {
                     sortV = v,
+                    raw = { [3] = v },
                     barShare = share,
                     barColor = { 0.25, 0.75, 0.30 },
                     cells = {
@@ -3046,6 +3067,7 @@ local function RenderCashflow()
                 local share = p.expense > 0 and (v / p.expense) or 0
                 list[#list + 1] = {
                     sortV = -v,
+                    raw = { [3] = -v },
                     barShare = share,
                     barColor = { 0.85, 0.28, 0.28 },
                     cells = {
@@ -3118,6 +3140,7 @@ local function RenderCashflow()
             local ahNet = (d.ah and d.ah.net) or 0
             list[#list + 1] = {
                 sort = { [4] = inc, [5] = inc - exp },
+                raw = { [4] = false }, -- the cell reads "income / expense"
                 cells = {
                     item.key,
                     ns.Money(lootV),

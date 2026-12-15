@@ -1027,6 +1027,82 @@ do
     end
 end
 
+---------------------------------------------------------------------------
+-- Text helpers shared by the dashboard tables and the CSV export. Pure functions (no frames, no game API): the
+-- tests call them directly.
+---------------------------------------------------------------------------
+local Csv = {}
+ns.Csv = Csv
+
+-- Coin icons from GetMoneyString become g/s/c so plain text (chat, CSV, sort keys) keeps its denominations.
+local COIN_LETTERS = { Gold = "g", Silver = "s", Copper = "c" }
+
+-- Removes colour codes, textures and item links from a display string.
+function Csv.StripCodes(s)
+    if type(s) ~= "string" then return tostring(s or "") end
+    s = s:gsub("|T[^|]-(%a+)Icon[^|]-|t", function(coin) return COIN_LETTERS[coin] end)
+    return (s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", ""):gsub("|H.-|h(.-)|h", "%1"))
+end
+
+-- One CSV field (RFC 4180): quoted when it holds a comma, a quote or a line break, quotes doubled.
+function Csv.Field(text)
+    text = tostring(text == nil and "" or text)
+    if text:find('[,"\r\n]') then return '"' .. text:gsub('"', '""') .. '"' end
+    return text
+end
+
+-- A number as plain text without a thousands separator or ".0"; nil for NaN and infinity.
+function Csv.Number(n)
+    if type(n) ~= "number" or n ~= n or n == math.huge or n == -math.huge then return nil end
+    if n == math.floor(n) and math.abs(n) < 1e15 then return ("%d"):format(n) end
+    return (("%.10g"):format(n))
+end
+
+-- Display text that is a date or time ("2026-12-14 09:30", "12-14 09:30"): such a cell stays as shown.
+local function IsDateText(text) return text:match("^%d%d%d%d%-%d%d%-%d%d") ~= nil or text:match("^%d%d%-%d%d%s") ~= nil end
+
+-- Value of one cell: row.raw[col] (number, or false to keep the text) wins, then the numeric sort key of the row
+-- when the shown text starts like a number (so "--" placeholders and dates stay text), then a plain integer.
+-- Money is copper and durations are seconds wherever a raw value exists; everything else is the displayed text.
+function Csv.CellValue(row, col)
+    local text = Csv.StripCodes(row.cells and row.cells[col] or ""):match("^%s*(.-)%s*$")
+    local raw = row.raw and row.raw[col]
+    if raw == false then return text end
+    if type(raw) == "number" then return Csv.Number(raw) or text end
+    local key = row.sort and row.sort[col]
+    if type(key) == "number" and text:match("^[%+%-~]?%d") and not IsDateText(text) then
+        return Csv.Number(key) or text
+    end
+    local plain = text:gsub(",", "")
+    if plain:match("^%-?%d+$") then return plain end
+    return text
+end
+
+-- CSV text of a table: a header row from the column labels, then one line per data row (section rows are skipped) in
+-- the order given. `opts.eol` is the line separator ("\n" by default; RFC 4180 itself says "\r\n").
+function Csv.Build(cols, rows, opts)
+    local eol = opts and opts.eol or "\n"
+    local lines = {}
+    cols = cols or {}
+    if #cols > 0 then
+        local hdr = {}
+        for i, col in ipairs(cols) do
+            hdr[i] = Csv.Field(Csv.StripCodes(col.label or ""))
+        end
+        lines[1] = table.concat(hdr, ",")
+    end
+    for _, row in ipairs(rows or {}) do
+        if not row.isSection and row.cells then
+            local out = {}
+            for c = 1, #cols do
+                out[c] = Csv.Field(Csv.CellValue(row, c))
+            end
+            lines[#lines + 1] = table.concat(out, ",")
+        end
+    end
+    return table.concat(lines, eol)
+end
+
 ns.StatsUI = {
     PopupMenu = PopupMenu,
     PAD = PAD,

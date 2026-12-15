@@ -29,16 +29,16 @@ A compact movable meter in the style of Details!:
 - **Dynamic metric & category bars:** Optional XP/h, Honor/h, and Reputation/h bars plus active loot categories sorted by gold value with icon, localized name, amount, and percentage share.
 - **Total rep:** Left-click to expand or collapse all factions with reputation gains this session, sorted by gain. Each row shows standing progress, gain and (after one minute) rate. Right-click a metric to open its session graph.
 - **Footer strip:** Today's loot total on the left and Account wealth on the right.
-- **Tooltips & shortcuts:** Hover the window for top items across all categories, zones, today's net cash flow, 7-day AH sales, and wealth delta; hover a bar to filter to that category. Drag anywhere to move, right-click to open the Dashboard, or use the Addon Compartment icon (left-click HUD, right-click Dashboard).
+- **Tooltips & shortcuts:** Hover the window for top items across all categories, zones, today's net cash flow, 7-day AH sales, a bag row and wealth delta; hover a bar to filter to that category. Drag anywhere to move, right-click to open the Dashboard, or use the Addon Compartment icon (left-click HUD, right-click Dashboard).
 
 ## In-Game Dashboard (`/gph stats`)
 
 Movable, resizable (`740×500` to `1280×920`, never larger than 95% of the screen; scalable with the `statsScale` setting (the scale is capped so the minimum size fits 95% of the screen, and a scale change re-clamps and saves the size, so going back from 140% keeps the smaller size); Escape to close, right-click resize grip to reset size) with 7 tabs and consistent period filters (`Today`, `7 days`, `30 days`, `All time` / `24h` for Wealth / `Global`, `Session`, `7d`, `30d` for Per Hour):
 
-1. **Overview:** Account wealth, loot & vendor value, net cashflow, AH sales, and combined source breakdown.
+1. **Overview:** Account wealth, loot & vendor value, net cashflow, AH sales, and combined source breakdown, followed by a small "Bags" section with the current free bag slots and the vendor value of the gray items in your bags.
 2. **Per Hour:** Dedicated interactive graphs and breakdowns for **Gold**, **XP**, **Honor**, and **Reputation** across Global (always-on), Session, 7 days, and 30 days.
 3. **Wealth:** Interactive line chart with hover tooltips, Warband/Account Bank & in-transit alt mail tracking, 24h/7d/30d deltas, and clickable per-character curves.
-4. **Loot & Spots:** Sub-views for Top Items, Loot Tracker (per-mob kill & drop history with click drilldown and drop rates per kill), Farm Zones (with time, gold/h and a rate bar), Dungeon Runs (including active runs, 5/h & 30/24h lockout status & drop tooltips), Top Drops, and archived Sessions (with retroactive naming, categories, **Resume archived session**, Net Profit/h, deletion, CSV export, chat summary report, and per-session 4-metric graphs). All tables support inline search and clickable column sorting.
+4. **Loot & Spots:** Sub-views for Top Items, Loot Tracker (per-mob kill & drop history with click drilldown and drop rates per kill), Farm Zones (with time, gold/h and a rate bar), Dungeon Runs (including active runs, 5/h & 30/24h lockout status & drop tooltips), Top Drops, and archived Sessions (with retroactive naming, categories, **Resume archived session**, Net Profit/h, deletion, CSV export, chat summary report, and per-session 4-metric graphs). All tables support inline search and clickable column sorting, and every table can be exported as CSV (see [Bag summary and CSV export](#bag-summary-and-csv-export)).
 5. **Auction House:** Sales log, a Net Profit view (per day and per item, sales minus purchases and lost deposits), and Top Sold items (with average unit price, 5% AH cut, net revenue, and pending mail / active listings).
 6. **Cashflow:** Breakdown by category, full transaction ledger, and daily balance table.
 7. **Settings:** Scrollable settings panel (with a scrollbar) with live toggles, cyclers (right-click steps back) and dropdowns (price source, language) for HUD visibility, Gold/XP/Honor/Rep HUD bars, HUD headline metric, HUD lock/compact/auto-hide/Dark Stone theme, optional minimap button, `/reload` resume, auto-start, AFK & idle auto-pause, notable drop sound/toast alerts, ResetInstances announce, always-on tracking, Reset Global, -5% AH cut, vendor floor, multi-source price selector, active item overrides summary & reset, language (live switch), debug log, HUD scale, dashboard scale, tooltip count, wealth interval, top-drop thresholds, and BoE AH floor.
@@ -65,7 +65,7 @@ Shift-clicking any item row in the dashboard or tracker inserts its item link in
 | `/gph ignore <itemLink\|ID>` / `/gph overrides [clear]` | Toggle an item blacklist (0c), or list (or clear) all active item price overrides |
 | `/gph sources` | Show detected AH price addons |
 | `/gph lockouts` | Print current 5/hour and 30/24h instance lockout counters |
-| `/gph export` | Open the CSV export modal (the dashboard session bar also has a Chat Report button) |
+| `/gph export` | Open the CSV export popup for the table currently shown in the dashboard (the dashboard session bar also has a Chat Report button) |
 | `/gph herbid <spellID>`, `/gph miningid <spellID>` | Count an additional spell as herbalism or mining (`-<id>` or `remove <id>` drops it again, `list` shows them) |
 | `/gph status`, `/gph help [all]` | One-line chat readout of the current session, followed by its current rates (last 10 minutes, with the average) and goal progress; grouped command overview (`help all` adds the developer commands) |
 | `/gph toast reset` | Reset the drop-alert toast to its default position |
@@ -77,6 +77,11 @@ Shift-clicking any item row in the dashboard or tracker inserts its item link in
 | `/gph capture [views... \| stop]` | Automated PNG screenshot capture for documentation |
 
 Running sessions pause on logout, resume automatically after `/reload` (when `resumeAfterReload` is enabled), and stay paused after a full login.
+
+## Bag summary and CSV export
+
+- **Bag summary:** `Bags.lua` counts the free slots of your general bags (an ammo pouch or quiver does not count) and adds up the vendor value of poor-quality (gray) items. The HUD tooltip shows one row, `Bags: 5 of 10 free · gray 2s 50c (5)`, only when there is something to sell or fewer than 5 slots are free (the free count turns red then); the dashboard Overview shows the same numbers in its "Bags" section. The scan is cached for 10 seconds (3 seconds while the item data of a gray item is still loading) and dropped on every `BAG_UPDATE_DELAYED`, so nothing is scanned per frame. Items whose data is not loaded yet are left out until the next scan. It only reads the bags: loot crediting is unchanged.
+- **CSV export:** the `Export CSV` button of the dashboard (or `/gph export`) opens a popup with the table currently shown as CSV, selected for Ctrl+C (the text is read-only: edits are undone). The header row comes from the column labels; the rows follow the current sort order and search filter, section headers are skipped. Fields follow RFC 4180 (comma, quote and line break fields are quoted, quotes doubled; lines end with LF). Where the table knows the exact figure, numbers are raw: money in copper, durations in seconds, counts as plain integers, rates as plain numbers. Dates and times stay as shown (`MM-DD HH:MM`), and a cell without a value (`--`) stays as text. The CSV is built by the pure function `ns.Csv.Build(cols, rows, opts)` (`opts.eol` sets the line separator, e.g. `"\r\n"`).
 
 ## Data for the Desktop App
 
@@ -99,7 +104,7 @@ GoldPerHour_AppRequest = { id = 1, action = "reset", settings = { scale = 1.2, a
 
 ## Development
 
-`tests/test_*.py` run the addon in Lua 5.1 (the client's Lua; `lupa.lua51`, including the 60-upvalue limit) against a stubbed WoW API (sessions, dynamic categories, valuation, always-on ledger, AH/cashflow, wealth/transit/compaction, locales, HUD & 7-tab dashboard, capture, and `.toc` validation):
+`tests/test_*.py` (including `test_release18.py` for the bag summary and the CSV export) run the addon in Lua 5.1 (the client's Lua; `lupa.lua51`, including the 60-upvalue limit) against a stubbed WoW API (sessions, dynamic categories, valuation, always-on ledger, AH/cashflow, wealth/transit/compaction, locales, HUD & 7-tab dashboard, capture, and `.toc` validation):
 
 ```bash
 just check-fast   # all tests/test_*.py

@@ -4,6 +4,12 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-15
+
+### Added
+- Bag summary: free slots of your general bags and the vendor value of the gray items in them. The HUD tooltip shows one row when there is something to sell or fewer than 5 slots are free; the dashboard Overview has a small "Bags" section. The scan is cached and refreshed on bag updates; loot crediting is not affected.
+- CSV export of the shown dashboard table now writes raw numbers where the table knows them (money in copper, durations in seconds, plain counts and rates), follows the current sort order and search filter, quotes fields as RFC 4180 requires, and opens in a read-only, pre-selected popup. The CSV is built by the pure function `ns.Csv.Build`.
+
 ## [0.17.0] - 2026-12-15
 
 ### Added

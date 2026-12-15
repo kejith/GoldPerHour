@@ -1488,6 +1488,11 @@ local function FillTooltip()
         )
     end
 
+    local bagLabel, bagText, bagLow = ns.Bags.TooltipLine()
+    if bagLabel then
+        GameTooltip:AddDoubleLine(bagLabel, bagText, 0.75, 0.85, 1, 1, bagLow and 0.35 or 1, bagLow and 0.35 or 1)
+    end
+
     local accTotal = ns.Wealth.Total()
     local charGold = ns.Wealth.CharMoney()
     local delta24 = ns.Wealth.Delta(db.wealth and db.wealth.accountHistory, 86400, accTotal)
@@ -3525,7 +3530,10 @@ function handlers.CHAT_MSG_LOOT(text)
     SettleOwnLoot(link, id, qty, 0)
 end
 
-function handlers.BAG_UPDATE_DELAYED() ns.ProcessBagWatches() end
+function handlers.BAG_UPDATE_DELAYED()
+    ns.Bags.Invalidate() -- the bag summary of the HUD tooltip and dashboard is rescanned on its next use
+    ns.ProcessBagWatches()
+end
 
 function handlers.CHAT_MSG_MONEY(text) ns.Ledger.OnChatMsgMoney(text, loot, CreditSessionMoney) end
 
