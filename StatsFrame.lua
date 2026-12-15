@@ -88,8 +88,14 @@ local sessionBar, sessionBarBtns
 local mobBar, mobBarBtns
 
 local function ClampSize(w, h)
-    w = math.max(MIN_W, math.min(MAX_W, math.floor((w or DEFAULT_W) + 0.5)))
-    h = math.max(MIN_H, math.min(MAX_H, math.floor((h or DEFAULT_H) + 0.5)))
+    -- A saved size from a larger screen must still fit this one: at most 95% of the UI, never below the minimum.
+    local maxW, maxH = MAX_W, MAX_H
+    local uw = UIParent and UIParent.GetWidth and UIParent:GetWidth()
+    local uh = UIParent and UIParent.GetHeight and UIParent:GetHeight()
+    if type(uw) == "number" and uw > 0 then maxW = math.max(MIN_W, math.min(maxW, math.floor(uw * 0.95))) end
+    if type(uh) == "number" and uh > 0 then maxH = math.max(MIN_H, math.min(maxH, math.floor(uh * 0.95))) end
+    w = math.max(MIN_W, math.min(maxW, math.floor((w or DEFAULT_W) + 0.5)))
+    h = math.max(MIN_H, math.min(maxH, math.floor((h or DEFAULT_H) + 0.5)))
     return w, h
 end
 
@@ -809,7 +815,7 @@ local function RenderTableView()
                 if tableFilterText ~= "" and #rawTableRows > 0 then
                     msg = ns.L.noMatches
                 else
-                    msg = ns.L.nothing .. " - " .. (currentEmptyText or ns.L.emptyLootHint)
+                    msg = currentEmptyText or ns.L.emptyLootHint
                 end
                 rf.cols[1]:SetText(ColorText("8f8272", msg))
                 rf.cols[1]:Show()
@@ -1733,6 +1739,13 @@ local function RenderOverview()
                 ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))),
             },
         }
+    end
+
+    -- A fresh install has nothing to total: show the empty state instead of four zero cards.
+    if #list == 0 and p.lootTotal == 0 and p.income == 0 and p.expense == 0 and (p.ah.sales or 0) == 0 then
+        for i = 1, 4 do
+            SetKpi(i, nil)
+        end
     end
 
     ConfigureTable(CONTENT_TOP - KPI_H - 10, {
@@ -2767,17 +2780,79 @@ local function BuildSettingsBox(parent)
     -- Scrollable interior above the 40px status footer so 740x500 minimum window never clips controls
     local scroll = CreateFrame("ScrollFrame", nil, box)
     scroll:SetPoint("TOPLEFT", 2, -2)
-    scroll:SetPoint("BOTTOMRIGHT", -2, 42)
+    scroll:SetPoint("BOTTOMRIGHT", -12, 42)
     scroll:EnableMouseWheel(true)
     local sc = CreateFrame("Frame", nil, scroll)
     sc:SetSize(700, 460)
     if scroll.SetScrollChild then scroll:SetScrollChild(sc) end
-    local scrollPos = 0
-    scroll:SetScript("OnMouseWheel", function(self, delta)
-        local maxScroll = math.max(0, (sc:GetHeight() or 460) - (self:GetHeight() or 320))
-        scrollPos = math.max(0, math.min(maxScroll, scrollPos - delta * 28))
-        if self.SetVerticalScroll then self:SetVerticalScroll(scrollPos) end
+
+    -- Thin scrollbar (same look as the table's): shows that more settings sit below the fold and drags like one.
+    local bar = { pos = 0, scroll = scroll, child = sc }
+    bar.track = CreateFrame("Frame", nil, box)
+    bar.track:SetWidth(8)
+    bar.track:SetPoint("TOPRIGHT", box, "TOPRIGHT", -2, -2)
+    bar.track:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", -2, 42)
+    bar.track:EnableMouse(true)
+    solid(bar.track, "BACKGROUND", THEME.track, -2):SetAllPoints()
+    bar.thumb = solid(bar.track, "ARTWORK", THEME.thumb, 1)
+    function bar.max()
+        local view = scroll.GetHeight and scroll:GetHeight() or 0
+        return math.max(0, (sc:GetHeight() or 0) - (type(view) == "number" and view or 0))
+    end
+    function bar.sync()
+        local maxScroll = bar.max()
+        local view = scroll.GetHeight and scroll:GetHeight()
+        if maxScroll <= 0 or type(view) ~= "number" or view <= 0 then
+            bar.track:Hide()
+            return
+        end
+        bar.pos = math.max(0, math.min(maxScroll, bar.pos))
+        local trackH = math.max(20, view - 2)
+        local thumbH = math.max(22, math.floor(trackH * view / (view + maxScroll)))
+        local off = math.floor(bar.pos / maxScroll * math.max(0, trackH - thumbH))
+        bar.trackH, bar.thumbH = trackH, thumbH
+        bar.thumb:SetHeight(thumbH)
+        bar.thumb:ClearAllPoints()
+        bar.thumb:SetPoint("TOPLEFT", bar.track, "TOPLEFT", 1, -1 - off)
+        bar.thumb:SetPoint("TOPRIGHT", bar.track, "TOPRIGHT", -1, -1 - off)
+        bar.track:Show()
+    end
+    function bar.scrollTo(value)
+        bar.pos = math.max(0, math.min(bar.max(), value))
+        if scroll.SetVerticalScroll then scroll:SetVerticalScroll(bar.pos) end
+        bar.sync()
+    end
+    function bar.fromCursor()
+        local top = bar.track.GetTop and bar.track:GetTop()
+        local scale = (bar.track.GetEffectiveScale and bar.track:GetEffectiveScale()) or 1
+        local cy = GetCursorPosition and select(2, GetCursorPosition())
+        local trackH, thumbH, maxScroll = bar.trackH or 0, bar.thumbH or 22, bar.max()
+        if not (top and cy) or trackH <= thumbH or maxScroll <= 0 then return end
+        local ratio = math.max(0, math.min(1, ((top - cy / scale) - thumbH / 2) / (trackH - thumbH)))
+        bar.scrollTo(ratio * maxScroll)
+    end
+    bar.track:SetScript("OnEnter", function() colorTex(bar.thumb, THEME.thumbHover) end)
+    bar.track:SetScript("OnLeave", function()
+        if not bar.dragging then colorTex(bar.thumb, THEME.thumb) end
     end)
+    bar.track:SetScript("OnMouseDown", function(_, button)
+        if button ~= "LeftButton" then return end
+        bar.dragging = true
+        colorTex(bar.thumb, THEME.thumbHover)
+        bar.fromCursor()
+        bar.track:SetScript("OnUpdate", bar.fromCursor)
+    end)
+    local function release()
+        bar.dragging = false
+        bar.track:SetScript("OnUpdate", nil)
+        colorTex(bar.thumb, THEME.thumb)
+    end
+    bar.track:SetScript("OnMouseUp", release)
+    bar.track:SetScript("OnHide", release)
+    bar.track:Hide()
+    scroll:SetScript("OnMouseWheel", function(_, delta) bar.scrollTo(bar.pos - delta * 28) end)
+    scroll:SetScript("OnSizeChanged", function() bar.scrollTo(bar.pos) end)
+    box.scrollBar = bar
 
     local updaters = {}
     local checkItems = {}
@@ -2800,13 +2875,15 @@ local function BuildSettingsBox(parent)
         return startY - 18
     end
 
-    local function AttachTip(widget, tipKey)
-        if not tipKey then return end
+    local function AttachTip(widget, tipKey, extraKey)
+        if not tipKey and not extraKey then return end
         widget:HookScript("OnEnter", function(self)
-            local txt = ns.L[tipKey]
-            if txt and GameTooltip then
+            local txt = tipKey and ns.L[tipKey]
+            local extra = extraKey and ns.L[extraKey]
+            if (txt or extra) and GameTooltip then
                 GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-                GameTooltip:SetText(txt, 0.9, 0.9, 0.9, 1, true)
+                GameTooltip:SetText(txt or extra, 0.9, 0.9, 0.9, 1, true)
+                if txt and extra then GameTooltip:AddLine(extra, 0.60, 0.60, 0.60) end
                 GameTooltip:Show()
             end
         end)
@@ -3078,7 +3155,7 @@ local function BuildSettingsBox(parent)
             if ns.ApplyLiveSettings then ns.ApplyLiveSettings() end
         end)
         tipKey = tipKey or SettingTipKey(labelKey)
-        AttachTip(btn, tipKey)
+        AttachTip(btn, tipKey, "cyclerBackHint")
         local help = AddHelp(labelKey, tipKey)
         if help then
             help:SetParent(row)
@@ -3242,7 +3319,8 @@ local function BuildSettingsBox(parent)
 
     box.layout = function()
         local innerW = math.max(400, (curW - 2 * PAD) - 32)
-        sc:SetSize(innerW + 24, math.max(460, math.max(math.abs(y), math.abs(ry)) + 44))
+        sc:SetSize(innerW + 14, math.max(460, math.max(math.abs(y), math.abs(ry)) + 44))
+        bar.scrollTo(bar.pos)
         local gap = 20
         local leftW = math.floor((innerW - gap) * 0.50)
         local rightW = math.max(240, innerW - gap - leftW)
@@ -3263,6 +3341,8 @@ local function BuildSettingsBox(parent)
             if sh.right then sh.fs:SetWidth(rightW) end
         end
     end
+
+    box.cyclerItems = cyclerItems
 
     box.applyLanguage = function()
         for _, item in ipairs(checkItems) do
@@ -3469,6 +3549,15 @@ local function BuildSessionBar()
             end
         end
     end)
+    btnReport:HookScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(ns.L.chatReportBtn, 1, 0.82, 0)
+        GameTooltip:AddLine(ns.L.chatReportTip, 0.85, 0.85, 0.85, true)
+        GameTooltip:Show()
+    end)
+    btnReport:HookScript("OnLeave", function(self)
+        if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+    end)
     sessionBarBtns = {
         graphs = btnGraphs,
         resume = btnResume,
@@ -3533,9 +3622,9 @@ local function BuildFrame()
     local MIN_W, MIN_H, MAX_W, MAX_H = 740, 500, 1280, 920
     local TITLE_H, TABS_H, BAR_H, FOOT_H, ROW_HEIGHT, MAX_ROWS = 36, 30, 30, 34, 22, 36
     local LOGO = "Interface\\Icons\\INV_Misc_Coin_01"
-    if db and type(db.statsSize) == "table" then
-        curW, curH = ClampSize(db.statsSize[1], db.statsSize[2])
-    end
+    -- Saved or default: the window never starts larger than the screen.
+    local savedSize = db and type(db.statsSize) == "table" and db.statsSize or { curW, curH }
+    curW, curH = ClampSize(savedSize[1], savedSize[2])
 
     frame = CreateFrame("Frame", "GoldPerHourStatsFrame", UIParent)
     frame:SetSize(curW, curH)
@@ -3914,21 +4003,11 @@ local function BuildFrame()
         rf:RegisterForClicks("LeftButtonUp", "RightButtonUp")
         rf:SetScript("OnClick", function(self, btn)
             if not self.entry then return end
-            if btn == "RightButton" and self.entry.itemID and ns.SetItemOverride then
-                local id = self.entry.itemID
-                local cur = ns.GetItemOverride(id)
-                local name = ItemNameByID(id)
-                if not cur then
-                    ns.SetItemOverride(id, "ignore", nil, name)
-                    ns.Print(ns.L.overrideSet:format(id, ns.L.overrideIgnored))
-                elseif cur.mode == "ignore" then
-                    ns.SetItemOverride(id, "vendor", nil, name)
-                    ns.Print(ns.L.overrideSet:format(id, ns.L.overrideVendor))
-                else
-                    ns.SetItemOverride(id, "clear")
-                    ns.Print(ns.L.overrideCleared:format(id))
+            if btn == "RightButton" then
+                if self.entry.itemID and IsAltKeyDown and IsAltKeyDown() then
+                    UI.CycleItemOverride(self.entry.itemID, ItemNameByID(self.entry.itemID))
+                    Stats.Refresh()
                 end
-                Stats.Refresh()
                 return
             end
             if self.entry.itemID and IsShiftKeyDown and IsShiftKeyDown() and ns.InsertItemLink(self.entry.itemID) then

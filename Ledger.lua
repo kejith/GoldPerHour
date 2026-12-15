@@ -769,24 +769,87 @@ function Ledger.OnChatMsgMoney(text, lootState, onSessionMoney)
 end
 
 -- Handle LOOT_ITEM_ROLL_WON (items won via Need/Greed in groups/dungeons/raids without opening a loot window).
-function Ledger.OnLootRollWon(link, qty, onSessionItem)
+function Ledger.OnLootRollWon(link, qty, onSessionItem, notARoll, category)
     if not db or not link or ns.IsSecret(link) then return end
     qty = (type(qty) == "number" and qty > 0) and qty or 1
     local item = Item:CreateFromItemLink(link)
     if item:IsItemEmpty() then return end
     local zone = ns.Where()
     local charKey = ns.CharKey()
-    local cat = ns.WorldCategory and ns.WorldCategory() or "dungeon"
-    item:ContinueOnItemLoad(function()
-        local id = item:GetItemID()
+    local cat = category or (ns.WorldCategory and ns.WorldCategory()) or "dungeon"
+    local done = false
+    local function book()
+        if done then return end
+        done = true
+        local id = item:GetItemID() or ns.ItemIDFromLink(link)
         local name = link:match("%[(.-)%]")
         local unit, vendorUnit, quality, source = ns.ItemValue(link)
+        unit, vendorUnit = unit or 0, vendorUnit or 0
+        if quality == nil and id and C_Item and C_Item.GetItemQualityByID then
+            -- The 5 s fallback may run before the item is cached: the quality is known from its id alone.
+            local okQ, q = pcall(C_Item.GetItemQualityByID, id)
+            if okQ and type(q) == "number" then quality = q end
+        end
         local value = unit * qty
         local vendorValue = vendorUnit * qty
-        if db.activeRun then db.activeRun.rollsWon = (db.activeRun.rollsWon or 0) + 1 end
+        if db.activeRun and not notARoll then db.activeRun.rollsWon = (db.activeRun.rollsWon or 0) + 1 end
         Ledger.RecordLootItem(cat, id, link, name, quality, qty, value, vendorValue, source, zone, charKey)
         if onSessionItem then onSessionItem(cat, id, link, quality, qty, value, vendorValue, source, zone) end
-    end)
+    end
+    item:ContinueOnItemLoad(book)
+    -- An item the client never loads must not vanish from the books: after 5 s it is booked from its link alone.
+    C_Timer.After(5, book)
+end
+
+-- The player's own "You receive loot: [item]x3." lines (CHAT_MSG_LOOT). Other players' lines, rolls, crafted and
+-- pushed items (quest rewards, vendor purchases, mail) are not loot and never match. Returns link, quantity.
+local OWN_LOOT_KEYS = {
+    "LOOT_ITEM_SELF_MULTIPLE",
+    "LOOT_ITEM_BONUS_ROLL_SELF_MULTIPLE",
+    "LOOT_ITEM_SELF",
+    "LOOT_ITEM_BONUS_ROLL_SELF",
+}
+local ownLootPats
+local function BuildOwnLootPats()
+    ownLootPats = {}
+    for _, key in ipairs(OWN_LOOT_KEYS) do
+        local fmt = _G[key]
+        local pat = ns.FormatToPattern(fmt)
+        if pat then
+            -- Captures come in order of appearance; the link is the first %s, the quantity the first %d.
+            local linkCap, qtyCap, n = nil, nil, 0
+            for kind in fmt:gmatch("%%%d*%$?([sd])") do
+                n = n + 1
+                if kind == "s" and not linkCap then linkCap = n end
+                if kind == "d" and not qtyCap then qtyCap = n end
+            end
+            -- Text before the first placeholder: a cheap literal test that spares the pattern match (and its capture
+            -- table) for the many chat lines that are not the player's own loot.
+            local prefix = fmt:match("^([^%%]*)") or ""
+            if linkCap then
+                ownLootPats[#ownLootPats + 1] = { pat = pat, link = linkCap, qty = qtyCap, prefix = prefix }
+            end
+        end
+    end
+end
+
+function Ledger.ParseOwnLoot(text)
+    if type(text) ~= "string" or ns.IsSecret(text) then return nil end
+    if not text:find("item:", 1, true) then return nil end
+    if ownLootPats == nil then BuildOwnLootPats() end
+    for _, p in ipairs(ownLootPats) do
+        if p.prefix == "" or text:find(p.prefix, 1, true) == 1 then
+            local c1, c2, c3 = text:match(p.pat)
+            local link = (p.link == 1 and c1) or (p.link == 2 and c2) or (p.link == 3 and c3) or nil
+            if link and ns.ItemIDFromLink(link) then
+                local raw = (p.qty == 1 and c1) or (p.qty == 2 and c2) or (p.qty == 3 and c3) or nil
+                local qty = tonumber(raw) or 1
+                if qty < 1 then qty = 1 end
+                return link, qty
+            end
+        end
+    end
+    return nil
 end
 
 local soldSubjectPat

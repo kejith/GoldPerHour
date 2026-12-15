@@ -12,6 +12,7 @@ local SCHEMA_VERSION = 2 -- bumped when the saved layout changes; see the prunin
 local REFRESH_MIN_GAP = 0.15 -- seconds between two event-driven HUD refreshes (the ticker refreshes at 2 Hz)
 local PENDING_LOOT_RECHECK = { 0.4, 1, 2, 3.5, 5.2 } -- group loot: seconds after a cleared slot until the bags are checked again
 local PENDING_LOOT_TIMEOUT = 5 -- group loot: a cleared slot that never reaches the bags within this time was taken by someone else
+local CHAT_SETTLE = 1 -- seconds an own loot chat line waits for the loot window to book the item first
 local ROLL_DEDUPE_WINDOW = 6 -- a slot and a won roll of the same item and quantity within this time are one item
 
 ns.SESSION_CATEGORIES = {
@@ -29,6 +30,8 @@ ns.SESSION_CATEGORIES = {
 
 -- Settings the desktop app can change through AppRequest.lua (window visibility and custom spells live in
 -- db.hidden, db.herbSpells and db.miningSpells).
+ns.NEW_INSTALL_MIN_DROP_VALUE = 250000 -- 25g: a new install is not flooded by cheap stacks (existing saves keep 5g)
+
 local DEFAULTS = {
     scale = 1, -- window scale
     tooltipItems = 6, -- items listed per category in the tooltip
@@ -489,11 +492,11 @@ local function GetBar(category)
     icon:SetTexture(meta.icon)
     icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 
-    bar.amount = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    bar.amount = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmallOutline")
     bar.amount:SetPoint("RIGHT", -4, 0)
     bar.amount:SetJustifyH("RIGHT")
 
-    local name = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local name = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmallOutline")
     name:SetPoint("LEFT", icon, "RIGHT", 4, 0)
     name:SetPoint("RIGHT", bar.amount, "LEFT", -4, 0)
     name:SetJustifyH("LEFT")
@@ -553,11 +556,11 @@ local function GetMetricBar(metricKey)
         icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
     end
 
-    bar.amount = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    bar.amount = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmallOutline")
     bar.amount:SetPoint("RIGHT", -4, 0)
     bar.amount:SetJustifyH("RIGHT")
 
-    local name = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local name = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmallOutline")
     name:SetPoint("LEFT", BAR_HEIGHT + (isFaction and 14 or 4), 0)
     name:SetPoint("RIGHT", bar.amount, "LEFT", -4, 0)
     name:SetJustifyH("LEFT")
@@ -1330,11 +1333,12 @@ local function FillTooltip()
         1,
         1
     )
+    if viewElapsed < WARMUP and (running or HasSession()) then GameTooltip:AddLine(L.warmup, 0.6, 0.6, 0.6) end
     if Setting("trackAlways") and ns.Metrics then
         local gSnap = ns.Metrics.Snapshot("global")
         local gRate = RateFor(gSnap.goldTotal, gSnap.elapsed)
         GameTooltip:AddDoubleLine(
-            L.global,
+            L.ttGlobal,
             Money(gSnap.goldTotal)
                 .. (gRate and (" · " .. Money(gRate) .. "/h") or "")
                 .. " "
@@ -1412,7 +1416,7 @@ local function FillTooltip()
     local vendorTotal = VendorTotalFor(viewCoin, viewItems)
     if vendorTotal > 0 and viewTotal > 0 then
         GameTooltip:AddLine(" ")
-        GameTooltip:AddDoubleLine(L.vendorShare, Money(vendorTotal), 0.75, 0.75, 0.75, 0.85, 0.85, 0.85)
+        GameTooltip:AddDoubleLine(L.ttVendorShare, Money(vendorTotal), 0.75, 0.75, 0.75, 0.85, 0.85, 0.85)
     end
 
     -- Top zones of the displayed scope
@@ -1435,7 +1439,7 @@ local function FillTooltip()
     local netStr = todayNet == 0 and Money(0)
         or (todayNet > 0 and GREEN:format("+" .. Money(todayNet)) or RED:format("-" .. Money(-todayNet)))
     GameTooltip:AddDoubleLine(
-        L.today,
+        L.ttToday,
         Money(todayLoot) .. " " .. GREY:format("(") .. netStr .. GREY:format(")"),
         1,
         0.82,
@@ -1551,7 +1555,7 @@ local function FillTooltip()
         end
     end
     GameTooltip:AddLine(L.headlineClickHint, 0.6, 0.6, 0.6)
-    GameTooltip:AddLine(L.hint, 0.6, 0.6, 0.6)
+    GameTooltip:AddLine(Setting("hudLocked") and L.hintLocked or L.hint, 0.6, 0.6, 0.6)
     GameTooltip:Show()
 end
 
@@ -1908,8 +1912,16 @@ local function TryAfkResume()
     if not ns.IsSecret(isAfk) and isAfk then return false end
     afkPaused = false
     Start()
-    Print(L.afkResumed)
+    ns.AutoPauseNotice(L.afkResumed)
     return true
+end
+
+-- The HUD shows the paused state; the chat line is only for the first pause and resume of a session.
+function ns.AutoPauseNotice(text)
+    ns.autoPauseSaid = ns.autoPauseSaid or {}
+    if ns.autoPauseSaid[text] then return end
+    ns.autoPauseSaid[text] = true
+    Print(text)
 end
 
 local function MarkActivity()
@@ -1965,6 +1977,7 @@ local function EnsureDropToast()
         if self.tipLink then
             GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
             GameTooltip:SetHyperlink(self.tipLink)
+            GameTooltip:AddLine(L.toastHint, 0.6, 0.6, 0.6)
             GameTooltip:Show()
         end
     end)
@@ -2037,6 +2050,14 @@ local function EnsureDropToast()
     return f
 end
 
+function ns.ResetToastPosition()
+    if db then db.toastPos = nil end
+    if dropToast then
+        dropToast:ClearAllPoints()
+        dropToast:SetPoint("TOP", UIParent, "TOP", 0, -140)
+    end
+end
+
 local function ShowToastEntry(entry)
     local toast = EnsureDropToast()
     toast.showEntry = ShowToastEntry
@@ -2068,14 +2089,22 @@ local function ShowToastEntry(entry)
     toast.hovered = toast.IsMouseOver and toast:IsMouseOver() or false
     dropToastHideAt = GetTime() + TOAST_SECONDS
     toast:Show()
+    ns.PlayDropSound()
+end
+
+-- One sound per banner (or per 2 s without banners): a boss with five drops must not play five overlapping sounds.
+function ns.PlayDropSound()
+    if not db or not Setting("dropAlertSound") or type(PlaySound) ~= "function" then return end
+    local now = GetTime()
+    if ns.lastDropSoundAt and now - ns.lastDropSoundAt < 2 then return end
+    ns.lastDropSoundAt = now
+    local kit = (SOUNDKIT and (SOUNDKIT.UI_EPICLOOT_TOAST or SOUNDKIT.IG_QUEST_LIST_COMPLETE)) or 8959
+    pcall(PlaySound, kit, "Master")
 end
 
 function ns.OnNotableDrop(drop, link)
     if not db or not drop then return end
-    if Setting("dropAlertSound") and type(PlaySound) == "function" then
-        local kit = (SOUNDKIT and (SOUNDKIT.UI_EPICLOOT_TOAST or SOUNDKIT.IG_QUEST_LIST_COMPLETE)) or 8959
-        pcall(PlaySound, kit, "Master")
-    end
+    if not Setting("dropAlertToast") then ns.PlayDropSound() end
     if Setting("dropAlertToast") then
         local toast = EnsureDropToast()
         local entry = { drop = drop, link = link }
@@ -2150,11 +2179,12 @@ local function SetVisible(shown)
     if shown then
         Refresh()
     else
-        Print(L.hidden)
-        -- Nobody reads chat while playing: say once how to bring the window back.
+        -- Nobody reads chat while playing: say once how to bring the window back (one line, not two).
         if not db.closeHintShown then
             db.closeHintShown = true
             Print(L.hiddenFirst)
+        else
+            Print(L.hidden)
         end
     end
 end
@@ -2315,6 +2345,7 @@ local function Reset()
         running = false
     end
     afkPaused = false
+    ns.autoPauseSaid = nil
     sessionGen = sessionGen + 1
     local archivedId = Archive()
     db.elapsed = 0
@@ -2526,20 +2557,64 @@ local function CreditSessionItem(category, id, link, quality, quantity, value, v
     Refresh()
 end
 
--- An item reaches the books through two doors: the loot window (LOOT_SLOT_CLEARED) and a won roll
--- (LOOT_ITEM_ROLL_WON). A roll the player wins while the corpse is still open can arrive through both. The first
--- door books the item (ledger and session); the second one only adds what the first does not know: the tracker
--- attribution (slot door) or the won-roll counter (roll door).
+-- An item reaches the books through three doors: the loot window (LOOT_SLOT_CLEARED), a won roll
+-- (LOOT_ITEM_ROLL_WON) and the player's own "You receive loot" chat line (CHAT_MSG_LOOT). One real item can arrive
+-- through any subset of them, in any order. Per item id and quantity the first door books the item (ledger and
+-- session); every further door of a different kind joins that entry and only adds what the first does not know: the
+-- tracker attribution (slot door) or the won-roll counter (roll door).
 local recentCredits = {}
+local claimCalls = 0
 local function ClaimItemCredit(kind, id, qty)
     if not id then return false end
     local now = GetTime()
-    local c = recentCredits[id]
-    if c and c.kind ~= kind and c.qty == qty and now >= c.at and now - c.at <= ROLL_DEDUPE_WINDOW then
-        recentCredits[id] = nil
-        return true
+    claimCalls = claimCalls + 1
+    if claimCalls % 64 == 0 then
+        for k, list in pairs(recentCredits) do
+            local alive = false
+            for _, c in ipairs(list) do
+                if now >= c.at and now - c.at <= ROLL_DEDUPE_WINDOW then alive = true end
+            end
+            if not alive then recentCredits[k] = nil end
+        end
     end
-    recentCredits[id] = { kind = kind, qty = qty, at = now }
+    local list = recentCredits[id]
+    if not list then
+        list = {}
+        recentCredits[id] = list
+    end
+    for _, c in ipairs(list) do
+        if c.qty == qty and not c.kinds[kind] and now >= c.at and now - c.at <= ROLL_DEDUPE_WINDOW then
+            c.kinds[kind] = true
+            return true
+        end
+    end
+    -- Drop the expired entries of this id before adding the new one.
+    for i = #list, 1, -1 do
+        local c = list[i]
+        if not (now >= c.at and now - c.at <= ROLL_DEDUPE_WINDOW) then table.remove(list, i) end
+    end
+    list[#list + 1] = { qty = qty, at = now, kinds = { [kind] = true } }
+    return false
+end
+
+-- Joins the chat door to an entry another door (slot, roll) already booked, without creating a new entry. A line
+-- whose item the slot door has already confirmed must not confirm a second waiting slot of the same size.
+local function JoinChatCredit(id, qty)
+    local list = id and recentCredits[id]
+    if not list then return false end
+    local now = GetTime()
+    for _, c in ipairs(list) do
+        if
+            c.qty == qty
+            and not c.kinds.chat
+            and (c.kinds.slot or c.kinds.roll)
+            and now >= c.at
+            and now - c.at <= ROLL_DEDUPE_WINDOW
+        then
+            c.kinds.chat = true
+            return true
+        end
+    end
     return false
 end
 
@@ -2565,7 +2640,7 @@ local bagWatch = {}
 
 function ns.ResetBagWatch()
     for id, w in pairs(bagWatch) do
-        if #w.pending == 0 then bagWatch[id] = nil end
+        if #w.pending == 0 and not (w.chat and #w.chat > 0) then bagWatch[id] = nil end
     end
 end
 
@@ -2579,7 +2654,8 @@ end
 
 local function ProcessBagWatch(id, final)
     local w = bagWatch[id]
-    if not w or #w.pending == 0 then return end
+    -- A slot the chat line confirmed has no pending entry left but still waits for its share of the bag growth.
+    if not w or (#w.pending == 0 and not (w.chat and #w.chat > 0)) then return end
     local have = BagCount(id)
     local pending = w.pending
     if not have then
@@ -2594,6 +2670,19 @@ local function ProcessBagWatch(id, final)
     if have < w.base + w.confirmed then w.base = have - w.confirmed end
     local avail = have - (w.base + w.confirmed)
     local now = GetTime()
+    -- Slots the chat line already confirmed take their share of the growth first (the line can precede the bags).
+    if w.chat then
+        for i = #w.chat, 1, -1 do
+            local c = w.chat[i]
+            if now >= c.deadline then
+                table.remove(w.chat, i)
+            elseif avail >= c.qty then
+                avail = avail - c.qty
+                w.confirmed = w.confirmed + c.qty
+                table.remove(w.chat, i)
+            end
+        end
+    end
     while avail > 0 do
         local pick
         for i, p in ipairs(pending) do
@@ -2622,6 +2711,23 @@ local function ProcessBagWatch(id, final)
             table.remove(pending, i)
         end
     end
+end
+
+-- The player's own loot line names an item and quantity that really arrived: it confirms a waiting slot of the same
+-- item and size without waiting for the bag count (which the line may precede). Returns true if a slot was confirmed.
+function ns.ConfirmBagWatchSlot(id, qty)
+    local w = bagWatch[id]
+    if not w then return false end
+    for i, p in ipairs(w.pending) do
+        if p.qty == qty then
+            table.remove(w.pending, i)
+            w.chat = w.chat or {}
+            w.chat[#w.chat + 1] = { qty = qty, deadline = GetTime() + PENDING_LOOT_TIMEOUT + 2 }
+            p.fn()
+            return true
+        end
+    end
+    return false
 end
 
 function ns.ProcessBagWatches()
@@ -2789,6 +2895,8 @@ function handlers.ADDON_LOADED(name)
     if name ~= ADDON then return end
     frame:UnregisterEvent("ADDON_LOADED")
 
+    -- An empty save is a new install: only then the first-run defaults below apply (existing saves keep theirs).
+    local freshInstall = type(GoldPerHourDB) ~= "table" or next(GoldPerHourDB) == nil
     GoldPerHourDB = GoldPerHourDB or {}
     db = GoldPerHourDB
     ns.db = db
@@ -2803,6 +2911,13 @@ function handlers.ADDON_LOADED(name)
         db.items[category] = db.items[category] or {}
     end
     db.settings = db.settings or {}
+    if freshInstall then
+        db.settings.autoStart = true
+        db.settings.minDropValue = ns.NEW_INSTALL_MIN_DROP_VALUE
+        db.welcomed = false
+    elseif db.welcomed == nil then
+        db.welcomed = true
+    end
     -- Settings that no version knows (renamed or dropped keys) would otherwise stay in the file for good.
     -- Only a save of an older layout is cleaned: a newer file (downgrade, or a newer desktop app) keeps its keys.
     if (tonumber(db.schemaVersion) or 0) < SCHEMA_VERSION then
@@ -2974,6 +3089,10 @@ function handlers.PLAYER_ENTERING_WORLD(_, isReloadingUi)
     local shouldResume = isReloadingUi and db.resume
     db.resume = nil
     local requestActed = RunAppRequest()
+    if db.welcomed == false then
+        db.welcomed = true
+        Print(L.welcome)
+    end
     if shouldResume and not requestActed and not running and Setting("resumeAfterReload") then
         Start()
         Print(L.resumed)
@@ -3030,7 +3149,7 @@ function handlers.PLAYER_FLAGS_CHANGED(unit)
     if ns.IsSecret(isAfk) then return end
     if isAfk and running then
         Stop(true)
-        Print(L.afkPaused)
+        ns.AutoPauseNotice(L.afkPaused)
     elseif not isAfk then
         TryAfkResume()
     end
@@ -3115,6 +3234,7 @@ end
 function handlers.LOOT_CLOSED()
     -- Slots are wiped on the next open, so a late LOOT_SLOT_CLEARED still counts.
     loot.open = false
+    loot.closedAt = GetTime()
     loot.moneyUntil = GetTime() + MONEY_GRACE
     ns.ClearGatherCast()
 end
@@ -3127,6 +3247,64 @@ function handlers.LOOT_ITEM_ROLL_WON(itemLink, rollQuantity)
         return
     end
     ns.Ledger.OnLootRollWon(itemLink, rollQuantity, CreditSessionItem)
+end
+
+-- A loot window slot of this item and size that has not been cleared yet: the slot door will book it.
+local function SlotStillWaiting(id, qty)
+    if not loot.open then return false end
+    for _, entry in pairs(loot.slots) do
+        if entry.quantity == qty and ns.ItemIDFromLink(entry.link) == id then return true end
+    end
+    return false
+end
+
+-- The doors that already know this item: an entry another door booked, or a cleared slot waiting for its proof.
+-- Loot of the window that just closed keeps its category (gathering or skinning in a dungeon is not "dungeon").
+local function OwnLootCategory()
+    if loot.category and (loot.open or (loot.closedAt and GetTime() - loot.closedAt <= 10)) then
+        return loot.category
+    end
+    return nil
+end
+
+local function ResolveOwnLoot(id, qty, link)
+    if JoinChatCredit(id, qty) then return true end
+    if ns.ConfirmBagWatchSlot(id, qty) then
+        -- The slot may have joined an entry that already carries the chat kind (an earlier item of the same id and
+        -- size): then this chat line has nothing left to join and the item must be booked here.
+        if not ClaimItemCredit("chat", id, qty) then
+            ns.Ledger.OnLootRollWon(link, qty, CreditSessionItem, true, OwnLootCategory())
+        end
+        return true
+    end
+    return false
+end
+
+-- After a moment of settling the line is booked here, unless a door took it. A window slot of the same item and size
+-- still open may be this item (it clears soon) or another player's: it gets one more settle period, then the line
+-- counts (a slot that clears later joins this entry instead of booking twice).
+local function SettleOwnLoot(link, id, qty, attempt)
+    C_Timer.After(CHAT_SETTLE, function()
+        if ResolveOwnLoot(id, qty, link) then return end
+        if attempt < 1 and SlotStillWaiting(id, qty) then
+            SettleOwnLoot(link, id, qty, attempt + 1)
+            return
+        end
+        if ClaimItemCredit("chat", id, qty) then return end
+        ns.Ledger.OnLootRollWon(link, qty, CreditSessionItem, true, OwnLootCategory())
+    end)
+end
+
+-- The player's own "You receive loot: [item]x3." line. Only the player's own lines match (see Ledger.ParseOwnLoot).
+-- It confirms a waiting group slot; a line no door booked within a moment (master loot handed to the player,
+-- personal loot, bonus roll, a slot the snapshot missed) is booked here through the roll path.
+function handlers.CHAT_MSG_LOOT(text)
+    if not db then return end
+    local link, qty = ns.Ledger.ParseOwnLoot(text)
+    if not link then return end
+    local id = ns.ItemIDFromLink(link)
+    if ResolveOwnLoot(id, qty, link) then return end
+    SettleOwnLoot(link, id, qty, 0)
 end
 
 function handlers.BAG_UPDATE_DELAYED() ns.ProcessBagWatches() end
@@ -3217,6 +3395,9 @@ function handlers.AUCTION_HOUSE_SHOW()
     MarkActivity()
     ns.Ledger.SetContext("ah", true)
 end
+-- Crafting and banking are real play too: they must not look idle to the idle auto-pause.
+function handlers.TRADE_SKILL_SHOW() MarkActivity() end
+function handlers.BANKFRAME_OPENED() MarkActivity() end
 function handlers.AUCTION_HOUSE_CLOSED() ns.Ledger.SetContext("ah", false) end
 function handlers.AUCTION_HOUSE_AUCTION_CREATED() ns.Ledger.OnAuctionCreated() end
 function handlers.OWNED_AUCTIONS_UPDATED() ns.Ledger.ScanOwnedAuctions() end
@@ -3311,14 +3492,15 @@ HideTooltip = function()
     GameTooltip:Hide()
 end
 
-headlineButton:SetScript("OnDragStart", StartMoving)
-headlineButton:SetScript("OnDragStop", StopMoving)
-headlineButton:SetScript("OnClick", function(_, button)
-    if button == "RightButton" then
-        ns.Stats.ShowSessionRates(Setting("hudMetric"))
-        return
-    end
-    local cur = Setting("hudMetric")
+-- Cycling skips metrics without data: an empty "--" headline is not worth a click. Gold always counts.
+function ns.NextHudMetric(cur)
+    local snap = ns.Metrics and ns.Metrics.Snapshot("session")
+    local has = {
+        gold = true,
+        xp = snap and (snap.xp or 0) > 0,
+        honor = snap and ((snap.honor or 0) > 0 or (snap.hk or 0) > 0),
+        rep = snap and (snap.rep or 0) > 0,
+    }
     local idx = 1
     for i, m in ipairs(HUD_METRICS) do
         if m == cur then
@@ -3326,7 +3508,21 @@ headlineButton:SetScript("OnClick", function(_, button)
             break
         end
     end
-    db.settings.hudMetric = HUD_METRICS[(idx % #HUD_METRICS) + 1]
+    for step = 1, #HUD_METRICS do
+        local m = HUD_METRICS[((idx - 1 + step) % #HUD_METRICS) + 1]
+        if has[m] then return m end
+    end
+    return "gold"
+end
+
+headlineButton:SetScript("OnDragStart", StartMoving)
+headlineButton:SetScript("OnDragStop", StopMoving)
+headlineButton:SetScript("OnClick", function(_, button)
+    if button == "RightButton" then
+        ns.Stats.ShowSessionRates(Setting("hudMetric"))
+        return
+    end
+    db.settings.hudMetric = ns.NextHudMetric(Setting("hudMetric"))
     Refresh()
 end)
 headlineButton:SetScript("OnEnter", function(self)
@@ -3376,7 +3572,7 @@ C_Timer.NewTicker(5, function()
                 and ((GetTime() - lastActivityAt) >= (idleMins * 60))
             if (not ns.IsSecret(isAfk) and isAfk) or idleExceeded then
                 Stop(true)
-                Print(L.afkPaused)
+                ns.AutoPauseNotice(L.afkPaused)
             end
         end
     end
@@ -3802,7 +3998,11 @@ SlashCmdList.GOLDPERHOUR = function(msg)
         Print(L.helpSession)
         Print(L.helpWindows)
         Print(L.helpPrices)
-        Print(L.helpMisc)
+        if arg:lower() == "all" then
+            Print(L.helpMisc)
+        else
+            Print(L.helpMore)
+        end
     elseif cmd == "list" then
         PrintSessionList()
     elseif cmd == "resetglobal" then
@@ -3937,6 +4137,9 @@ SlashCmdList.GOLDPERHOUR = function(msg)
         end
     elseif cmd == "testalert" then
         ns.TestDropAlert()
+    elseif cmd == "toast" and arg:lower() == "reset" then
+        ns.ResetToastPosition()
+        Print(L.toastPosReset)
     elseif cmd == "export" then
         if ns.Stats and ns.Stats.ExportCurrentCSV then ns.Stats.ExportCurrentCSV() end
     elseif cmd == "wealth" then
@@ -3976,7 +4179,9 @@ SlashCmdList.GOLDPERHOUR = function(msg)
         return
     elseif cmd == "miningid" and CustomSpellCommand(db.miningSpells, L.mining, L.miningAdded, arg) then
         return
-    else
+    elseif cmd == "herbid" or cmd == "miningid" or cmd == "resume" then
         Print(L.usage)
+    else
+        Print(L.unknownCmd)
     end
 end

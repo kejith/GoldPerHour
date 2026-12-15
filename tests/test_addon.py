@@ -589,6 +589,8 @@ def test_always_on_when_stopped():
     lua = new_runtime()
     load_addon(lua)
     lua.execute('fire("PLAYER_ENTERING_WORLD", true, false)')
+    # A new install auto-starts the session on the first loot; this test is about the stopped case.
+    lua.execute("GoldPerHourDB.settings.autoStart = false")
     # Session is NOT started! Loot must still go into db.daily and db.drops.
     mob_loot(lua, qty=1, coins=250, link_var="EPIC_LINK")
     d = db(lua)
@@ -940,7 +942,9 @@ def test_locales():
     out = printed(lua)
     assert any("Zauber 99 zählt jetzt als Kräutersammeln" in p for p in out), out
     assert any("Zauber 88 zählt jetzt als Bergbau" in p for p in out), out
-    assert any("<ID>" in p for p in out), out
+    assert any("Unbekannter Befehl" in p for p in out), out
+    lua.globals().SlashCmdList.GOLDPERHOUR("herbid")
+    assert any("<ID>" in p for p in printed(lua)), "a malformed spell command still shows the usage"
     # The setting `language` overrides the client: a German client with "en", an English one with "de".
     for client, choice, perHour in (("deDE", "en", "per hour"), ("enUS", "de", "pro Stunde"),
                                     ("deDE", "auto", "pro Stunde"), ("enUS", "auto", "per hour"),
@@ -974,6 +978,7 @@ def test_window_and_stats_frame():
         lua.execute(f"now = now + {seconds}; if UI.frame.scripts.OnUpdate then UI.frame.scripts.OnUpdate(UI.frame, 1) else NS.RefreshHUD() end")
 
     # Idle (even with trackAlways=true): HUD stays cleanly in Session idle state without switching to Global
+    lua.execute("GoldPerHourDB.settings.autoStart = false; NS.ApplyLiveSettings()")  # new installs auto-start
     refresh()
     assert ui.state == "idle" and ui.viewScope == "session", (ui.state, ui.viewScope)
     assert "Press start to count your gold" in ui.session.text and ui.clock.text == "", (ui.session.text, ui.clock.text)
@@ -1329,7 +1334,7 @@ def test_global_and_session_per_hour_metrics():
     #    while the compact HUD stays cleanly idle (does not switch to Global stats).
     assert ui.state == "idle" and ui.viewScope == "session"
     assert lua.eval("UI.frame.scripts.OnUpdate == nil")
-    lua.execute("now = now + 120; tick()")
+    lua.execute("now = now + 120; tick(); GoldPerHourDB.settings.autoStart = false")  # new installs auto-start
     mob_loot(lua, qty=2, coins=400)  # 2*950 + 400 = 2300c into Global (session stays 0!)
 
     # Mob XP (+2000), then Quest XP (+10000) crossing level 58 -> 59 (leaving 2000 into lvl 59!)

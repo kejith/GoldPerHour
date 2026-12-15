@@ -372,6 +372,25 @@ local function HelpIcon(parent, title, text)
     return btn
 end
 
+-- Hover tooltip for a button (title in gold, body in grey). title/text may be keys of ns.L or functions, so the
+-- text follows language switches; a nil body shows the title only. The hook keeps the button's own hover styling.
+local function ButtonTip(btn, title, text, anchor)
+    local function resolve(v)
+        if type(v) == "function" then return v() end
+        return ns.L[v] or v
+    end
+    btn:HookScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, anchor or "ANCHOR_BOTTOM")
+        GameTooltip:SetText(resolve(title) or "", 1, 0.82, 0)
+        local body = text and resolve(text)
+        if body and body ~= "" then GameTooltip:AddLine(body, 0.85, 0.85, 0.85, true) end
+        GameTooltip:Show()
+    end)
+    btn:HookScript("OnLeave", function(self)
+        if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+    end)
+end
+
 -- Asks before a destructive action; without the popup API (or in tests) the action simply runs.
 local function Confirm(message, onAccept)
     if StaticPopupDialogs and StaticPopup_Show then
@@ -842,6 +861,31 @@ local function DrawSeriesChart(chartBox, curW, rawPts, opts, boxH)
     plot.pts = screenPts
 end
 
+-- Alt+right-click on an item row: cycles its price override none -> ignore -> vendor -> none and says what changed.
+-- Shared by the dashboard table and the loot tracker; a plain right-click must never alter prices.
+local function CycleItemOverride(id, name)
+    if not (id and ns.SetItemOverride and ns.GetItemOverride) then return false end
+    local L = ns.L
+    local function label(ov)
+        if not ov then return L.overrideNone end
+        if ov.mode == "ignore" then return L.overrideIgnored end
+        if ov.mode == "vendor" then return L.overrideVendor end
+        if ov.mode == "fixed" then return L.overrideFixed:format(ns.Money(ov.price or 0)) end
+        return L.overrideNone
+    end
+    local cur = ns.GetItemOverride(id)
+    local before = label(cur)
+    if not cur then
+        ns.SetItemOverride(id, "ignore", nil, name)
+    elseif cur.mode == "ignore" then
+        ns.SetItemOverride(id, "vendor", nil, name)
+    else
+        ns.SetItemOverride(id, "clear")
+    end
+    ns.Print(L.overrideCycle:format(name or ("#" .. id), before, label(ns.GetItemOverride(id))))
+    return true
+end
+
 ns.StatsUI = {
     PAD = PAD,
     CHART_H = CHART_H,
@@ -869,6 +913,8 @@ ns.StatsUI = {
     HelpIcon = HelpIcon,
     Throttle = Throttle,
     Confirm = Confirm,
+    ButtonTip = ButtonTip,
+    CycleItemOverride = CycleItemOverride,
     NewPool = NewPool,
     BuildChart = BuildChart,
     DrawWealthChart = DrawWealthChart,

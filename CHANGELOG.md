@@ -4,6 +4,23 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-15
+
+### Added
+- Group loot: your own "You receive loot" chat lines now confirm loot in dungeon groups as a third source next to loot-slot clears and roll wins (need/greed, master loot handed to you, personal loot and bonus rolls). All sources are deduplicated per item and quantity, other players' loot is never credited.
+- `/gph help all` lists the developer commands; `/gph toast reset` resets the toast position; the settings page has a scrollbar.
+- New installs: a one-time welcome line, sessions start automatically on the first loot and the drop alert starts at 25g. Existing saves keep their settings.
+
+### Changed
+- Price overrides (ignore/vendor) on item rows and tracker tiles now need Alt+right-click and print the old and new state.
+- Drop-alert sound plays once per toast (at most every 2 s without toasts); the alert rule is explained as "quality OR value".
+- Auto-pause and auto-resume chat lines print once per session; the trade skill window and the bank count as activity for idle pause.
+- Clearer HUD tooltip wording, headline click skips metrics without data, the first-minute `--` explains itself, outlined bar labels for readability.
+- Tracker: tooltips on every filter button, footer hints behind a "?" icon, distinct history/clear icons, buttons fit in German; Overview shows an empty state instead of four zero cards; the dashboard size is limited to the screen; shorter settings labels; Chat Report button explains where it posts.
+
+### Fixed
+- Review fixes for the new loot path: no double credit when the bag count and the chat line both confirm the same slot, bag growth is consumed after a chat confirmation, and late chat lines keep the loot window's category.
+
 ## [0.12.1] - 2026-12-15
 
 ### Changed

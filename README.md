@@ -66,7 +66,8 @@ Shift-clicking any item row in the dashboard inserts its item link into chat.
 | `/gph lockouts` | Print current 5/hour and 30/24h instance lockout counters |
 | `/gph export` | Open the CSV export modal (the dashboard session bar also has a Chat Report button) |
 | `/gph herbid <spellID>`, `/gph miningid <spellID>` | Count an additional spell as herbalism or mining (`-<id>` or `remove <id>` drops it again, `list` shows them) |
-| `/gph status`, `/gph help` | One-line chat readout of the current session; grouped command overview |
+| `/gph status`, `/gph help [all]` | One-line chat readout of the current session; grouped command overview (`help all` adds the developer commands) |
+| `/gph toast reset` | Reset the drop-alert toast to its default position |
 | `/gph list`, `/gph resume [id]` | List the latest archived sessions with ids; resume one (no id: the newest) |
 | `/gph cat [list\|<category>]` | Categorize the session; unknown categories are rejected and `list` shows the valid ones |
 | `/gph testalert` | Fire a test notable-drop alert (sound and toast) |
@@ -84,7 +85,7 @@ The addon writes to `GoldPerHourDB` (account SavedVariables `GoldPerHour.lua`) o
 - `daily`: Per-day loot, zones, chars, cashflow, and AH buckets (item detail lists pruned after 90 days and zero-value items after 30 days; mob cards older than 7 days keep their top 10 items per mob and are flagged `itemsTrimmed`; aggregates preserved)
 - `ledger`, `runs`, `drops`, `ahPending`, `activeRun`: Transaction log (about 1,000), dungeon/raid runs (about 200), notable drops (about 200); the rings may overshoot by up to 10% until the next load trims them, and pending AH mail/listings
 - `wealth`: Per-character gold & compacted history (last day full, 1–7d every 10 minutes, 7–30d hourly, older daily), Warband account bank, alt mail in transit, and account history
-- `settings`: every key of the `DEFAULTS` table in `GoldPerHour.lua` (HUD: `scale`, `showHud*`, `hudMetric`, `hudLocked`, `hudAutoHideBar`, `hudCompact`, `hudDarkTheme`, `minimapButton`; tracking: `resumeAfterReload`, `autoStart`, `trackAlways`, `afkAutoPause`, `idlePauseMinutes`, `announceReset`; valuation: `priceSource`, `deductAhCut`, `vendorFloor`, `ahMinValue`; alerts: `minDropQuality`, `minDropValue`, `dropAlertSound`, `dropAlertToast`; other: `tooltipItems`, `wealthInterval`, `language`). Unknown keys are pruned on load.
+- `settings`: every key of the `DEFAULTS` table in `GoldPerHour.lua` (HUD: `scale`, `showHud*`, `hudMetric`, `hudLocked`, `hudAutoHideBar`, `hudCompact`, `hudDarkTheme`, `minimapButton`; tracking: `resumeAfterReload`, `autoStart`, `trackAlways`, `afkAutoPause`, `idlePauseMinutes`, `announceReset`; valuation: `priceSource`, `deductAhCut`, `vendorFloor`, `ahMinValue`; alerts: `minDropQuality`, `minDropValue`, `dropAlertSound`, `dropAlertToast`; other: `tooltipItems`, `wealthInterval`, `language`). Unknown keys are pruned on load. A brand-new install (empty save) starts with `autoStart` on and a 25g drop-alert minimum; existing saves keep their values (`welcomed` marks that the first-run line was shown).
 - `wealth.dedupeVersion` (flat wealth runs are collapsed once), `global` (always-on per-character tracker), `lockouts`, `mobNames`, `lootTracker` (live card state), `itemOverrides`, `herbSpells`, `miningSpells`, `nextSessionId`, `schemaVersion`, `version`, `updated`, `resume`, `lastRequestId`, and UI state (`hidden`, `pos`, `toastPos`, `minimapAngle`)
 - `lastRequest`: Execution status of the latest desktop app request
 

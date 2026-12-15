@@ -311,18 +311,12 @@ local function AcquireTile(idx)
             ns.InsertItemLink(it.id)
             return
         end
-        if btn == "RightButton" and ns.SetItemOverride then
-            local cur = ns.GetItemOverride(it.id)
-            if not cur then
-                ns.SetItemOverride(it.id, "ignore", nil, it.name)
-                ns.Print(ns.L.overrideSet:format(it.id, ns.L.overrideIgnored))
-            elseif cur.mode == "ignore" then
-                ns.SetItemOverride(it.id, "vendor", nil, it.name)
-                ns.Print(ns.L.overrideSet:format(it.id, ns.L.overrideVendor))
-            else
-                ns.SetItemOverride(it.id, "clear")
-                ns.Print(ns.L.overrideCleared:format(it.id))
-            end
+        if
+            btn == "RightButton"
+            and IsAltKeyDown
+            and IsAltKeyDown()
+            and ns.StatsUI.CycleItemOverride(it.id, it.name)
+        then
             if GameTooltip and GameTooltip:IsOwned(self) then ShowTileTooltip(self, td) end
         end
     end)
@@ -796,7 +790,7 @@ local function BuildFrame()
     local clearIcon = clearBtn:CreateTexture(nil, "ARTWORK")
     clearIcon:SetSize(13, 13)
     clearIcon:SetPoint("CENTER")
-    clearIcon:SetTexture("Interface\\TimeManager\\ResetButton")
+    clearIcon:SetTexture("Interface\\Buttons\\UI-GroupLoot-Pass-Up")
     clearBtn:SetScript("OnClick", function()
         if StaticPopup_Show then
             StaticPopup_Show("GOLDPERHOUR_CLEAR_TRACKER")
@@ -825,7 +819,8 @@ local function BuildFrame()
     local histIcon = historyBtn:CreateTexture(nil, "ARTWORK")
     histIcon:SetSize(13, 13)
     histIcon:SetPoint("CENTER")
-    histIcon:SetTexture("Interface\\Buttons\\UI-GuildButton-PublicNote-Up")
+    histIcon:SetTexture("Interface\\Icons\\INV_Misc_Note_01")
+    histIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
     historyBtn:SetScript("OnClick", function()
         if ns.Stats then ns.Stats.Show("loot", "mobs") end
     end)
@@ -1029,9 +1024,9 @@ local function BuildFrame()
 
     scopeBtns = {}
     local scopeDefs = {
-        { key = "live", labelKey = "trackerScopeLive", w = 44 },
-        { key = "today", labelKey = "periodToday", w = 52 },
-        { key = "all", labelKey = "periodAll", w = 54 },
+        { key = "live", labelKey = "trackerScopeLive", tipKey = "trackerScopeLiveTip", w = 44 },
+        { key = "today", labelKey = "periodToday", tipKey = "trackerScopeTodayTip", w = 52 },
+        { key = "all", labelKey = "periodAll", tipKey = "trackerScopeAllTip", w = 54 },
     }
     local prevScope
     for _, def in ipairs(scopeDefs) do
@@ -1050,12 +1045,13 @@ local function BuildFrame()
             scrollOffset = 0
             TrackerUI.Refresh()
         end)
+        UI.ButtonTip(b, def.labelKey, def.tipKey)
         scopeBtns[#scopeBtns + 1] = b
         prevScope = b
     end
 
     filterBtn = UI.flatButton(row1, "ghost")
-    filterBtn:SetSize(78, 20)
+    filterBtn:SetSize(84, 20)
     filterBtn:SetPoint("RIGHT", 0, 0)
     filterBtn:SetScript("OnClick", function()
         local state = ns.LootTracker.GetState()
@@ -1063,6 +1059,7 @@ local function BuildFrame()
         scrollOffset = 0
         TrackerUI.Refresh()
     end)
+    UI.ButtonTip(filterBtn, "trackerFilterTitle", "trackerFilterTip")
 
     local row2 = CreateFrame("Frame", nil, frame)
     row2:SetPoint("TOPLEFT", 8, -(ctrlTop + CTRL_ROW_H + 3))
@@ -1071,8 +1068,8 @@ local function BuildFrame()
 
     viewBtns = {}
     local viewDefs = {
-        { key = "grouped", labelKey = "trackerViewGrouped", w = 72 },
-        { key = "recent", labelKey = "trackerViewFeed", w = 56 },
+        { key = "grouped", labelKey = "trackerViewGrouped", tipKey = "trackerViewGroupedTip", w = 72 },
+        { key = "recent", labelKey = "trackerViewFeed", tipKey = "trackerViewFeedTip", w = 56 },
     }
     local prevView
     for _, def in ipairs(viewDefs) do
@@ -1091,12 +1088,13 @@ local function BuildFrame()
             scrollOffset = 0
             TrackerUI.Refresh()
         end)
+        UI.ButtonTip(b, def.labelKey, def.tipKey)
         viewBtns[#viewBtns + 1] = b
         prevView = b
     end
 
     local smartBtn = UI.flatButton(row2, "ghost")
-    smartBtn:SetSize(74, 20)
+    smartBtn:SetSize(56, 20)
     smartBtn:SetPoint("LEFT", prevView, "RIGHT", 3, 0)
     smartBtn:SetScript("OnClick", function()
         local state = ns.LootTracker.GetState()
@@ -1104,6 +1102,7 @@ local function BuildFrame()
         scrollOffset = 0
         TrackerUI.Refresh()
     end)
+    UI.ButtonTip(smartBtn, "trackerSmartTitle", "trackerSmartTip")
     frame.smartBtn = smartBtn
 
     sortBtn = UI.flatButton(row2, "ghost")
@@ -1123,6 +1122,7 @@ local function BuildFrame()
         state.sort = order[nextIdx]
         TrackerUI.Refresh()
     end)
+    UI.ButtonTip(sortBtn, "trackerSortTitle", "trackerSortTip")
 
     -- Row 3: search (flexible), zone cycler, item order cycler.
     local row3 = CreateFrame("Frame", nil, frame)
@@ -1131,7 +1131,7 @@ local function BuildFrame()
     row3:SetHeight(CTRL_ROW_H)
 
     ctl.itemSortBtn = UI.flatButton(row3, "ghost")
-    ctl.itemSortBtn:SetSize(78, 20)
+    ctl.itemSortBtn:SetSize(84, 20)
     ctl.itemSortBtn:SetPoint("RIGHT", 0, 0)
     ctl.itemSortBtn:SetScript("OnClick", function()
         local state = ns.LootTracker.GetState()
@@ -1298,13 +1298,24 @@ local function BuildFrame()
 
     -- Footer
     footLeft = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    footLeft:SetPoint("BOTTOMLEFT", 10, 7)
+    footLeft:SetPoint("BOTTOMLEFT", 26, 7)
     footLeft:SetJustifyH("LEFT")
+    footLeft:SetWordWrap(false)
     footLeft:SetTextColor(THEME.dim[1], THEME.dim[2], THEME.dim[3])
+
+    -- The how-to lines live behind a "?" instead of taking up the footer.
+    ctl.helpIcon = UI.HelpIcon(frame, function() return ns.L.trackerTitle end, function()
+        local lt = ns.LootTracker and ns.LootTracker.GetState()
+        local L = ns.L
+        local line = (lt and lt.scope ~= "live") and L.trackerHistoryHint or L.trackerLiveHint
+        return line .. "\n" .. L.overrideHint .. "\n" .. L.shiftLinkHint
+    end)
+    ctl.helpIcon:SetPoint("BOTTOMLEFT", 10, 6)
 
     footRight = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     footRight:SetPoint("BOTTOMRIGHT", -22, 7)
     footRight:SetJustifyH("RIGHT")
+    footLeft:SetPoint("RIGHT", footRight, "LEFT", -6, 0)
     footRight:SetTextColor(THEME.dim[1], THEME.dim[2], THEME.dim[3])
 
     frame:SetScript("OnSizeChanged", function(_, w, h)
@@ -1422,7 +1433,7 @@ function TrackerUI.Refresh()
             emptyFS:Hide()
             contentHeight = RenderGrouped(lt, mobs, innerW)
         end
-        footLeft:SetText(lt.scope == "live" and L.trackerLiveHint or L.trackerHistoryHint)
+        footLeft:SetText("")
     end
     footRight:SetText("/gph tracker")
     scrollChild:SetHeight(math.max(ViewportHeight(), contentHeight))
