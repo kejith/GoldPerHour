@@ -306,8 +306,14 @@ function Wealth.Record(reason)
         and (entry.history[#entry.history] or {})[2] ~= nil
         and entry.history[#entry.history][2] > 0
     )
+    local charPoint = false
     if not suspectZero and AppendPoint(entry.history, nowTs, money, force) then
+        charPoint = true
+        local before = #entry.history
         entry.history = MaybeCompact(entry.history, nowTs)
+        if #entry.history ~= before then
+            ns.Debug("wealth", "character history compacted %d -> %d points", before, #entry.history)
+        end
     end
 
     local bank = Wealth.FetchAccountBank()
@@ -326,9 +332,27 @@ function Wealth.Record(reason)
 
     local total = Wealth.Total()
     local forceAcc = (reason == "login" and #db.wealth.accountHistory == 0)
+    local accPoint = false
     if AppendPoint(db.wealth.accountHistory, nowTs, total, forceAcc) then
+        accPoint = true
+        local before = #db.wealth.accountHistory
         db.wealth.accountHistory = MaybeCompact(db.wealth.accountHistory, nowTs)
+        if #db.wealth.accountHistory ~= before then
+            ns.Debug("wealth", "account history compacted %d -> %d points", before, #db.wealth.accountHistory)
+        end
     end
+    ns.Debug(
+        "wealth",
+        "record (%s): money %d%s, account %d, points: character %s (%d), account %s (%d)",
+        reason,
+        money,
+        suspectZero and " [suspect zero at login, not charted]" or "",
+        total,
+        charPoint and "added" or "collapsed",
+        #entry.history,
+        accPoint and "added" or "collapsed",
+        #db.wealth.accountHistory
+    )
     lastIntervalAt = nowTs
     if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown() end
 end
@@ -461,6 +485,7 @@ function Wealth.OnMailSent(recipient, copper)
         amount = copper,
         sentAt = time(),
     }
+    ns.Debug("wealth", "mail to an own character: %d copper in transit (#%d)", copper, id)
     return true, toKey
 end
 
@@ -483,10 +508,12 @@ function Wealth.OnMailReceived(sender, copper)
         if tr.amount == copper then
             if tr.to == myKey and matchesChar(tr.from) then
                 table.remove(db.wealth.transit, i)
+                ns.Debug("wealth", "mail of %d copper arrived: transit #%s resolved", copper, tr.id)
                 return true
             end
             if tr.from == myKey and matchesChar(tr.to) then
                 table.remove(db.wealth.transit, i)
+                ns.Debug("wealth", "mail of %d copper came back: transit #%s resolved", copper, tr.id)
                 return true
             end
         end

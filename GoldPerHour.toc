@@ -4,18 +4,19 @@
 ## Notes: Gold per hour, always-on loot history, auction house and account wealth tracker
 ## Notes-deDE: Gold pro Stunde, permanente Loot-Historie, Auktionshaus- und Vermögens-Tracker
 ## Author: Kejith
-## Version: 0.15.1
+## Version: 0.16.0
 ## IconTexture: Interface\Icons\INV_Misc_Coin_01
 ## AddonCompartmentFunc: GoldPerHour_OnAddonCompartmentClick
 ## AddonCompartmentFuncOnEnter: GoldPerHour_OnAddonCompartmentEnter
 ## AddonCompartmentFuncOnLeave: GoldPerHour_OnAddonCompartmentLeave
-## SavedVariables: GoldPerHourDB
+## SavedVariables: GoldPerHourDB, GoldPerHourDebugDB
 ## OptionalDeps: Auctionator, TradeSkillMaster, RECrystallize, aux-addon, OribosExchange, TheUndermineJournal, Auc-Advanced, AuctionDB, AuctionLite, WoWToolsForever
 ## X-Website: https://github.com/kejith/GoldPerHour
 ## X-Curse-Project-ID: 1834129
 
 AppRequest.lua
 Locales.lua
+Debug.lua
 Categories.lua
 Valuation.lua
 Wealth.lua

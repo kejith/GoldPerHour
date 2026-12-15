@@ -4,6 +4,12 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-15
+
+### Added
+- Optional debug log (settings page checkbox, `/gph debug on|off|status|clear|flush|report`): records loot, bag, credit, session, price, ledger, wealth and tracker decisions plus handler errors and slow handlers in a ring buffer (1500 entries, about 250 KB) stored as the global `GoldPerHourDebugDB` in the addon's SavedVariables file `GoldPerHour.lua` (the game keeps all SavedVariables of an addon in one file). It is off by default, costs next to nothing when off, and a log left over from an earlier run is cleared at login while it is off. Repeated errors collapse and error/perf lines are rate-limited. The file is written on `/reload` or logout; `/gph debug flush` and a settings button reload the UI to write it at once. No other players' names or chat text are logged.
+- `scripts/debug_report.py` (`just debug-report`) reads and filters the log for bug reports.
+
 ## [0.15.1] - 2026-12-15
 
 ### Fixed

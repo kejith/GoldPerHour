@@ -894,9 +894,16 @@ end
 
 -- Only call once the item data is loaded.
 -- Returns: value (copper), vendorPrice (copper), quality, source ("auctionator"|"tsm"|...|"custom"|"ignored"|"vendor").
+local function PriceDebug(link, fmt, ...)
+    if ns.DebugEnabled() then ns.Debug("price", "item %s: " .. fmt, ns.ItemIDFromLink(link), ...) end
+end
+
 function ns.ItemValue(link)
     local name, _, quality, _, _, _, _, _, _, _, sellPrice, classID, _, bindType = C_Item.GetItemInfo(link)
-    if not name then return 0, 0, nil, "vendor" end
+    if not name then
+        PriceDebug(link, "item data not loaded yet, valued at 0")
+        return 0, 0, nil, "vendor"
+    end
     sellPrice = sellPrice or 0
 
     -- Per-item blacklist / override takes highest precedence.
@@ -912,15 +919,39 @@ function ns.ItemValue(link)
     end
 
     if ns.Setting("priceSource") == "vendor" or not ns.IsAuctionable(link, quality, classID, bindType) then
+        if ns.DebugEnabled() then
+            PriceDebug(
+                link,
+                "vendor price %d (source setting %s, quality %s, not auctionable or vendor-only)",
+                sellPrice,
+                ns.Setting("priceSource"),
+                quality
+            )
+        end
         return sellPrice, sellPrice, quality, "vendor"
     end
     local ah, src = ns.AuctionPrice(link)
-    if not ah then return sellPrice, sellPrice, quality, "vendor" end
+    if not ah then
+        if ns.DebugEnabled() then
+            PriceDebug(
+                link,
+                "no auction quote, fell back to vendor price %d (source setting %s)",
+                sellPrice,
+                ns.Setting("priceSource")
+            )
+        end
+        return sellPrice, sellPrice, quality, "vendor"
+    end
     local minVal = ns.Setting("ahMinValue") or 0
     if minVal > 0 and classID and EQUIP_CLASS[classID] and ah < minVal then
+        PriceDebug(link, "auction %d below the equipment floor %d, vendor price %d", ah, minVal, sellPrice)
         return sellPrice, sellPrice, quality, "vendor"
     end
     local effective = ns.Setting("deductAhCut") and math.floor(ah * (1 - AH_CUT) + 0.5) or ah
-    if ns.Setting("vendorFloor") and sellPrice >= effective then return sellPrice, sellPrice, quality, "vendor" end
+    if ns.Setting("vendorFloor") and sellPrice >= effective then
+        PriceDebug(link, "vendor floor: vendor %d >= auction %d (source %s)", sellPrice, effective, src)
+        return sellPrice, sellPrice, quality, "vendor"
+    end
+    PriceDebug(link, "auction value %d (source %s, raw %d, vendor %d)", effective, src, ah, sellPrice)
     return effective, sellPrice, quality, src
 end

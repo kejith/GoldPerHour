@@ -255,6 +255,7 @@ end
 function Ledger.RecordCashflow(dir, kind, amount, extra, skipLedger)
     if not db or not ns.Setting("trackAlways") or not amount or amount <= 0 then return end
     amount = math.floor(amount + 0.5)
+    ns.Debug("ledger", "cashflow %s %s %d%s", dir, kind, amount, skipLedger and " (no ledger row)" or "")
     local d = Ledger.EnsureDay()
     local bucket = dir == "in" and d.cashflow.income or d.cashflow.expense
     bucket[kind] = (bucket[kind] or 0) + amount
@@ -266,6 +267,7 @@ end
 -- Takes back a cashflow booking made a moment ago (a late CHAT_MSG_MONEY revealed it was loot, not "other").
 local function UnbookCashflow(dir, kind, amount, dayKey)
     if not db then return end
+    ns.Debug("ledger", "unbook cashflow %s %s %d (day %s)", dir, kind, amount, dayKey)
     local d = db.daily and db.daily[dayKey]
     if d and d.cashflow then
         local bucket = dir == "in" and d.cashflow.income or d.cashflow.expense
@@ -285,7 +287,20 @@ local function UnbookCashflow(dir, kind, amount, dayKey)
 end
 
 function Ledger.RecordLootItem(cat, id, link, name, quality, qty, value, vendorValue, source, zone, charKey)
-    if not db or not ns.Setting("trackAlways") then return end
+    if not db or not ns.Setting("trackAlways") then
+        ns.Debug("ledger", "loot item %s x%s not booked: trackAlways is off", id, qty)
+        return
+    end
+    ns.Debug(
+        "ledger",
+        "loot item %s x%s [%s] value %s (vendor %s, source %s)",
+        id,
+        qty,
+        cat,
+        value,
+        vendorValue,
+        source
+    )
     value = math.floor((value or 0) + 0.5)
     vendorValue = math.floor((vendorValue or 0) + 0.5)
     local d = Ledger.EnsureDay()
@@ -373,6 +388,7 @@ end
 function Ledger.RecordLootMoney(cat, copper, zone, charKey)
     if not db or not ns.Setting("trackAlways") or not copper or copper <= 0 then return end
     copper = math.floor(copper + 0.5)
+    ns.Debug("ledger", "loot money %d [%s]", copper, cat)
     local d = Ledger.EnsureDay()
     local lb = d.loot[cat]
     if not lb then
@@ -557,6 +573,16 @@ local function FinalizeRun(endedTs)
     StampLockoutExit(run.instanceID, run.char, ended)
     local elapsed = math.max(0, ended - (run.started or ended))
     local total = (run.coin or 0) + (run.lootValue or 0)
+    ns.Debug(
+        "session",
+        "instance run ended: id %s, %ds, coin %d, loot value %d, rolls won %d%s",
+        run.instanceID,
+        elapsed,
+        run.coin or 0,
+        run.lootValue or 0,
+        run.rollsWon or 0,
+        (elapsed < 30 and total == 0) and " (too short and empty, not archived)" or ""
+    )
     if elapsed < 30 and total == 0 then return end
 
     local itemList = {}
@@ -605,6 +631,7 @@ function Ledger.CheckInstance()
             local last = run.lastActivity or run.started or time()
             if (time() - last) <= RUN_RESUME_GAP then
                 run.lastActivity = time()
+                ns.Debug("session", "instance %s: same run continues (reload or short disconnect)", instanceID)
                 return -- still in the same instance on the same character (e.g. after /reload or a short disconnect)
             end
             -- Logged out inside the instance and came back much later: the offline hours are not run time.
@@ -615,6 +642,7 @@ function Ledger.CheckInstance()
             FinalizeRun(endTs)
         end
         local nowTs = time()
+        ns.Debug("session", "instance enter: id %s, type %s, difficulty %s", instanceID, instanceType, difficultyName)
         RecordLockoutEnter(name, instanceID, difficultyName, charKey, nowTs)
         db.activeRun = {
             started = nowTs,
@@ -813,6 +841,16 @@ function Ledger.OnLootRollWon(link, qty, onSessionItem, notARoll, category)
         end
         local value = unit * qty
         local vendorValue = vendorUnit * qty
+        ns.Debug(
+            "roll",
+            "book item %s x%d [%s] %s: value %d, source %s",
+            id,
+            qty,
+            cat,
+            notARoll and "from the chat line" or "won roll",
+            value,
+            source
+        )
         if db.activeRun and not notARoll then db.activeRun.rollsWon = (db.activeRun.rollsWon or 0) + 1 end
         Ledger.RecordLootItem(cat, id, link, name, quality, qty, value, vendorValue, source, zone, charKey)
         if onSessionItem then onSessionItem(cat, id, link, quality, qty, value, vendorValue, source, zone) end
@@ -1083,9 +1121,26 @@ end
 function Ledger.OnPlayerMoney(delta, lootState, onSessionMoney)
     if not db or not delta or delta == 0 then return false end
     local now = GetTime()
+    if ns.DebugEnabled() then
+        local open = {}
+        for key, on in pairs(ui) do
+            if on then open[#open + 1] = key end
+        end
+        table.sort(open)
+        ns.Debug(
+            "ledger",
+            "money change %+d, loot window %s, windows: %s",
+            delta,
+            lootState.open and "open" or "closed",
+            #open > 0 and table.concat(open, ",") or "none"
+        )
+    end
 
     -- 1. Already handled by CHAT_MSG_MONEY a moment ago.
-    if delta > 0 and ConsumeClaimedChatMoney(delta, now) then return true end
+    if delta > 0 and ConsumeClaimedChatMoney(delta, now) then
+        ns.Debug("ledger", "money %d was already booked from its chat line", delta)
+        return true
+    end
 
     -- 2. Loot window coins (when PLAYER_MONEY fires before or without CHAT_MSG_MONEY).
     -- Do not hijack mailbox payouts if the player opened mail within MONEY_GRACE of closing loot.
@@ -1114,6 +1169,7 @@ function Ledger.OnPlayerMoney(delta, lootState, onSessionMoney)
     -- 3. Quest turn-in reward already recorded by QUEST_TURNED_IN.
     if delta > 0 and pendingQuest and (now - pendingQuest.at) <= QUEST_WINDOW and pendingQuest.amount == delta then
         pendingQuest = nil
+        ns.Debug("ledger", "money %d is a quest reward, booked by the turn-in", delta)
         return false
     end
 
@@ -1250,6 +1306,7 @@ end
 -- end of the last day (or now, for today). Only days that exist are visited, so an "all time" window (fromTs = 0) is
 -- clamped to the first saved day instead of walking calendar days from 1970. Returns the day keys (ascending) and
 -- the effective bounds.
+local lastReconcileKey
 local function ReportDays(fromTs, toTs)
     local now = time()
     toTs = math.min(toTs or now, now)
@@ -1342,6 +1399,22 @@ function Ledger.Reconcile(fromTs, toTs)
         else
             result.walletDelta = b - a
             result.unexplained = result.walletDelta - result.net
+        end
+    end
+    if ns.DebugEnabled() then
+        -- The dashboard asks again on every refresh: only a changed answer is worth a line.
+        local key = string.format("%s/%s/%s/%s", result.partial, result.income, result.expense, result.unexplained)
+        if key ~= lastReconcileKey then
+            lastReconcileKey = key
+            ns.Debug(
+                "ledger",
+                "reconcile %d days: income %d, expense %d, partial=%s, unexplained %s",
+                result.days,
+                result.income,
+                result.expense,
+                result.partial,
+                result.unexplained
+            )
         end
     end
     return result

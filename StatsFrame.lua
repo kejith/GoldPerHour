@@ -3042,6 +3042,24 @@ local function BuildSettingsBox(parent)
         function() return ns.Setting("announceReset") end,
         function(v) db.settings.announceReset = v end
     )
+    AddCheck("setDebugLog", function() return ns.Setting("debugLog") end, function(v) db.settings.debugLog = v end)
+    local debugFlushBtn = flatButton(sc, "ghost")
+    debugFlushBtn:SetPoint("TOPLEFT", 14, y)
+    debugFlushBtn:SetSize(190, 22)
+    debugFlushBtn.label:SetText(ns.L.debugFlushBtn)
+    debugFlushBtn:SetScript("OnClick", function()
+        if not ns.DebugEnabled() then
+            ns.Print(ns.L.debugLogNeedsOn)
+            return
+        end
+        UI.Confirm(ns.L.debugFlushConfirm, function() ns.DebugFlush() end)
+    end)
+    AttachTip(debugFlushBtn, "tipDebugFlush")
+    updaters[#updaters + 1] = function()
+        local on = ns.DebugEnabled()
+        if debugFlushBtn.SetAlpha then debugFlushBtn:SetAlpha(on and 1 or 0.45) end
+    end
+    y = y - 28
 
     local resetGlobalBtn = flatButton(sc, "ghost")
     resetGlobalBtn:SetPoint("TOPLEFT", 14, y - 4)
@@ -3386,6 +3404,7 @@ local function BuildSettingsBox(parent)
     end
 
     box.cyclerItems = cyclerItems
+    box.debugFlushBtn = debugFlushBtn
 
     box.applyLanguage = function()
         for _, item in ipairs(checkItems) do
@@ -3400,6 +3419,7 @@ local function BuildSettingsBox(parent)
         resetGlobalBtn.label:SetText(ns.L.resetGlobal)
         testAlertBtn.label:SetText(ns.L.dropToastTest)
         clearOvBtn.label:SetText(ns.L.clearOverridesBtn)
+        debugFlushBtn.label:SetText(ns.L.debugFlushBtn)
     end
 
     box.refresh = function()

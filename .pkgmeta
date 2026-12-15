@@ -19,3 +19,5 @@ ignore:
   - stylua.toml
   - docs
   - tests
+  - scripts
+  - justfile

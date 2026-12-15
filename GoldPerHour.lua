@@ -62,6 +62,7 @@ local DEFAULTS = {
     hudDarkTheme = false, -- use Dark Stone & Bronze border matching Dashboard
     minimapButton = false, -- show optional draggable minimap button
     language = "auto", -- "auto" (game client), "en" or "de"; applied live
+    debugLog = false, -- record a debug log in a separate SavedVariables file (written on /reload and logout)
 }
 
 -- Allowed ranges of the numeric settings, applied when the saved settings are loaded (ApplySettings has its own matching clamps).
@@ -1912,7 +1913,7 @@ local function TryAfkResume()
     local isAfk = UnitIsAFK and UnitIsAFK("player")
     if not ns.IsSecret(isAfk) and isAfk then return false end
     afkPaused = false
-    Start()
+    Start("afk-resume")
     ns.AutoPauseNotice(L.afkResumed)
     return true
 end
@@ -2161,6 +2162,7 @@ end
 
 function ns.ApplyLiveSettings()
     if not db then return end
+    ns.DebugApply("ui")
     ApplyHudScale(Setting("scale"))
     if ns.Stats and ns.Stats.ApplyScale then ns.Stats.ApplyScale() end
     ApplyHudTheme()
@@ -2218,9 +2220,10 @@ function ns.SyncHud()
     Refresh()
 end
 
-Start = function()
+Start = function(reason)
     if running then return end
     running, startedAt = true, GetTime()
+    ns.Debug("pause", "resume/start: %s (elapsed %ds)", type(reason) == "string" and reason or "manual", db.elapsed)
     lastActivityAt = startedAt
     afkPaused = false
     db.session.started = db.session.started or time()
@@ -2232,9 +2235,15 @@ Start = function()
     Refresh()
 end
 
-Stop = function(isAfkAuto)
+Stop = function(isAfkAuto, reason)
     if not running then return end
     db.elapsed = Elapsed()
+    ns.Debug(
+        "pause",
+        "pause/stop: %s (elapsed %ds)",
+        type(reason) == "string" and reason or (isAfkAuto and "afk-or-idle" or "manual"),
+        db.elapsed
+    )
     running = false
     afkPaused = isAfkAuto and true or false
     SyncHudUpdater()
@@ -2342,6 +2351,7 @@ local function Archive()
 end
 
 local function Reset()
+    ns.Debug("session", "reset: running=%s elapsed=%ds", running, db.elapsed)
     if running then
         db.elapsed = Elapsed()
         running = false
@@ -2433,7 +2443,7 @@ function ns.ResumeArchivedSession(sessionId)
             end
         end
     end
-    Start()
+    Start("resume-session")
     local label = entry.name or ("#" .. tostring(entry.id or sessionId))
     Print(L.sessionResumed:format(label))
     if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown() end
@@ -2587,6 +2597,7 @@ local function ClaimItemCredit(kind, id, qty)
     for _, c in ipairs(list) do
         if c.qty == qty and not c.kinds[kind] and now >= c.at and now - c.at <= ROLL_DEDUPE_WINDOW then
             c.kinds[kind] = true
+            ns.Debug("credit", "door %s item %s x%s: joined an existing entry", kind, id, qty)
             return true
         end
     end
@@ -2596,6 +2607,7 @@ local function ClaimItemCredit(kind, id, qty)
         if not (now >= c.at and now - c.at <= ROLL_DEDUPE_WINDOW) then table.remove(list, i) end
     end
     list[#list + 1] = { qty = qty, at = now, kinds = { [kind] = true } }
+    ns.Debug("credit", "door %s item %s x%s: new entry", kind, id, qty)
     return false
 end
 
@@ -2614,6 +2626,7 @@ local function JoinChatCredit(id, qty)
             and now - c.at <= ROLL_DEDUPE_WINDOW
         then
             c.kinds.chat = true
+            ns.Debug("credit", "door chat item %s x%s: joined an entry of another door", id, qty)
             return true
         end
     end
@@ -2651,7 +2664,12 @@ function ns.WatchBagItem(id)
     local w = bagWatch[id]
     if w and #w.pending > 0 then return end
     local have = BagCount(id)
-    if have and not IsUncountable(id) then bagWatch[id] = { base = have, confirmed = 0, pending = {} } end
+    if have and not IsUncountable(id) then
+        bagWatch[id] = { base = have, confirmed = 0, pending = {} }
+        ns.Debug("bag", "watch item %s: bags hold %d", id, have)
+    else
+        ns.Debug("bag", "item %s not watched (bag count %s)", id, have)
+    end
 end
 
 -- Which of the waiting slots (list of {qty}) a bag growth of `avail` confirms: a subset adding up to exactly the
@@ -2698,6 +2716,7 @@ local function ProcessBagWatch(id, final)
     local pending = w.pending
     if not have then
         -- Cannot verify: better booked than lost.
+        ns.Debug("bag", "item %s: bag count unavailable, booking %d waiting slots unverified", id, #pending)
         w.pending = {}
         for _, p in ipairs(pending) do
             p.fn()
@@ -2708,6 +2727,18 @@ local function ProcessBagWatch(id, final)
     if have < w.base + w.confirmed then w.base = have - w.confirmed end
     local avail = have - (w.base + w.confirmed)
     local now = GetTime()
+    ns.Debug(
+        "bag",
+        "item %s: have %d base %d confirmed %d -> growth %d, slots waiting %s, chat lines waiting %d%s",
+        id,
+        have,
+        w.base,
+        w.confirmed,
+        avail,
+        pending,
+        w.chat and #w.chat or 0,
+        final and " (final)" or ""
+    )
     -- Slots the chat line already confirmed take their share of the growth first (the line can precede the bags).
     -- Growth the slots cannot explain (a purchase, mail, a stack no window gave) must not confirm other players'
     -- slots: a set of entries is confirmed only when it adds up to the growth exactly. Own chat entries go first,
@@ -2721,6 +2752,7 @@ local function ProcessBagWatch(id, final)
             local c = table.remove(chat, i)
             avail = avail - c.qty
             w.confirmed = w.confirmed + c.qty
+            ns.Debug("bag", "item %s: growth confirms an own chat line x%d", id, c.qty)
         end
     end
     if avail > 0 and (#pending > 0 or (chat and #chat > 0)) then
@@ -2735,6 +2767,7 @@ local function ProcessBagWatch(id, final)
             local e = pool[i]
             avail = avail - e.qty
             w.confirmed = w.confirmed + e.qty
+            ns.Debug("bag", "item %s: growth confirms a %s x%d", id, e.chat and "chat line" or "slot", e.qty)
             if e.chat then
                 for j, c in ipairs(chat) do
                     if c == e.chat then
@@ -2754,9 +2787,13 @@ local function ProcessBagWatch(id, final)
         end
     end
     -- What no slot and no line explains is not loot: the baseline absorbs it once nothing waits for the bags.
-    if avail > 0 and #pending == 0 and not (w.chat and #w.chat > 0) then w.base = w.base + avail end
+    if avail > 0 and #pending == 0 and not (w.chat and #w.chat > 0) then
+        ns.Debug("bag", "item %s: growth %d explained by no slot, baseline absorbs it", id, avail)
+        w.base = w.base + avail
+    end
     for i = #pending, 1, -1 do
         if final or now >= pending[i].deadline then
+            ns.Debug("bag", "item %s: slot x%d expired, not in the bags (taken by someone else)", id, pending[i].qty)
             if debug then Print("loot: slot not in the bags, taken by someone else:", pending[i].link) end
             table.remove(pending, i)
         end
@@ -2773,10 +2810,12 @@ function ns.ConfirmBagWatchSlot(id, qty)
             table.remove(w.pending, i)
             w.chat = w.chat or {}
             w.chat[#w.chat + 1] = { qty = qty, deadline = GetTime() + PENDING_LOOT_TIMEOUT + 2 }
+            ns.Debug("bag", "item %s: own chat line x%s confirms a waiting slot", id, qty)
             p.fn()
             return true
         end
     end
+    ns.Debug("bag", "item %s: own chat line x%s matches no waiting slot (%s)", id, qty, w.pending)
     return false
 end
 
@@ -2787,6 +2826,7 @@ function ns.ReserveBagGrowth(id, qty)
     if not w then return end
     w.chat = w.chat or {}
     w.chat[#w.chat + 1] = { qty = qty, deadline = GetTime() + PENDING_LOOT_TIMEOUT + 2, ghost = true }
+    ns.Debug("bag", "item %s: reserved bag growth x%s for an own chat line", id, qty)
 end
 
 function ns.ProcessBagWatches()
@@ -2798,6 +2838,7 @@ end
 local function ConfirmInBags(id, qty, link, onConfirmed)
     local w = bagWatch[id]
     if not w then
+        ns.Debug("bag", "item %s x%s: not watched (solo or uncountable), booked at once", id, qty)
         onConfirmed()
         return
     end
@@ -2807,12 +2848,14 @@ local function ConfirmInBags(id, qty, link, onConfirmed)
         for i, c in ipairs(w.chat) do
             if c.ghost and c.qty == qty and GetTime() < c.deadline then
                 c.ghost = nil
+                ns.Debug("bag", "item %s x%s: vouched for by an earlier own chat line", id, qty)
                 onConfirmed()
                 return
             end
         end
     end
     w.pending[#w.pending + 1] = pendingEntry
+    ns.Debug("bag", "item %s x%s: waiting for the bags (%d slots waiting)", id, qty, #w.pending)
     ProcessBagWatch(id)
     for _, delay in ipairs(PENDING_LOOT_RECHECK) do
         C_Timer.After(delay, function() ProcessBagWatch(id) end)
@@ -2844,6 +2887,18 @@ local function HandleLootItem(category, link, quantity, creditSession, sources, 
             end
             local value = unit * quantity
             local vendorValue = vendorUnit * quantity
+            ns.Debug(
+                "loot",
+                "credit item %s x%d [%s] value %d (vendor %d, source %s, quality %s)%s",
+                id,
+                quantity,
+                category,
+                value,
+                vendorValue,
+                source,
+                quality,
+                alreadyBooked and ", already booked by another door" or ""
+            )
             if not alreadyBooked then
                 ns.Ledger.RecordLootItem(
                     category,
@@ -2912,8 +2967,18 @@ local function SnapshotLoot(isFromItem)
         wipe(loot.moneySlots)
         wipe(loot.windowSources)
         ns.ResetBagWatch()
-        if not running and Setting("autoStart") then Start() end
+        if not running and Setting("autoStart") then Start("autostart-loot") end
         loot.category = ns.ClassifyLoot(slotCount, isFromItem)
+        if ns.DebugEnabled() then
+            ns.Debug(
+                "loot",
+                "window open: %s, %d slots, fromItem=%s, group=%s",
+                loot.category,
+                slotCount,
+                isFromItem,
+                IsInGroup()
+            )
+        end
         if debug then
             Print(
                 "loot:",
@@ -2945,12 +3010,17 @@ local function SnapshotLoot(isFromItem)
             if link and not IsSecret(link) then
                 local qty = (not IsSecret(quantity) and type(quantity) == "number" and quantity > 0) and quantity or 1
                 loot.slots[slot] = { link = link, quantity = qty, sources = sources }
-                ns.WatchBagItem(ns.ItemIDFromLink(link))
+                local linkId = ns.ItemIDFromLink(link)
+                ns.Debug("slot", "slot %d: item %s x%d", slot, linkId, qty)
+                ns.WatchBagItem(linkId)
             end
         elseif not loot.moneySlots[slot] and slotType == SLOT_MONEY then
             local _, coinText = GetLootSlotInfo(slot)
             local copper = ns.Ledger and ns.Ledger.ParseMoneyText and ns.Ledger.ParseMoneyText(coinText) or 0
-            if copper > 0 then loot.moneySlots[slot] = { copper = copper, sources = sources } end
+            if copper > 0 then
+                loot.moneySlots[slot] = { copper = copper, sources = sources }
+                ns.Debug("slot", "slot %d: money %d copper", slot, copper)
+            end
         end
     end
 end
@@ -3031,6 +3101,7 @@ function handlers.ADDON_LOADED(name)
     db.version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version") or nil
     db.schemaVersion = math.max(tonumber(db.schemaVersion) or 0, SCHEMA_VERSION)
 
+    ns.DebugInit(db.settings, DEFAULTS)
     ns.Wealth.Init(db)
     ns.Ledger.Init(db)
     if ns.LootTracker then ns.LootTracker.Init(db) end
@@ -3100,13 +3171,14 @@ local function ApplySettings(s)
     end
     if s.language ~= nil then ns.ApplyLanguage() end
     if s.shown ~= nil then db.hidden = not s.shown or nil end
+    ns.DebugApply("app")
     -- Scale, theme, title bar, minimap button, visibility and tracking: the same path as the settings page.
     ns.ApplyLiveSettings()
 end
 
 local ACTIONS = {
-    start = function() Start() end,
-    stop = function() Stop() end,
+    start = function() Start("app-request") end,
+    stop = function() Stop(nil, "app-request") end,
     reset = function() Reset() end,
     resetglobal = function()
         if ns.Metrics then ns.Metrics.ResetGlobal() end
@@ -3145,8 +3217,10 @@ local function RunAppRequest()
             handledAction = true
         end
     end)
+    ns.Debug("session", "app request %s: action=%s settings=%s ok=%s", r.id, r.action, r.settings ~= nil, ok)
     if not ok then
         result.error = tostring(err)
+        ns.Debug("err", "app request failed: %s", result.error)
         Print(L.requestFailed:format(result.error))
     end
     db.lastRequest = result
@@ -3156,6 +3230,9 @@ end
 
 local entered = false
 function handlers.PLAYER_ENTERING_WORLD(_, isReloadingUi)
+    if ns.DebugEnabled() then
+        ns.Debug("session", "entering world: reload=%s zone=%s", isReloadingUi, GetRealZoneText and GetRealZoneText())
+    end
     ns.Ledger.CheckInstance()
     ns.Ledger.ClearContexts() -- a loading screen closes every vendor/bank/mail window
     if entered then
@@ -3174,7 +3251,7 @@ function handlers.PLAYER_ENTERING_WORLD(_, isReloadingUi)
         Print(L.welcome)
     end
     if shouldResume and not requestActed and not running and Setting("resumeAfterReload") then
-        Start()
+        Start("reload-resume")
         Print(L.resumed)
     end
     SyncHudUpdater()
@@ -3191,8 +3268,10 @@ function handlers.PLAYER_LOGOUT()
     if ns.Metrics then ns.Metrics.StopGlobal() end
     -- An auto-pause (AFK/idle) is not a decision of the player: a /reload keeps that session running too.
     db.resume = (running or afkPaused) or nil
-    Stop()
+    ns.Debug("session", "logout: running=%s afkPaused=%s", running, afkPaused)
+    Stop(nil, "logout")
     db.updated = time()
+    ns.DebugFooter(db)
 end
 
 local function HandleSpellCast(unit, spellID)
@@ -3228,7 +3307,7 @@ function handlers.PLAYER_FLAGS_CHANGED(unit)
     local isAfk = UnitIsAFK and UnitIsAFK("player")
     if ns.IsSecret(isAfk) then return end
     if isAfk and running then
-        Stop(true)
+        Stop(true, "afk")
         ns.AutoPauseNotice(L.afkPaused)
     elseif not isAfk then
         TryAfkResume()
@@ -3256,6 +3335,14 @@ function handlers.LOOT_SLOT_CLEARED(slot)
         loot.slots[slot] = nil
         loot.anyCleared = true
         local id = ns.ItemIDFromLink(entry.link)
+        ns.Debug(
+            "slot",
+            "slot %d cleared: item %s x%d (window %s)",
+            slot,
+            id,
+            entry.quantity,
+            loot.open and "open" or "closed"
+        )
         HandleLootItem(
             loot.category or ns.WorldCategory(),
             entry.link,
@@ -3271,6 +3358,7 @@ function handlers.LOOT_SLOT_CLEARED(slot)
     if moneyEntry then
         loot.moneySlots[slot] = nil
         loot.anyCleared = true
+        ns.Debug("slot", "slot %d cleared: money %d copper", slot, moneyEntry.copper)
         if ns.LootTracker then
             ns.LootTracker.RecordSlotMoney(
                 moneyEntry.sources,
@@ -3313,6 +3401,19 @@ end
 
 function handlers.LOOT_CLOSED()
     -- Slots are wiped on the next open, so a late LOOT_SLOT_CLEARED still counts.
+    if loot.open and ns.DebugEnabled() then
+        local waiting = 0
+        for _ in pairs(loot.slots) do
+            waiting = waiting + 1
+        end
+        ns.Debug(
+            "loot",
+            "window closed: %s, %d item slots never cleared, anyCleared=%s",
+            loot.category,
+            waiting,
+            loot.anyCleared
+        )
+    end
     loot.open = false
     loot.closedAt = GetTime()
     loot.moneyUntil = GetTime() + MONEY_GRACE
@@ -3321,6 +3422,9 @@ end
 
 function handlers.LOOT_ITEM_ROLL_WON(itemLink, rollQuantity)
     local qty = (type(rollQuantity) == "number" and rollQuantity > 0) and rollQuantity or 1
+    if ns.DebugEnabled() then
+        ns.Debug("roll", "roll won: item %s x%d", not IsSecret(itemLink) and ns.ItemIDFromLink(itemLink) or nil, qty)
+    end
     if not IsSecret(itemLink) and ClaimItemCredit("roll", ns.ItemIDFromLink(itemLink), qty) then
         -- The loot window already booked this item; the run still needs to know it was a won roll.
         if db and db.activeRun then db.activeRun.rollsWon = (db.activeRun.rollsWon or 0) + 1 end
@@ -3348,8 +3452,12 @@ local function OwnLootCategory()
 end
 
 local function ResolveOwnLoot(id, qty, link)
-    if JoinChatCredit(id, qty) then return true end
+    if JoinChatCredit(id, qty) then
+        ns.Debug("chat", "own line item %s x%s: joined an entry another door booked", id, qty)
+        return true
+    end
     if ns.ConfirmBagWatchSlot(id, qty) then
+        ns.Debug("chat", "own line item %s x%s: confirmed a waiting slot", id, qty)
         -- The slot may have joined an entry that already carries the chat kind (an earlier item of the same id and
         -- size): then this chat line has nothing left to join and the item must be booked here.
         if not ClaimItemCredit("chat", id, qty) then
@@ -3367,10 +3475,15 @@ local function SettleOwnLoot(link, id, qty, attempt)
     C_Timer.After(CHAT_SETTLE, function()
         if ResolveOwnLoot(id, qty, link) then return end
         if attempt < 1 and SlotStillWaiting(id, qty) then
+            ns.Debug("chat", "settle item %s x%s: a window slot of this size is still open, waiting once more", id, qty)
             SettleOwnLoot(link, id, qty, attempt + 1)
             return
         end
-        if ClaimItemCredit("chat", id, qty) then return end
+        if ClaimItemCredit("chat", id, qty) then
+            ns.Debug("chat", "settle item %s x%s: joined an entry of another door", id, qty)
+            return
+        end
+        ns.Debug("chat", "settle item %s x%s: booked from the chat line (attempt %d)", id, qty, attempt)
         ns.Ledger.OnLootRollWon(link, qty, CreditSessionItem, true, OwnLootCategory())
     end)
 end
@@ -3383,6 +3496,7 @@ function handlers.CHAT_MSG_LOOT(text)
     local link, qty = ns.Ledger.ParseOwnLoot(text)
     if not link then return end
     local id = ns.ItemIDFromLink(link)
+    ns.Debug("chat", "own loot line: item %s x%s", id, qty)
     if ResolveOwnLoot(id, qty, link) then return end
     ns.ReserveBagGrowth(id, qty)
     SettleOwnLoot(link, id, qty, 0)
@@ -3509,7 +3623,10 @@ end
 
 frame:SetScript("OnEvent", function(_, event, ...)
     local fn = handlers[event]
-    if fn then fn(...) end
+    if not fn then return end
+    -- With the debug log on, errors and slow handlers are recorded (the error still reaches the game's handler).
+    if ns.DebugEnabled() then return ns.DebugDispatch(event, fn, ...) end
+    fn(...)
 end)
 -- These fire for every unit in the group, raid and on every nameplate; only the player's own matter.
 local PLAYER_ONLY_EVENTS = {
@@ -3652,7 +3769,7 @@ C_Timer.NewTicker(5, function()
                 and lastActivityAt > 0
                 and ((GetTime() - lastActivityAt) >= (idleMins * 60))
             if (not ns.IsSecret(isAfk) and isAfk) or idleExceeded then
-                Stop(true)
+                Stop(true, idleExceeded and "idle" or "afk")
                 ns.AutoPauseNotice(L.afkPaused)
             end
         end
@@ -4273,8 +4390,41 @@ SlashCmdList.GOLDPERHOUR = function(msg)
     elseif cmd == "capture" then
         if ns.Capture then ns.Capture.Start(arg) end
     elseif cmd == "debug" then
-        debug = not debug
-        Print(debug and L.debugOn or L.debugOff)
+        local sub = arg:lower()
+        if sub == "" then
+            debug = not debug
+            Print(debug and L.debugOn or L.debugOff)
+        elseif sub == "on" or sub == "off" then
+            ns.DebugSetEnabled(sub == "on")
+            if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown(true) end
+            Print(sub == "on" and L.debugLogOn or L.debugLogOff)
+        elseif sub == "status" then
+            local st = ns.DebugStatus()
+            Print(
+                L.debugLogState:format(
+                    st.enabled and L.debugLogWordOn or L.debugLogOff,
+                    st.entries,
+                    math.floor(st.bytes / 1024),
+                    st.dropped,
+                    st.errors,
+                    st.maxEntries,
+                    math.floor(st.maxBytes / 1024)
+                )
+            )
+        elseif sub == "clear" then
+            Print(ns.DebugClear() and L.debugLogCleared or L.debugLogEmpty)
+        elseif sub == "flush" then
+            if ns.DebugEnabled() then
+                Print(L.debugLogFlush)
+                ns.DebugFlush()
+            else
+                Print(L.debugLogNeedsOn)
+            end
+        elseif sub == "report" then
+            ns.DebugReport(Print)
+        else
+            Print(L.usage)
+        end
     elseif cmd == "herbid" and CustomSpellCommand(db.herbSpells, L.herb, L.herbAdded, arg) then
         return
     elseif cmd == "miningid" and CustomSpellCommand(db.miningSpells, L.mining, L.miningAdded, arg) then

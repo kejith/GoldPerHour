@@ -40,7 +40,7 @@ Movable, resizable (`740×500` to `1280×920`, never larger than 95% of the scre
 4. **Loot & Spots:** Sub-views for Top Items, Loot Tracker (per-mob kill & drop history with click drilldown and drop rates per kill), Farm Zones (with time, gold/h and a rate bar), Dungeon Runs (including active runs, 5/h & 30/24h lockout status & drop tooltips), Top Drops, and archived Sessions (with retroactive naming, categories, **Resume archived session**, Net Profit/h, deletion, CSV export, chat summary report, and per-session 4-metric graphs). All tables support inline search and clickable column sorting.
 5. **Auction House:** Sales log, a Net Profit view (per day and per item, sales minus purchases and lost deposits), and Top Sold items (with average unit price, 5% AH cut, net revenue, and pending mail / active listings).
 6. **Cashflow:** Breakdown by category, full transaction ledger, and daily balance table.
-7. **Settings:** Scrollable settings panel (with a scrollbar) with live toggles, cyclers (right-click steps back) and dropdowns (price source, language) for HUD visibility, Gold/XP/Honor/Rep HUD bars, HUD headline metric, HUD lock/compact/auto-hide/Dark Stone theme, optional minimap button, `/reload` resume, auto-start, AFK & idle auto-pause, notable drop sound/toast alerts, ResetInstances announce, always-on tracking, Reset Global, -5% AH cut, vendor floor, multi-source price selector, active item overrides summary & reset, language (live switch), HUD scale, dashboard scale, tooltip count, wealth interval, top-drop thresholds, and BoE AH floor.
+7. **Settings:** Scrollable settings panel (with a scrollbar) with live toggles, cyclers (right-click steps back) and dropdowns (price source, language) for HUD visibility, Gold/XP/Honor/Rep HUD bars, HUD headline metric, HUD lock/compact/auto-hide/Dark Stone theme, optional minimap button, `/reload` resume, auto-start, AFK & idle auto-pause, notable drop sound/toast alerts, ResetInstances announce, always-on tracking, Reset Global, -5% AH cut, vendor floor, multi-source price selector, active item overrides summary & reset, language (live switch), debug log, HUD scale, dashboard scale, tooltip count, wealth interval, top-drop thresholds, and BoE AH floor.
 
 Shift-clicking any item row in the dashboard or tracker inserts its item link into chat. Alt+right-click on an item row or tracker tile cycles its price override (none, ignore, vendor, none) and prints the old and new state in chat; a plain right-click changes nothing.
 
@@ -72,6 +72,7 @@ Shift-clicking any item row in the dashboard or tracker inserts its item link in
 | `/gph cat [list\|<category>]` | Categorize the session; unknown categories are rejected and `list` shows the valid ones |
 | `/gph testalert` | Fire a test notable-drop alert (sound and toast) |
 | `/gph debug` | Toggle diagnostic chat output |
+| `/gph debug on\|off\|status\|clear\|flush\|report` | Control the debug log (see [Debug log](#debug-log)): switch it, show its size, clear it, write it to disk now (reloads the UI), print the counters per category |
 | `/gph capture [views... \| stop]` | Automated PNG screenshot capture for documentation |
 
 Running sessions pause on logout, resume automatically after `/reload` (when `resumeAfterReload` is enabled), and stay paused after a full login.
@@ -85,7 +86,7 @@ The addon writes to `GoldPerHourDB` (account SavedVariables `GoldPerHour.lua`) o
 - `daily`: Per-day loot, zones, chars, cashflow, and AH buckets (item detail lists pruned after 90 days and zero-value items after 30 days; mob cards older than 7 days keep their top 10 items per mob and are flagged `itemsTrimmed`; aggregates preserved)
 - `ledger`, `runs`, `drops`, `ahPending`, `activeRun`: Transaction log (about 1,000), dungeon/raid runs (about 200), notable drops (about 200); the rings may overshoot by up to 10% until the next load trims them, and pending AH mail/listings
 - `wealth`: Per-character gold & compacted history (last day full, 1–7d every 10 minutes, 7–30d hourly, older daily), Warband account bank, alt mail in transit, and account history
-- `settings`: every key of the `DEFAULTS` table in `GoldPerHour.lua` (HUD: `scale`, `statsScale`, `showHud*`, `hudMetric`, `hudLocked`, `hudAutoHideBar`, `hudCompact`, `hudDarkTheme`, `minimapButton`; tracking: `resumeAfterReload`, `autoStart`, `trackAlways`, `afkAutoPause`, `idlePauseMinutes`, `announceReset`; valuation: `priceSource`, `deductAhCut`, `vendorFloor`, `ahMinValue`; alerts: `minDropQuality`, `minDropValue`, `dropAlertSound`, `dropAlertToast`; other: `tooltipItems`, `wealthInterval`, `language`). Unknown keys are pruned on load. A brand-new install (empty save) starts with `autoStart` on and a 25g drop-alert minimum; existing saves keep their values (`welcomed` marks that the first-run line was shown).
+- `settings`: every key of the `DEFAULTS` table in `GoldPerHour.lua` (HUD: `scale`, `statsScale`, `showHud*`, `hudMetric`, `hudLocked`, `hudAutoHideBar`, `hudCompact`, `hudDarkTheme`, `minimapButton`; tracking: `resumeAfterReload`, `autoStart`, `trackAlways`, `afkAutoPause`, `idlePauseMinutes`, `announceReset`; valuation: `priceSource`, `deductAhCut`, `vendorFloor`, `ahMinValue`; alerts: `minDropQuality`, `minDropValue`, `dropAlertSound`, `dropAlertToast`; other: `tooltipItems`, `wealthInterval`, `language`, `debugLog`). Unknown keys are pruned on load. A brand-new install (empty save) starts with `autoStart` on and a 25g drop-alert minimum; existing saves keep their values (`welcomed` marks that the first-run line was shown).
 - `wealth.dedupeVersion` (flat wealth runs are collapsed once), `global` (always-on per-character tracker), `lockouts`, `mobNames`, `lootTracker` (live card state and view preferences: `alpha`, `itemSort`, `locked`, zone filter), `itemOverrides`, `welcomed`, `herbSpells`, `miningSpells`, `nextSessionId`, `schemaVersion`, `version`, `updated`, `resume`, `lastRequestId`, and UI state (`hidden`, `pos`, `toastPos`, `minimapAngle`)
 - `lastRequest`: Execution status of the latest desktop app request
 
@@ -107,6 +108,23 @@ just check        # plus stylua --check and the changelog check (what CI runs)
 `--dump <file>` writes the state at the end of the main scenario as a SavedVariables file used as test fixture data by `wow-tools-forever` (`scripts/fixtures/goldperhour`).
 
 Texts live in `Locales.lua`. English is the default; additional locales only list translated keys.
+
+## Debug log
+
+Off by default (setting `debugLog`, "Debug log" on the settings page, or `/gph debug on`). While it is off nothing is recorded and a log left over from an earlier run is cleared at the next login. When it is on, the addon records what it decides (loot windows, bag-watch and chat settling, roll wins, item credit, session start/pause/resume with the reason, price fallbacks, ledger bookings, wealth points, mob tracker attribution, setting changes, instance changes, event handler errors and handlers slower than 5 ms) in the global `GoldPerHourDebugDB`:
+
+- The game stores all SavedVariables of an addon in one file, so the log lands in `WTF/Account/<Account>/SavedVariables/GoldPerHour.lua` next to `GoldPerHourDB` (account-wide) and adds up to about 250 KB to it while the log is on. The game writes it only on `/reload` or logout; `/gph debug flush` (or the "Write log now" button) reloads the UI to write it immediately.
+- Capped at 1500 entries and about 250 KB including at most 20 error tracebacks (1000 characters each); repeated errors collapse into one entry and error/perf lines are rate-limited; the oldest entries are dropped first. `/gph debug clear` empties it.
+- One entry per line of the `entries` list: `<seq> <epoch> +<ms since login> <category> <message>`. Categories: `loot`, `slot`, `bag`, `chat`, `roll`, `credit`, `session`, `pause`, `price`, `ledger`, `wealth`, `tracker`, `setting`, `err`, `perf`. Items appear as ids only; other players' names, item names and chat text are never logged. `err` entries also keep a traceback (`errors` list), and the error is still passed on to the game's error handler.
+
+Read it with the helper script (finds the file through `WOW_FOREVER_DIR`, default `/mnt/c/Program Files (x86)/World of Warcraft/_forever_`):
+
+```bash
+just debug-report                         # header, counters, errors and the last 60 entries
+just debug-report --errors                # errors with tracebacks
+just debug-report --cat loot,bag --since 30m --grep 2770
+just debug-report --json --last 500       # machine-readable
+```
 
 ## Releases
 

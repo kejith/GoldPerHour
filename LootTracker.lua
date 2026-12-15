@@ -646,6 +646,7 @@ local function CreditSourceItem(guid, category, isFromItem, id, name, quality, q
 
     value = math.floor((value or 0) + 0.5)
     vendorValue = math.floor((vendorValue or 0) + 0.5)
+    ns.Debug("tracker", "item %s x%s credited to a %s source (npc %s), value %d", id, qty, src.kind, src.npcID, value)
     RememberNpcName(src)
 
     local dm, dmobs = DailyEntry(src, zone, nowTs)
@@ -669,6 +670,7 @@ local function CreditSourceMoney(guid, category, isFromItem, copper, zone)
     local src = LootTracker.ResolveSource(guid, category, isFromItem)
     local nowTs = NowEpoch()
     local token = tostring(guid) .. "|" .. src.kind
+    ns.Debug("tracker", "money %d credited to a %s source (npc %s)", copper, src.kind, src.npcID)
     RememberNpcName(src)
 
     local dm, dmobs = DailyEntry(src, zone, nowTs)
@@ -701,6 +703,7 @@ function LootTracker.OnPartyKill(attackerGUID, targetGUID)
     local lt = EnsureState()
     local src = LootTracker.ResolveSource(targetGUID, nil, false)
     if src.kind ~= "mob" then return end
+    ns.Debug("tracker", "kill counted: npc %s", npcID)
     local zone = GetRealZoneText and GetRealZoneText() or nil
     local nowTs = NowEpoch()
     local token = tostring(targetGUID) .. "|" .. src.kind
@@ -734,6 +737,7 @@ function LootTracker.RecordItemSources(
 )
     if not db or not ns.Setting("trackAlways") or not sources or #sources == 0 then return end
     local splits = DistributeAmount(sources, qty, false)
+    ns.Debug("tracker", "item %s x%s over %d window sources -> %d shares", id, qty, #sources, #splits)
     if #splits == 0 then return end
     for _, sp in ipairs(splits) do
         if sp.amount > 0 then

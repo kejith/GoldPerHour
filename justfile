@@ -18,3 +18,7 @@ check: check-fast
 # Format all Lua files
 fmt:
     stylua .
+
+# Read the debug log the addon wrote (turn it on with /gph debug on, then /reload): e.g. just debug-report --errors
+debug-report *args:
+    uv run scripts/debug_report.py {{args}}
