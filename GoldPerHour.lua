@@ -56,7 +56,8 @@ local DEFAULTS = {
     showHudXp = true, -- show XP/h bar on the compact HUD while leveling or earning XP
     showHudHonor = true, -- show Honor/h bar on the compact HUD when honor/HKs are earned
     showHudRep = true, -- show Reputation/h bar on the compact HUD when rep is earned
-    hudMetric = "gold", -- primary headline metric in HUD: "gold", "xp", "honor", "rep"
+    showHudCash = true, -- show the Cash bar (wallet result of the session) once the session has income beyond loot coin
+    hudMetric = "gold", -- primary headline metric in HUD: "gold", "xp", "honor", "rep", "cash"
     hudLocked = false, -- lock compact HUD position
     hudAutoHideBar = false, -- auto-hide HUD title bar buttons until hovered
     hudCompact = false, -- compact 1-line HUD (hide metric & category bars)
@@ -189,6 +190,8 @@ local function NewSession()
         repFactions = {},
         expenses = 0,
         expenseByKind = {},
+        income = 0,
+        incomeByKind = {},
     }
 end
 
@@ -291,8 +294,10 @@ end
 -- Where and by whom the gold was earned; zone and name are taken when the loot is picked up.
 local function Where()
     local zone = GetRealZoneText()
-    if not zone or zone == "" or IsSecret(zone) then zone = "?" end
-    return zone, (UnitName("player"))
+    if not zone or IsSecret(zone) or zone == "" then zone = "?" end
+    local name = UnitName("player")
+    if IsSecret(name) then name = nil end
+    return zone, name
 end
 ns.Where = Where
 
@@ -346,12 +351,48 @@ local TEXTURE = {
 }
 local GREY, GREEN, YELLOW, RED = "|cff9d9d9d%s|r", "|cff4ce64c%s|r", "|cffffd100%s|r", "|cfff05454%s|r"
 local PURPLE, TEAL = "|cffb87aff%s|r", "|cff42d4ba%s|r"
-local HUD_METRICS = { "gold", "xp", "honor", "rep" }
+local HUD_METRICS = { "gold", "xp", "honor", "rep", "cash" }
 local METRIC_META = {
     xp = { icon = "Interface\\Icons\\XP_Icon", color = { 0.68, 0.40, 0.96 } },
     honor = { icon = "Interface\\Icons\\INV_BannerPVP_01", color = { 0.88, 0.34, 0.34 } },
     rep = { icon = "Interface\\Icons\\Achievement_Reputation_01", color = { 0.22, 0.78, 0.68 } },
+    cash = { icon = "Interface\\Icons\\INV_Misc_Coin_02", color = { 0.30, 0.80, 0.36 } },
 }
+
+-- Cash can be negative (repairs and purchases above the income): red with a minus, optionally "+" when positive.
+-- Session cash helpers live in ns.Cash: the main chunk is at Lua 5.1's limit of 200 locals.
+ns.Cash = {}
+function ns.Cash.Signed(copper, plus)
+    copper = math.floor((copper or 0) + 0.5)
+    if copper < 0 then return RED:format("-" .. Money(-copper)) end
+    return (plus and copper > 0 and "+" or "") .. Money(copper)
+end
+
+-- Session income by kind, in display order; unknown kinds fold into "other".
+ns.Cash.INCOME_KINDS = {
+    { "ah", "cfAh" },
+    { "vendor", "cfVendor" },
+    { "quest", "cfQuest" },
+    { "mail", "cfMail" },
+    { "trade", "cfTrade" },
+    { "other", "cfOther" },
+}
+function ns.Cash.IncomeLines(kinds)
+    local out, seen, rest = {}, {}, 0
+    if type(kinds) ~= "table" then return out end
+    for _, spec in ipairs(ns.Cash.INCOME_KINDS) do
+        seen[spec[1]] = true
+        local v = tonumber(kinds[spec[1]]) or 0
+        if spec[1] ~= "other" and v > 0 then out[#out + 1] = { L[spec[2]], v, spec[1] } end
+    end
+    for k, v in pairs(kinds) do
+        if not seen[k] then rest = rest + (tonumber(v) or 0) end
+    end
+    local other = (tonumber(kinds.other) or 0) + rest
+    if other > 0 then out[#out + 1] = { L.cfOther, other, "other" } end
+    return out
+end
+ns.CashIncomeLines = ns.Cash.IncomeLines
 
 local modernBorder = TooltipBackdropTemplateMixin ~= nil
 local frame =
@@ -621,7 +662,7 @@ local function GetMetricBar(metricKey)
     return bar
 end
 
-for _, mk in ipairs({ "xp", "honor", "rep" }) do
+for _, mk in ipairs({ "xp", "honor", "rep", "cash" }) do
     GetMetricBar(mk)
 end
 
@@ -678,13 +719,21 @@ local METRIC_TOGGLE_DEFS = {
         shortKey = "metricRepShort",
         color = METRIC_META.rep.color,
     },
+    {
+        key = "cash",
+        setting = "showHudCash",
+        icon = METRIC_META.cash.icon,
+        labelKey = "metricCash",
+        shortKey = "metricCashShort",
+        color = METRIC_META.cash.color,
+    },
 }
 
 -- Multi-select display popover menu opened by the title bar eye icon (Details!/DPS-meter style).
 local function BuildFilterMenu()
     local UI = ns.StatsUI
     local T = UI.THEME
-    local MENU_W, MPAD = 220, 8
+    local MENU_W, MPAD = 240, 8
     local ROW_H = 20
 
     local menu = CreateFrame("Frame", "GoldPerHourFilterMenu", UIParent)
@@ -1069,7 +1118,9 @@ local function HasSession(total, visible)
     if running or (db and db.elapsed > 0) or (total or TotalGold()) > 0 or #(visible or VisibleCategories()) > 0 then
         return true
     end
-    if s and ((s.xp or 0) > 0 or (s.honor or 0) > 0 or (s.hk or 0) > 0 or (s.rep or 0) > 0) then return true end
+    if s and ((s.xp or 0) > 0 or (s.honor or 0) > 0 or (s.hk or 0) > 0 or (s.rep or 0) > 0 or (s.income or 0) > 0) then
+        return true
+    end
     return false
 end
 ns.HasActiveSession = function() return HasSession() end
@@ -1299,11 +1350,40 @@ local function FillMetricTooltip(metricKey, snap)
                 0.9
             )
         end
+    elseif metricKey == "cash" then
+        -- Session only: the always-on tracker records loot, not the wallet.
+        local net, coin, income, expenses = ns.SessionCash()
+        local r = RateFor(net, snap.elapsed)
+        GameTooltip:AddLine(IconText(METRIC_META.cash.icon) .. " " .. L.metricCash, 0.45, 0.9, 0.5)
+        GameTooltip:AddDoubleLine(
+            L.session .. " (" .. Clock(snap.elapsed) .. ")",
+            ns.Cash.Signed(net, true) .. (r and (" · " .. ns.Cash.Signed(r) .. "/h") or ""),
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+        )
+        GameTooltip:AddLine(" ")
+        if coin > 0 then
+            GameTooltip:AddDoubleLine(L.cashCoin, GREEN:format("+" .. Money(coin)), 0.85, 0.85, 0.85, 1, 1, 1)
+        end
+        for _, e in ipairs(ns.Cash.IncomeLines(db.session and db.session.incomeByKind)) do
+            GameTooltip:AddDoubleLine(e[1], GREEN:format("+" .. Money(e[2])), 0.85, 0.85, 0.85, 1, 1, 1)
+        end
+        if income == 0 and coin == 0 then GameTooltip:AddLine(L.cashNone, 0.6, 0.6, 0.6) end
+        if expenses > 0 then
+            GameTooltip:AddDoubleLine(L.sessionExpenses, RED:format("-" .. Money(expenses)), 0.85, 0.85, 0.85, 1, 1, 1)
+        end
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine(L.cashHint, 0.6, 0.6, 0.6, true)
     end
-    if M then M.AddRateToTooltip(GameTooltip, metricKey, snap.scope, true) end
+    if M and metricKey ~= "cash" then M.AddRateToTooltip(GameTooltip, metricKey, snap.scope, true) end
     GameTooltip:AddLine(" ")
     local hint = tooltip.owner == headlineButton and L.headlineClickHint
         or tooltip.owner == metricBars.rep and L.repClickHint
+        or tooltip.owner == metricBars.cash and L.cashClickHint
         or L.metricClickHint
     GameTooltip:AddLine(hint, 0.6, 0.6, 0.6, true)
     GameTooltip:Show()
@@ -1561,6 +1641,21 @@ local function FillTooltip()
             1
         )
     end
+    -- The wallet view of the session (sales, quest gold, mail...) when it has income beyond loot coin.
+    local cashNet, _, cashIncome = ns.SessionCash()
+    if cashIncome > 0 then
+        local cr = RateFor(cashNet, viewElapsed)
+        GameTooltip:AddDoubleLine(
+            L.metricCash,
+            ns.Cash.Signed(cashNet, true) .. (cr and (" · " .. ns.Cash.Signed(cr) .. "/h") or ""),
+            0.45,
+            0.9,
+            0.5,
+            1,
+            1,
+            1
+        )
+    end
     if ns.Ledger and ns.Ledger.GetLockoutStatus then
         local lo = ns.Ledger.GetLockoutStatus()
         if lo and (lo.hourly > 0 or lo.daily > 0) then
@@ -1630,6 +1725,11 @@ local function ActiveMetricBars(snap)
     if headlineMetric ~= "honor" and Setting("showHudHonor") and ((snap.honor or 0) > 0 or (snap.hk or 0) > 0) then
         out[#out + 1] = "honor"
     end
+    -- Loot coin alone is already in the gold bars: the cash bar appears once the session has other income.
+    if headlineMetric ~= "cash" and Setting("showHudCash") and ((db.session and db.session.income) or 0) > 0 then
+        out[#out + 1] = "cash"
+    end
+    -- Rep stays the last bar: its expanded faction rows are drawn below it.
     if Setting("showHudRep") and (snap.rep or 0) > 0 then out[#out + 1] = "rep" end
     return out
 end
@@ -1688,6 +1788,10 @@ Refresh = function()
         metricVal = snap.rep or 0
         metricFmt = function(v) return TEAL:format(fmt(v)) end
         metricSuffix = L.metricRepShort .. "/h"
+    elseif metric == "cash" then
+        metricVal = ns.SessionCash()
+        metricFmt = ns.Cash.Signed
+        metricSuffix = L.metricCashShort .. "/h"
     else
         metric = "gold"
         metricVal = viewGold
@@ -1708,7 +1812,9 @@ Refresh = function()
         sessionText:SetText(GREY:format(Setting("autoStart") and L.idleAuto or L.idle))
         clockText:SetText("")
     else
-        local totalDisplay = metric == "gold" and Money(viewGold) or fmt(metricVal)
+        local totalDisplay = (metric == "gold" and Money(viewGold))
+            or (metric == "cash" and ns.Cash.Signed(metricVal, true))
+            or fmt(metricVal)
         sessionText:SetText(GREY:format(L.session) .. " " .. totalDisplay)
         if state == "running" then
             clockText:SetText(GREEN:format(Clock(viewElapsed)))
@@ -1787,6 +1893,12 @@ Refresh = function()
             bar.nameText:SetText((repExpanded and "[-] " or "[+] ") .. L.repTotal)
             local rate = r and metric ~= "rep" and (" · " .. fmt(r) .. "/h") or ""
             bar.amount:SetText("+" .. tostring(snap.rep) .. rate)
+        elseif mk == "cash" then
+            local net = ns.SessionCash()
+            local r = RateFor(net, viewElapsed)
+            bar:SetValue(1)
+            bar.nameText:SetText(L.metricCash)
+            bar.amount:SetText(ns.Cash.Signed(net, true) .. (r and (" · " .. ns.Cash.Signed(r) .. "/h") or ""))
         end
         bar:Show()
     end
@@ -1961,13 +2073,70 @@ local function MarkActivity()
 end
 ns.MarkActivity = MarkActivity
 
-function ns.RecordSessionExpense(kind, amount)
-    if not db or not running or not amount or amount <= 0 then return end
+-- Loot coin reaches the cashflow as "loot" / "dungeon" too, but the session counts it in db.coin already.
+ns.Cash.LOOT_KINDS = { loot = true, dungeon = true }
+
+-- Books a classified money change into the running session: income (vendor and AH sales, quest gold, mail, trade,
+-- other) or expenses. Guild bank deposits and withdrawals only move gold, so they stay out of the session (alt mail
+-- and the account bank never reach the cashflow). Returns whether the session took it.
+function ns.RecordSessionCash(dir, kind, amount, extra)
+    if not db or not running or not amount or amount <= 0 then return false end
+    kind = kind or "other"
+    if dir == "in" and ns.Cash.LOOT_KINDS[kind] then return false end
+    if kind == "other" and type(extra) == "table" and extra.note == "guildBank" then return false end
+    amount = math.floor(amount + 0.5)
     db.session = db.session or NewSession()
-    db.session.expenses = (db.session.expenses or 0) + math.floor(amount + 0.5)
-    db.session.expenseByKind = db.session.expenseByKind or {}
-    db.session.expenseByKind[kind or "other"] = (db.session.expenseByKind[kind or "other"] or 0)
-        + math.floor(amount + 0.5)
+    local s = db.session
+    if dir == "in" then
+        s.income = (s.income or 0) + amount
+        s.incomeByKind = s.incomeByKind or {}
+        s.incomeByKind[kind] = (s.incomeByKind[kind] or 0) + amount
+    else
+        s.expenses = (s.expenses or 0) + amount
+        s.expenseByKind = s.expenseByKind or {}
+        s.expenseByKind[kind] = (s.expenseByKind[kind] or 0) + amount
+    end
+    ns.Debug("session", "cash %s %s %d", dir, kind, amount)
+    QueueRefresh()
+    return true
+end
+
+function ns.RecordSessionExpense(kind, amount) return ns.RecordSessionCash("out", kind, amount) end
+
+-- Takes back a session booking that a late chat line revealed as loot coin.
+function ns.UnbookSessionCash(dir, kind, amount)
+    local s = db and db.session
+    if not s or not amount or amount <= 0 then return end
+    local total, byKind = "income", "incomeByKind"
+    if dir ~= "in" then
+        total, byKind = "expenses", "expenseByKind"
+    end
+    s[total] = math.max(0, (s[total] or 0) - amount)
+    local map = s[byKind]
+    if type(map) == "table" and map[kind] then
+        map[kind] = math.max(0, map[kind] - amount)
+        if map[kind] == 0 then map[kind] = nil end
+    end
+    ns.Debug("session", "cash %s %s %d taken back", dir, kind, amount)
+end
+
+-- Cash result of a session: looted coin + income - expenses, the change of the wallet that the session's play caused
+-- (transfers between own characters, banks and the guild bank left out). s: the live db.session (default) or an
+-- archived entry, whose own coin table is used. Returns net, coin, income, expenses.
+function ns.SessionCash(s)
+    local coinTbl
+    if s == nil or (db and s == db.session) then
+        s = (db and db.session) or {}
+        coinTbl = db and db.coin
+    else
+        coinTbl = s.coin
+    end
+    local coin = 0
+    for _, v in pairs(type(coinTbl) == "table" and coinTbl or {}) do
+        coin = coin + (tonumber(v) or 0)
+    end
+    local income, expenses = tonumber(s.income) or 0, tonumber(s.expenses) or 0
+    return coin + income - expenses, coin, income, expenses
 end
 
 -- Movable High-Value Drop Toast Banner (sound + visual alert on notable drops).
@@ -2316,7 +2485,11 @@ end
 -- loaded on every login). Returns the id of the new entry, or nil when the session was empty.
 local function Archive()
     local s = db.session or {}
-    local hasMetric = (s.xp or 0) > 0 or (s.honor or 0) > 0 or (s.hk or 0) > 0 or (s.rep or 0) > 0
+    local hasMetric = (s.xp or 0) > 0
+        or (s.honor or 0) > 0
+        or (s.hk or 0) > 0
+        or (s.rep or 0) > 0
+        or (s.income or 0) > 0
     -- Accidental start/stop clicks (a few seconds, nothing earned) are not worth a history entry.
     if db.elapsed < 10 and TotalGold() == 0 and not hasMetric then return nil end
     Sample()
@@ -2344,6 +2517,8 @@ local function Archive()
         repFactions = ShallowCopyMap(s.repFactions),
         expenses = (s.expenses or 0) > 0 and math.floor(s.expenses + 0.5) or nil,
         expenseByKind = ShallowCopyMap(s.expenseByKind),
+        income = (s.income or 0) > 0 and math.floor(s.income + 0.5) or nil,
+        incomeByKind = ShallowCopyMap(s.incomeByKind),
     }
     for _, category in ipairs(AllKnownCategories()) do
         if HasActivity(category) then
@@ -2441,6 +2616,8 @@ function ns.ResumeArchivedSession(sessionId)
     db.session.repFactions = ShallowCopyMap(entry.repFactions) or {}
     db.session.expenses = tonumber(entry.expenses) or 0
     db.session.expenseByKind = ShallowCopyMap(entry.expenseByKind) or {}
+    db.session.income = tonumber(entry.income) or 0
+    db.session.incomeByKind = ShallowCopyMap(entry.incomeByKind) or {}
 
     -- Archive() keeps the live tables, so wipe every live category first: one that only the current session had
     -- would otherwise merge into the resumed session.
@@ -3052,6 +3229,7 @@ local function SnapshotLoot(isFromItem)
         local slotType = GetLootSlotType(slot)
         local sources = ns.LootTracker and ns.LootTracker.ReadSlotSources(slot) or {}
         AddWindowSources(loot.windowSources, seenWindow, sources)
+        if ns.LootTracker and ns.LootTracker.NoteWindowSources then ns.LootTracker.NoteWindowSources(sources) end
         if not loot.slots[slot] and slotType == SLOT_ITEM then
             local link = GetLootSlotLink(slot)
             local _, _, quantity = GetLootSlotInfo(slot)
@@ -3147,6 +3325,8 @@ function handlers.ADDON_LOADED(name)
     db.session.repFactions = db.session.repFactions or {}
     db.session.expenses = db.session.expenses or 0
     db.session.expenseByKind = db.session.expenseByKind or {}
+    db.session.income = db.session.income or 0
+    db.session.incomeByKind = db.session.incomeByKind or {}
     db.version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version") or nil
     db.schemaVersion = math.max(tonumber(db.schemaVersion) or 0, SCHEMA_VERSION)
 
@@ -3193,9 +3373,8 @@ local function ApplySettings(s)
         db.settings.idlePauseMinutes = math.min(60, math.max(0, math.floor(db.settings.idlePauseMinutes)))
     end
     if db.settings.language ~= "en" and db.settings.language ~= "de" then db.settings.language = "auto" end
-    if db.settings.hudMetric ~= "xp" and db.settings.hudMetric ~= "honor" and db.settings.hudMetric ~= "rep" then
-        db.settings.hudMetric = "gold"
-    end
+    local hm = db.settings.hudMetric
+    if hm ~= "xp" and hm ~= "honor" and hm ~= "rep" and hm ~= "cash" then db.settings.hudMetric = "gold" end
     if db.settings.ahMinValue ~= nil then db.settings.ahMinValue = math.max(0, math.floor(db.settings.ahMinValue)) end
     for key, range in pairs({
         goalGoldPerHour = ns.SETTING_RANGES.goalGoldPerHour,
@@ -3479,7 +3658,8 @@ function handlers.LOOT_CLOSED()
 end
 
 function handlers.LOOT_ITEM_ROLL_WON(itemLink, rollQuantity)
-    local qty = (type(rollQuantity) == "number" and rollQuantity > 0) and rollQuantity or 1
+    local qty = (not IsSecret(rollQuantity) and type(rollQuantity) == "number" and rollQuantity > 0) and rollQuantity
+        or 1
     if ns.DebugEnabled() then
         ns.Debug("roll", "roll won: item %s x%d", not IsSecret(itemLink) and ns.ItemIDFromLink(itemLink) or nil, qty)
     end
@@ -3668,7 +3848,10 @@ function handlers.TAXIMAP_OPENED() ns.Ledger.SetContext("taxi", true) end
 function handlers.TAXIMAP_CLOSED() ns.Ledger.SetContext("taxi", false) end
 function handlers.TRAINER_SHOW() ns.Ledger.SetContext("trainer", true) end
 function handlers.TRAINER_CLOSED() ns.Ledger.SetContext("trainer", false) end
-function handlers.TRADE_SHOW() ns.Ledger.SetContext("trade", true) end
+function handlers.TRADE_SHOW()
+    MarkActivity()
+    ns.Ledger.SetContext("trade", true)
+end
 function handlers.TRADE_CLOSED() ns.Ledger.SetContext("trade", false) end
 function handlers.BARBER_SHOP_OPEN() ns.Ledger.SetContext("barber", true) end
 function handlers.BARBER_SHOP_CLOSE() ns.Ledger.SetContext("barber", false) end
@@ -3766,6 +3949,7 @@ function ns.NextHudMetric(cur)
         xp = snap and (snap.xp or 0) > 0,
         honor = snap and ((snap.honor or 0) > 0 or (snap.hk or 0) > 0),
         rep = snap and (snap.rep or 0) > 0,
+        cash = ((db and db.session and db.session.income) or 0) > 0,
     }
     local idx = 1
     for i, m in ipairs(HUD_METRICS) do
@@ -4194,6 +4378,11 @@ local function PrintStatus()
             Clock(elapsed)
         )
     )
+    local cashNet, _, cashIncome = ns.SessionCash()
+    if cashIncome > 0 then
+        local cashRate = elapsed >= WARMUP and (" · " .. ns.Cash.Signed(cashNet / elapsed * 3600) .. "/h") or ""
+        Print(L.metricCash .. ": " .. ns.Cash.Signed(cashNet, true) .. cashRate)
+    end
     local M = ns.Metrics
     if M then
         local parts = {}
@@ -4336,7 +4525,7 @@ SlashCmdList.GOLDPERHOUR = function(msg)
         ns.Stats.Show("rates", cmd)
     elseif cmd == "metric" then
         local m = (arg or ""):lower()
-        if m == "gold" or m == "xp" or m == "honor" or m == "rep" then
+        if m == "gold" or m == "xp" or m == "honor" or m == "rep" or m == "cash" then
             db.settings.hudMetric = m
             Refresh()
         else

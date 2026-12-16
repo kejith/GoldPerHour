@@ -31,7 +31,7 @@ end
 local keyCache = { name = nil, realm = nil, key = nil, class = nil }
 function ns.CharKey()
     local name = UnitName and UnitName("player") or "?"
-    if not name or name == "" or ns.IsSecret(name) then name = "?" end
+    if not name or ns.IsSecret(name) or name == "" then name = "?" end
     local realm = GetRealmName and GetRealmName() or ""
     if not realm or ns.IsSecret(realm) then realm = "" end
     if keyCache.name ~= name or keyCache.realm ~= realm then
@@ -392,6 +392,8 @@ function Wealth.OnAccountMoney()
     if bank ~= nil then
         db.wealth.accountBank.money = bank
         db.wealth.accountBank.updated = time()
+        -- A deposit or withdrawal at a bank frame may have been booked as cashflow by its PLAYER_MONEY first.
+        if ns.Ledger and ns.Ledger.OnAccountMoney then ns.Ledger.OnAccountMoney(bank) end
     end
     ScheduleRecord()
 end

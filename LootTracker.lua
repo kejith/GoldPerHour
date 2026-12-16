@@ -29,6 +29,8 @@ local guidNames = {}
 local npcNames = {}
 local guidOrder, guidHead, guidTail = {}, 1, 0
 local lastObjectTip = { name = nil, at = 0 }
+local objectNames = {} -- [object guid] = { name, at }: names read when the loot window opened
+local OBJECT_NAME_KEEP = 600 -- seconds a noted object name is kept
 
 -- Separate kill-dedup rings for always-on daily history vs resettable live tracker.
 -- A ring keeps tokens in insertion order with O(1) eviction (head index instead of table.remove(t, 1)).
@@ -82,7 +84,7 @@ function LootTracker.DisplayName(m)
 end
 
 local function RememberGuidName(guid, name, npcID)
-    if not guid or ns.IsSecret(guid) or type(name) ~= "string" or name == "" or ns.IsSecret(name) then return end
+    if not guid or ns.IsSecret(guid) or type(name) ~= "string" or ns.IsSecret(name) or name == "" then return end
     if _G.UNKNOWNOBJECT and name == _G.UNKNOWNOBJECT then return end
     if _G.UNKNOWN and name == _G.UNKNOWN then return end
     if not guidNames[guid] then
@@ -152,7 +154,7 @@ local function RememberGuidName(guid, name, npcID)
 end
 
 local function ParseGuid(guid)
-    if type(guid) ~= "string" or guid == "" or ns.IsSecret(guid) then return nil, nil end
+    if type(guid) ~= "string" or ns.IsSecret(guid) or guid == "" then return nil, nil end
     local srcType, rawID = guid:match("^([^-]+)%-[^-]+%-[^-]+%-[^-]+%-[^-]+%-(%d+)")
     if srcType then return srcType, tonumber(rawID) end
     return guid:match("^([^-]+)"), nil
@@ -177,7 +179,7 @@ function LootTracker.ObserveMouseover()
         local line = _G.GameTooltipTextLeft1
         if line and line.GetText then
             local ok, text = pcall(line.GetText, line)
-            if ok and type(text) == "string" and text ~= "" and not ns.IsSecret(text) then
+            if ok and type(text) == "string" and not ns.IsSecret(text) and text ~= "" then
                 lastObjectTip.name = text
                 lastObjectTip.at = NowClock()
             end
@@ -194,7 +196,7 @@ local function LookupNameByGuid(guid, npcID)
     end
     if UnitNameFromGUID then
         local ok, name = pcall(UnitNameFromGUID, guid)
-        if ok and type(name) == "string" and name ~= "" and not ns.IsSecret(name) then
+        if ok and type(name) == "string" and not ns.IsSecret(name) and name ~= "" then
             if (not _G.UNKNOWNOBJECT or name ~= _G.UNKNOWNOBJECT) and (not _G.UNKNOWN or name ~= _G.UNKNOWN) then
                 RememberGuidName(guid, name, npcID)
                 return name
@@ -205,7 +207,7 @@ local function LookupNameByGuid(guid, npcID)
         local ok, data = pcall(C_TooltipInfo.GetHyperlink, "unit:" .. guid)
         if ok and type(data) == "table" and type(data.lines) == "table" and data.lines[1] then
             local text = data.lines[1].leftText
-            if type(text) == "string" and text ~= "" and not ns.IsSecret(text) then
+            if type(text) == "string" and not ns.IsSecret(text) and text ~= "" then
                 if (not _G.UNKNOWNOBJECT or text ~= _G.UNKNOWNOBJECT) and (not _G.UNKNOWN or text ~= _G.UNKNOWN) then
                     RememberGuidName(guid, text, npcID)
                     return text
@@ -216,9 +218,9 @@ local function LookupNameByGuid(guid, npcID)
     for _, u in ipairs({ "mouseover", "target", "softinteract" }) do
         if UnitGUID and UnitName then
             local okG, ug = pcall(UnitGUID, u)
-            if okG and ug == guid then
+            if okG and not ns.IsSecret(ug) and ug ~= nil and ug == guid then
                 local okN, un = pcall(UnitName, u)
-                if okN and type(un) == "string" and un ~= "" and not ns.IsSecret(un) then
+                if okN and type(un) == "string" and not ns.IsSecret(un) and un ~= "" then
                     RememberGuidName(guid, un, npcID)
                     return un
                 end
@@ -236,6 +238,34 @@ function LootTracker.OnUnitEventGuid(guid, attackerGUID)
     if srcType == "Creature" or srcType == "Vehicle" then
         if not guidNames[guid] then LookupNameByGuid(guid, npcID) end
         if attackerGUID ~= nil then LootTracker.OnPartyKill(attackerGUID, guid) end
+    end
+end
+
+-- Name of the game object being looted right now: the soft-interact target, else a fresh tooltip line.
+local function CurrentObjectName()
+    if UnitName then
+        local ok, un = pcall(UnitName, "softinteract")
+        if ok and type(un) == "string" and not ns.IsSecret(un) and un ~= "" then return un end
+    end
+    if lastObjectTip.name and (NowClock() - lastObjectTip.at) <= OBJECT_TIP_WINDOW then return lastObjectTip.name end
+    return nil
+end
+
+-- Called when a loot window opens: remembers the names of its game object sources for the later item credits.
+function LootTracker.NoteWindowSources(sources)
+    if type(sources) ~= "table" then return end
+    local now = NowClock()
+    for guid, noted in pairs(objectNames) do
+        if now - noted.at > OBJECT_NAME_KEEP then objectNames[guid] = nil end
+    end
+    for _, src in ipairs(sources) do
+        local guid = src.guid
+        if type(guid) == "string" and not ns.IsSecret(guid) and not objectNames[guid] then
+            if ParseGuid(guid) == "GameObject" then
+                local name = CurrentObjectName()
+                if name then objectNames[guid] = { name = name, at = now } end
+            end
+        end
     end
 end
 
@@ -266,15 +296,14 @@ function LootTracker.ResolveSource(guid, category, isFromItem)
         end
     elseif srcType == "GameObject" then
         kind = "object"
-        local softName
-        if UnitName then
-            local ok, un = pcall(UnitName, "softinteract")
-            if ok and type(un) == "string" and un ~= "" and not ns.IsSecret(un) then softName = un end
-        end
-        if softName then
-            name = softName
-        elseif lastObjectTip.name and (NowClock() - lastObjectTip.at) <= OBJECT_TIP_WINDOW then
-            name = lastObjectTip.name
+        -- The name read when the loot window opened wins: items are credited later, when the node may be gone and
+        -- the soft target already points at the next one.
+        local noted = objectNames[guid]
+        local liveName = (not noted) and CurrentObjectName() or nil
+        if noted then
+            name = noted.name
+        elseif liveName then
+            name = liveName
         else
             fb = (category and L[category]) and category or "treasure"
             name = L[fb] or "Object"
@@ -322,14 +351,14 @@ function LootTracker.ReadSlotSources(slot)
     local n = #raw
     if n == 1 then
         local g = raw[1]
-        if type(g) == "string" and g ~= "" and not ns.IsSecret(g) then out[1] = { guid = g, qty = 1 } end
+        if type(g) == "string" and not ns.IsSecret(g) and g ~= "" then out[1] = { guid = g, qty = 1 } end
         return out
     end
     local i = 1
     while i <= n do
         local g = raw[i]
         local q = raw[i + 1]
-        if type(g) == "string" and g ~= "" and not ns.IsSecret(g) then
+        if type(g) == "string" and not ns.IsSecret(g) and g ~= "" then
             local num = (not ns.IsSecret(q) and type(q) == "number" and q > 0) and q or 1
             out[#out + 1] = { guid = g, qty = num }
         end
@@ -723,7 +752,7 @@ function LootTracker.OnPartyKill(attackerGUID, targetGUID)
     local src = LootTracker.ResolveSource(targetGUID, nil, false)
     if src.kind ~= "mob" then return end
     ns.Debug("tracker", "kill counted: npc %s", npcID)
-    local zone = GetRealZoneText and GetRealZoneText() or nil
+    local zone = ns.Where and ns.Where() or nil
     local nowTs = NowEpoch()
     local token = tostring(targetGUID) .. "|" .. src.kind
     RememberNpcName(src)
@@ -878,18 +907,47 @@ function LootTracker.RecordSlotMoney(sources, copper, category, isFromItem, zone
     LootTracker.NotifyChanged()
 end
 
+-- The not yet cleared money slot of the open loot window that holds exactly `copper` (lowest slot first), or nil.
+-- moneySlots: [slot] = { copper, sources } of the loot state; a slot already matched by an earlier event is skipped.
+local function MatchMoneySlot(moneySlots, copper)
+    if type(moneySlots) ~= "table" then return nil end
+    local bestSlot, best
+    for slot, entry in pairs(moneySlots) do
+        if
+            type(slot) == "number"
+            and type(entry) == "table"
+            and entry.copper == copper
+            and not entry.fallbackTaken
+            and type(entry.sources) == "table"
+            and #entry.sources > 0
+            and (not bestSlot or slot < bestSlot)
+        then
+            bestSlot, best = slot, entry
+        end
+    end
+    return best
+end
+
 -- Fallback coin attribution when PLAYER_MONEY / CHAT_MSG_MONEY fires during a loot window
 -- without a preceding cleared Money slot (e.g., instant loot or simplified test harness).
-function LootTracker.OnFallbackLootMoney(category, copper, windowSources, isFromItem, zone)
+-- moneySlots: the loot state's uncleared money slots. A slot of exactly this amount names the corpse that dropped
+-- the coin (its sources carry per-source copper); only without one is the coin spread over all window sources.
+function LootTracker.OnFallbackLootMoney(category, copper, windowSources, isFromItem, zone, moneySlots)
     if not db or not ns.Setting("trackAlways") then return end
     copper = math.floor((copper or 0) + 0.5)
     if copper <= 0 then return end
     local now = NowClock()
     if ConsumeClaimedCoin(copper, now) then return end
     if AbsorbShareIntoSlotCoin(copper, now) then return end
-    if not windowSources or #windowSources == 0 then return end
+    local slot = MatchMoneySlot(moneySlots, copper)
+    local sources = windowSources
+    if slot then
+        slot.fallbackTaken = true
+        sources = slot.sources
+    end
+    if not sources or #sources == 0 then return end
     fallbackCoins[#fallbackCoins + 1] = { amount = copper, at = now }
-    local splits = DistributeAmount(windowSources, copper, true)
+    local splits = DistributeAmount(sources, copper, true)
     for _, sp in ipairs(splits) do
         if sp.amount > 0 then CreditSourceMoney(sp.guid, category, isFromItem, sp.amount, zone) end
     end
@@ -1066,12 +1124,45 @@ local GROUP_STOPWORDS = {
     lost = true,
     angry = true,
     starving = true,
+    -- German (deDE) forms, folded to lower case: a young wolf and a young plainstrider are different mobs there too.
+    junger = true,
+    junge = true,
+    junges = true,
+    alter = true,
+    alte = true,
+    altes = true,
+    ["älterer"] = true,
+    ["ältere"] = true,
+    uralter = true,
+    uralte = true,
+    ["großer"] = true,
+    ["große"] = true,
+    kleiner = true,
+    kleine = true,
+    riesiger = true,
+    riesige = true,
+    wilder = true,
+    wilde = true,
+    ["räudiger"] = true,
+    ["räudige"] = true,
+    ["tollwütiger"] = true,
+    ["tollwütige"] = true,
+    ["wütender"] = true,
+    ["wütende"] = true,
+    dunkler = true,
+    dunkle = true,
+    verlorener = true,
+    verlorene = true,
+    hungriger = true,
+    hungrige = true,
+    schrecklicher = true,
+    schreckliche = true,
 }
 
 local function SmartPrefix(name)
     if type(name) ~= "string" then return nil end
     local w1, w2 = name:match("^([%a\128-\255][%a'%-\128-\255]+)%s+([%a\128-\255])")
-    if w1 and w2 and #w1 >= 4 and not GROUP_STOPWORDS[w1:lower()] then return w1 end
+    if w1 and w2 and #w1 >= 4 and not GROUP_STOPWORDS[LootTracker.FoldText(w1)] then return w1 end
     return nil
 end
 

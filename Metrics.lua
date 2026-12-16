@@ -384,7 +384,8 @@ function Metrics.OnTicker(dt)
     local afk = false
     if UnitIsAFK then
         local okAfk, v = pcall(UnitIsAFK, "player")
-        afk = okAfk and v == true and not IsSecret(v)
+        -- Check IsSecret before comparing: comparing a secret value errors in tainted code.
+        afk = okAfk and not IsSecret(v) and v == true
     end
     if afk then
         -- Standing AFK is not played time: it must not dilute the per-hour rates.
@@ -1610,6 +1611,11 @@ function ns.BuildReportLine(t)
             parts[#parts + 1] = L.chatReportHonor:format(Metrics.FormatCompact(honor / elapsed * 3600))
         end
         if rep > 0 then parts[#parts + 1] = L.chatReportRep:format(Metrics.FormatCompact(rep / elapsed * 3600)) end
+        if field("income") > 0 and ns.SessionCash then
+            local cash = ns.SessionCash((not live) and t or nil)
+            local sign = cash < 0 and "-" or ""
+            parts[#parts + 1] = L.chatReportCash:format(sign .. PlainText(ns.Money(math.abs(cash) / elapsed * 3600)))
+        end
         if #parts > 0 then line = line .. ", " .. table.concat(parts, ", ") end
     end
     ns.Debug("rate", "report line built (%s, %ds)", live and "live" or "archived", elapsed)

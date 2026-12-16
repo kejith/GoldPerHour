@@ -968,6 +968,11 @@ do
             -- The menu takes the keyboard while shown, closes on Escape and lets every other key through.
             frame:EnableKeyboard(true)
             frame:SetScript("OnKeyDown", function(self, key)
+                -- SetPropagateKeyboardInput is restricted in combat: close the menu instead of swallowing keys.
+                if InCombatLockdown and InCombatLockdown() then
+                    PopupMenu.Close()
+                    return
+                end
                 if key == "ESCAPE" then
                     if self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(false) end
                     PopupMenu.Close()

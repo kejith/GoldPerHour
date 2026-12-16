@@ -494,6 +494,11 @@ end
 local function SortKeyOfCell(text)
     local clean = StripCodes(text):gsub(",", ""):match("^%s*(.-)%s*$")
     clean = clean:gsub("^%+", "")
+    -- German money strings group thousands with ".": "1.234g". ShortMoney's "12.3g" and "2.50M" keep their dot.
+    local n
+    repeat
+        clean, n = clean:gsub("(%d)%.(%d%d%d)%f[^%d]", "%1%2")
+    until n == 0
     -- Day and date cells: "2026-12-14", "2026-12-14 09:30" and "12-14 09:30" order chronologically.
     local y, mo, d = clean:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)")
     if y then
@@ -1265,9 +1270,13 @@ local function RenderRates()
         end
 
         local curRate = rateOf(curTotal)
-        local expCopper = (histEntry and histEntry.expenses)
-            or (ratesPeriod == "session" and db.session and db.session.expenses)
-            or 0
+        -- An archived session without expenses stores none: it must not fall back to the live session's.
+        local expCopper
+        if histEntry then
+            expCopper = tonumber(histEntry.expenses) or 0
+        else
+            expCopper = (ratesPeriod == "session" and db.session and tonumber(db.session.expenses)) or 0
+        end
         local kpi2Sub = Duration(elapsed)
         if metric == "gold" and expCopper > 0 then
             local netVal = curTotal - expCopper
@@ -2014,6 +2023,7 @@ function Cmp.SessionFigures(h)
         return (tonumber(v) or 0) / el * 3600
     end
     local exp = tonumber(h.expenses) or 0
+    local cash = ns.SessionCash and ns.SessionCash(h) or nil
     return {
         gold = gold,
         elapsed = el,
@@ -2024,6 +2034,8 @@ function Cmp.SessionFigures(h)
         rph = per(h.rep),
         expenses = exp,
         net = gold - exp,
+        income = tonumber(h.income) or 0,
+        cash = cash,
     }
 end
 
@@ -2201,6 +2213,8 @@ function Cmp.ShowSessionCompare(a, b)
         lines[#lines + 1] = { "  " .. e[1], e[2], e[3], money, 0, true }
     end
     lines[#lines + 1] = { L.netProfit, fa.net, fb.net, SignedMoney, 1 }
+    -- The wallet view (loot coin + sales, quest gold, mail - expenses), only when either session sold something.
+    if fa.income > 0 or fb.income > 0 then lines[#lines + 1] = { L.metricCash, fa.cash, fb.cash, SignedMoney, 1 } end
 
     local y = -54
     for i, ln in ipairs(lines) do
@@ -2990,6 +3004,30 @@ local function RenderLoot()
                                 1
                             )
                         end
+                        if (tonumber(h.income) or 0) > 0 and ns.SessionCash then
+                            GameTooltip:AddDoubleLine(
+                                L.metricCash,
+                                SignedMoney((ns.SessionCash(h))),
+                                0.75,
+                                0.75,
+                                0.75,
+                                1,
+                                1,
+                                1
+                            )
+                            for _, e in ipairs(ns.CashIncomeLines(h.incomeByKind)) do
+                                GameTooltip:AddDoubleLine(
+                                    "   " .. e[1],
+                                    ColorText("4ce64c", "+" .. ns.Money(e[2])),
+                                    0.6,
+                                    0.6,
+                                    0.6,
+                                    1,
+                                    1,
+                                    1
+                                )
+                            end
+                        end
                         if h.category and h.category ~= "" then
                             local avg, n = Cmp.CategoryAverage(db.history, h.category)
                             if avg and n >= 2 then
@@ -3608,6 +3646,7 @@ local function BuildSettingsBox(parent)
         function(v) db.settings.showHudHonor = v end
     )
     AddCheck("setHudRep", function() return ns.Setting("showHudRep") end, function(v) db.settings.showHudRep = v end)
+    AddCheck("setHudCash", function() return ns.Setting("showHudCash") end, function(v) db.settings.showHudCash = v end)
 
     y = AddSection("secTracking", false, y - 4)
     AddCheck(
@@ -3916,12 +3955,17 @@ local function BuildSettingsBox(parent)
 
     AddCycler(
         "setHudMetric",
-        { "gold", "xp", "honor", "rep" },
+        { "gold", "xp", "honor", "rep", "cash" },
         function() return ns.Setting("hudMetric") end,
         function(v) db.settings.hudMetric = v end,
         function(v)
-            local map =
-                { gold = ns.L.metricGold, xp = ns.L.metricXpShort, honor = ns.L.metricHonor, rep = ns.L.metricRep }
+            local map = {
+                gold = ns.L.metricGold,
+                xp = ns.L.metricXpShort,
+                honor = ns.L.metricHonor,
+                rep = ns.L.metricRep,
+                cash = ns.L.metricCash,
+            }
             return map[v] or v
         end
     )
@@ -4978,6 +5022,13 @@ function Stats.Show(tab, sub)
 end
 
 function Stats.ShowSessionRates(metric)
+    -- Cash has no curve of its own: its breakdown lives on the Cashflow tab, shown for today so the figures
+    -- are close to the running session instead of a 7-day total.
+    if metric == "cash" then
+        activePeriod = "today"
+        Stats.Show("cashflow", "cats")
+        return
+    end
     ratesHistoryId = nil
     ratesPeriod = "session"
     Stats.Show("rates", metric)
@@ -5000,6 +5051,7 @@ end
 function Stats.IsShown() return frame ~= nil and frame:IsShown() or false end
 
 function Stats.ActiveTab() return activeTab end
+function Stats.ActivePeriod() return activePeriod end
 Stats.PeriodCutoffs = PeriodCutoffs
 Stats.SortKeyOfCell = SortKeyOfCell -- exposed for the tests
 

@@ -27,6 +27,7 @@ local FEED_ROW_H = 24
 local ICON_BAG = "Interface\\Icons\\INV_Misc_Bag_08"
 local ICON_COIN = "Interface\\Icons\\INV_Misc_Coin_01"
 local ICON_UNKNOWN = "Interface\\Icons\\INV_Misc_QuestionMark"
+local feedIconCache = {} -- [itemID] = icon file id; kept out of the saved feed events
 
 local QUALITY_RGB = ns.StatsUI.QUALITY_RGB
 local KindTag = ns.StatsUI.KindTag
@@ -730,10 +731,16 @@ local function RenderFeed(events, innerW)
         local shownIcons = 0
         for _, it in ipairs(ev.items or {}) do
             if shownIcons >= 4 then break end
-            local tex = it.icon
+            -- Cached outside the saved feed events, and the "?" fallback not at all, so a texture that was not
+            -- loaded yet is asked for again on the next redraw.
+            local tex = it.id and feedIconCache[it.id]
             if not tex then
-                tex = (it.id and C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(it.id)) or ICON_UNKNOWN
-                it.icon = tex
+                tex = it.id and C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(it.id)
+                if tex then
+                    feedIconCache[it.id] = tex
+                else
+                    tex = it.icon or ICON_UNKNOWN
+                end
             end
             icons = icons .. ("|T%s:13:13:0:0:64:64:4:60:4:60|t"):format(tostring(tex))
             shownIcons = shownIcons + 1

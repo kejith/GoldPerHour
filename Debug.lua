@@ -59,8 +59,8 @@ end
 
 -- A value that can be passed to string.format and joined into text without risk.
 local function Safe(v)
-    if v == nil then return "nil" end
     if IsSecret(v) then return "<secret>" end
+    if v == nil then return "nil" end
     local t = type(v)
     if t == "number" then
         if v ~= v then return "nan" end

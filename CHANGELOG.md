@@ -4,6 +4,31 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-16
+
+### Added
+- Session cash: the session now records its cash income (vendor and auction house sales, quest gold, mail and trades) next to its expenses. The new optional **Cash** HUD bar (setting "Show Cash bar on HUD", on by default; it appears once the session has income) shows the net cash of the session (looted coins plus income minus expenses) and its rate; its tooltip lists the sources and a click opens the Cashflow tab for today. Cash can also be the headline metric (`/gph metric cash` or a click on the headline) and appears in the HUD tooltip, `/gph status`, the session archive tooltip, the session comparison and the chat report. Gold/h is unchanged: it values loot at pickup, so selling that loot is not added to it.
+
+### Fixed
+- Session expenses (repairs, AH purchases and the rest) were only recorded while `trackAlways` was on.
+- Guild bank deposits no longer count as session expenses, and withdrawals are not counted as income.
+- Collecting mail and trading now count as activity, so a long round at the mailbox no longer triggers the idle auto-pause.
+- Lua error "attempt to compare local 'v' (a secret boolean value)" in `Metrics.lua` every few seconds: the AFK state is now checked for a secret value before it is compared. The same check now comes first everywhere else as well (zone names, chat and tooltip texts, unit names and GUIDs, quest rewards, roll quantities, spell IDs, debug log values).
+- Gold moved to or from the Warband bank at an ordinary banker was booked as an expense or as income; it is now a transfer. Buying a bank slot is still an expense.
+- One money change carrying several group loot shares, whose chat lines arrived after it, was counted twice, and the next money change of the same size could then be lost.
+- Quest gold, vendor sales and trade money received within 1.5 seconds after closing a loot window were counted as looted coins (and quest gold twice).
+- Quest gold that arrived just before the quest turn-in event was counted twice, once as "other" income.
+- Coins picked up in an area loot window could be split over every corpse in it instead of the one that dropped them, when the money arrived before the loot slot cleared.
+- With `trackAlways` off, the auction house sales were still written to the day's books without their cashflow, which overstated the AH net profit.
+- The cashflow check on the Cashflow tab disappeared while the debug log was on.
+- The reputation bar could not be expanded while the new Cash bar was shown.
+- The graphs of an archived session without expenses showed the running session's expenses.
+- Money columns sorted wrongly on German clients for amounts of 1,000 gold and more ("1.234g").
+- Smart grouping in the loot tracker merged different German mobs whose names start with the same adjective (German has its own forms of "young", "old", "mangy" and the like).
+- Herb, ore and chest cards could get the name of the next node when the item was credited after the soft target had moved on.
+- The loot tracker feed saved item icons in the SavedVariables, and an icon that was not loaded yet stayed a question mark across reloads.
+- An open dropdown menu blocked movement keys in combat; it now closes on the first key press in combat.
+
 ## [0.21.0] - 2026-12-15
 
 ### Added

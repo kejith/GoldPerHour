@@ -16,6 +16,7 @@ local CLAIM_WINDOW = 0.6
 local QUEST_WINDOW = 2.0
 local DEPOSIT_WINDOW = 4.0
 local REPAIR_WINDOW = 1.5
+local BANK_WINDOW = 2.0 -- PLAYER_MONEY and ACCOUNT_MONEY of one Warband bank transfer arrive within this, in any order
 
 local db
 local hooksInstalled = false
@@ -30,6 +31,7 @@ local ui = {
     trainer = false,
     trade = false,
     accountBank = false,
+    bank = false, -- any bank frame (Banker, CharacterBanker): it can show the Warband money tab too
     guildBank = false,
 }
 
@@ -43,6 +45,10 @@ local ahSeq = 0 -- orders post/buy actions that happen within the same clock tic
 local ahPostSeq, ahPostUntil = 0, 0
 local ahBuySeq, ahBuyUntil = 0, 0
 local repairUntil = 0
+-- Warband bank money as last reconciled while a bank frame is open, and a money change booked there that a late
+-- ACCOUNT_MONEY may still reveal as a transfer: { claim, delta, base, at }.
+local bankBase = nil
+local bankPending = nil
 
 -- Localized currency patterns derived from WoW's own GlobalStrings so parsing works in any client locale.
 local GOLD_PAT, SILVER_PAT, COPPER_PAT
@@ -54,7 +60,7 @@ local function InitPatterns()
 end
 
 function Ledger.ParseMoneyText(text)
-    if type(text) ~= "string" or text == "" or ns.IsSecret(text) then return 0 end
+    if type(text) ~= "string" or ns.IsSecret(text) or text == "" then return 0 end
     if not GOLD_PAT then InitPatterns() end
     -- Strip texture strings, parenthetical guild-bank deposits, and thousands separators inside numbers.
     local clean = text:gsub("|T.-|t", ""):gsub("%b()", "")
@@ -252,21 +258,31 @@ local function AddLedgerEntry(dir, kind, amount, extra)
     PushRing(db.ledger, entry, MAX_LEDGER)
 end
 
+-- Books a money change into the day's cashflow (when trackAlways is on) and into the running session's cash
+-- (independent of trackAlways). Returns whether the session took it, so a late claim can take it back there too.
 function Ledger.RecordCashflow(dir, kind, amount, extra, skipLedger)
-    if not db or not ns.Setting("trackAlways") or not amount or amount <= 0 then return end
+    if not db or not amount or amount <= 0 then return false end
     amount = math.floor(amount + 0.5)
+    local inSession = ns.RecordSessionCash and ns.RecordSessionCash(dir, kind, amount, extra) or false
+    if not ns.Setting("trackAlways") then return inSession end
     ns.Debug("ledger", "cashflow %s %s %d%s", dir, kind, amount, skipLedger and " (no ledger row)" or "")
     local d = Ledger.EnsureDay()
     local bucket = dir == "in" and d.cashflow.income or d.cashflow.expense
     bucket[kind] = (bucket[kind] or 0) + amount
-    if dir == "out" and ns.RecordSessionExpense then ns.RecordSessionExpense(kind, amount) end
     if not skipLedger then AddLedgerEntry(dir, kind, amount, extra) end
     if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown() end
+    return inSession
 end
 
 -- Takes back a cashflow booking made a moment ago (a late CHAT_MSG_MONEY revealed it was loot, not "other").
-local function UnbookCashflow(dir, kind, amount, dayKey)
+-- claim: the entry QueueLateClaim made; only the books it actually reached are corrected. amount may be a part of
+-- claim.amount (one of several chat lines a single money change carried): call this before reducing claim.amount.
+local function UnbookCashflow(claim, amount)
     if not db then return end
+    if amount >= (claim.amount or amount) then claim.done = true end
+    local dir, kind, dayKey = claim.dir or "in", claim.kind or "other", claim.day
+    if claim.session and ns.UnbookSessionCash then ns.UnbookSessionCash(dir, kind, amount) end
+    if not claim.daily then return end
     ns.Debug("ledger", "unbook cashflow %s %s %d (day %s)", dir, kind, amount, dayKey)
     local d = db.daily and db.daily[dayKey]
     if d and d.cashflow then
@@ -276,10 +292,15 @@ local function UnbookCashflow(dir, kind, amount, dayKey)
             if bucket[kind] == 0 then bucket[kind] = nil end
         end
     end
+    local rowAmount = claim.amount or amount
     for i = #db.ledger, math.max(1, #db.ledger - 5), -1 do
         local e = db.ledger[i]
-        if e and e.dir == dir and e.kind == kind and e.amount == amount then
-            table.remove(db.ledger, i)
+        if e and e.dir == dir and e.kind == kind and e.amount == rowAmount then
+            if amount < rowAmount then
+                e.amount = rowAmount - amount
+            else
+                table.remove(db.ledger, i)
+            end
             break
         end
     end
@@ -677,11 +698,70 @@ end
 
 -- Remember a positive money change that was booked under a window (vendor, mailbox, trade, fallback) so a late
 -- "Your share of the loot" chat line of the same amount can take it back and book the coin as loot instead.
-local function QueueLateClaim(kind, delta, now)
-    if delta <= 0 or not ns.Setting("trackAlways") then return end
+-- inSession: the booking also reached the running session's cash (RecordCashflow's return value).
+-- A record of the books a cashflow booking reached, so UnbookCashflow can take it back. nil when it reached none.
+local function NewClaim(kind, dir, amount, now, inSession)
+    local daily = ns.Setting("trackAlways") and true or false
+    if amount <= 0 or not (daily or inSession) then return nil end
+    return {
+        amount = amount,
+        at = now,
+        day = Ledger.DayKey(),
+        dir = dir,
+        kind = kind,
+        daily = daily,
+        session = inSession and true or false,
+    }
+end
+
+local function QueueLateClaim(kind, delta, now, inSession)
+    if delta <= 0 then return nil end
+    local claim = NewClaim(kind, "in", delta, now, inSession)
+    if not claim then return nil end
     PruneQueue(otherIncomeQueue, now, CLAIM_WINDOW)
-    otherIncomeQueue[#otherIncomeQueue + 1] =
-        { amount = delta, at = now, day = Ledger.DayKey(), dir = "in", kind = kind }
+    otherIncomeQueue[#otherIncomeQueue + 1] = claim
+    return claim
+end
+
+-- Matches a late chat line against the unclassified gains booked a moment ago, like ConsumeRecentLootMoney: an exact
+-- entry, a part of a larger one (one money change carried several split lines) or a run of entries the line adds up
+-- to. The matched part is taken back from the books. Returns true when the line is covered.
+local function ClaimOtherIncome(copper, now)
+    PruneQueue(otherIncomeQueue, now, CLAIM_WINDOW)
+    for i = 1, #otherIncomeQueue do
+        local e = otherIncomeQueue[i]
+        if e.amount == copper then
+            table.remove(otherIncomeQueue, i)
+            UnbookCashflow(e, copper)
+            return true
+        end
+    end
+    -- Parts and runs only for unclassified gains: a vendor sale or a mail is one booking, and taking a part of it
+    -- for an unrelated split line (whose money is still to come) would count that line twice.
+    for i = 1, #otherIncomeQueue do
+        local e = otherIncomeQueue[i]
+        if e.kind == "other" and e.amount > copper then
+            UnbookCashflow(e, copper)
+            e.amount = e.amount - copper
+            return true
+        end
+    end
+    local sum, run = 0, {}
+    for i = 1, #otherIncomeQueue do
+        local e = otherIncomeQueue[i]
+        if e.kind == "other" then
+            sum = sum + e.amount
+            run[#run + 1] = i
+            if sum == copper and #run >= 2 then
+                for j = #run, 1, -1 do
+                    local taken = table.remove(otherIncomeQueue, run[j])
+                    UnbookCashflow(taken, taken.amount)
+                end
+                return true
+            end
+        end
+    end
+    return false
 end
 
 local function ConsumeClaimedChatMoney(delta, now)
@@ -776,18 +856,21 @@ end
 -- Books one collected mail (auction payout, alt transfer or plain mail) for `amount` copper.
 local function ProcessMailMoney(m, amount)
     if m.invoiceType == "seller" then
-        local d = Ledger.EnsureDay()
         local cut = m.consignment or 0
         local dep = m.deposit or 0
         local gross = (m.bid or 0) > 0 and m.bid
             or ((m.buyout or 0) > 0 and m.buyout)
             or math.max(0, amount - dep + cut)
         local saleNet = math.max(0, gross - cut)
-        d.ah.sales = (d.ah.sales or 0) + 1
-        d.ah.gross = (d.ah.gross or 0) + gross
-        d.ah.cut = (d.ah.cut or 0) + cut
-        d.ah.deposit = (d.ah.deposit or 0) + dep
-        d.ah.net = (d.ah.net or 0) + saleNet
+        -- The day's auction counters follow the day's cashflow: without trackAlways neither is written.
+        if ns.Setting("trackAlways") then
+            local d = Ledger.EnsureDay()
+            d.ah.sales = (d.ah.sales or 0) + 1
+            d.ah.gross = (d.ah.gross or 0) + gross
+            d.ah.cut = (d.ah.cut or 0) + cut
+            d.ah.deposit = (d.ah.deposit or 0) + dep
+            d.ah.net = (d.ah.net or 0) + saleNet
+        end
         local itemID = m.itemID or ResolveItemID(m.itemName, m.itemLink)
         Ledger.RecordCashflow("in", "ah", amount, {
             item = m.itemName,
@@ -850,17 +933,8 @@ function Ledger.OnChatMsgMoney(text, lootState, onSessionMoney)
 
     -- PLAYER_MONEY can arrive before the chat line (shared gold in a group): it was then booked as "other"
     -- income. Take that back so the coin is counted exactly once, as loot.
-    PruneQueue(otherIncomeQueue, now, CLAIM_WINDOW)
-    local lateClaim
-    for i = 1, #otherIncomeQueue do
-        if otherIncomeQueue[i].amount == copper then
-            lateClaim = table.remove(otherIncomeQueue, i)
-            break
-        end
-    end
-    if lateClaim then
-        UnbookCashflow(lateClaim.dir or "in", lateClaim.kind or "other", copper, lateClaim.day)
-    else
+    -- A covered line was already paid out by its money change: no later PLAYER_MONEY may be swallowed for it.
+    if not ClaimOtherIncome(copper, now) then
         PruneQueue(claimedChatMoneys, now, CLAIM_WINDOW)
         claimedChatMoneys[#claimedChatMoneys + 1] = { amount = copper, at = now, cat = cat }
     end
@@ -868,7 +942,14 @@ function Ledger.OnChatMsgMoney(text, lootState, onSessionMoney)
     local charKey = ns.CharKey()
     Ledger.RecordLootMoney(cat, copper, zone, charKey)
     if inLootWindow and ns.LootTracker and ns.LootTracker.OnFallbackLootMoney then
-        ns.LootTracker.OnFallbackLootMoney(cat, copper, lootState.windowSources, lootState.isFromItem, zone)
+        ns.LootTracker.OnFallbackLootMoney(
+            cat,
+            copper,
+            lootState.windowSources,
+            lootState.isFromItem,
+            zone,
+            lootState.moneySlots
+        )
     end
     if onSessionMoney then onSessionMoney(cat, copper) end
 end
@@ -876,7 +957,7 @@ end
 -- Handle LOOT_ITEM_ROLL_WON (items won via Need/Greed in groups/dungeons/raids without opening a loot window).
 function Ledger.OnLootRollWon(link, qty, onSessionItem, notARoll, category)
     if not db or not link or ns.IsSecret(link) then return end
-    qty = (type(qty) == "number" and qty > 0) and qty or 1
+    qty = (not ns.IsSecret(qty) and type(qty) == "number" and qty > 0) and qty or 1
     local item = Item:CreateFromItemLink(link)
     if item:IsItemEmpty() then return end
     local zone = ns.Where()
@@ -1085,8 +1166,25 @@ function Ledger.ScanOwnedAuctions()
 end
 
 function Ledger.OnQuestTurnedIn(questID, _, moneyReward)
-    if not db or type(moneyReward) ~= "number" or moneyReward <= 0 then return end
-    pendingQuest = { amount = moneyReward, at = GetTime(), questID = questID }
+    if not db or ns.IsSecret(moneyReward) or type(moneyReward) ~= "number" or moneyReward <= 0 then return end
+    if ns.IsSecret(questID) then questID = nil end
+    local now = GetTime()
+    -- PLAYER_MONEY can come first: its gain was then booked as "other". Take that back instead of booking twice.
+    local early
+    for i = #otherIncomeQueue, 1, -1 do
+        local e = otherIncomeQueue[i]
+        if e.kind == "other" and e.dir == "in" and e.amount == moneyReward and (now - (e.at or 0)) <= QUEST_WINDOW then
+            early = table.remove(otherIncomeQueue, i)
+            break
+        end
+    end
+    if early then
+        ns.Debug("ledger", "quest reward %d arrived before the turn-in: other income taken back", moneyReward)
+        UnbookCashflow(early, moneyReward)
+        pendingQuest = nil
+    else
+        pendingQuest = { amount = moneyReward, at = now, questID = questID }
+    end
     Ledger.RecordCashflow("in", "quest", moneyReward, { note = questID and ("quest:" .. tostring(questID)) or nil })
 end
 
@@ -1127,6 +1225,7 @@ function Ledger.ClearContexts()
     end
     pendingMails, pendingSendMail = {}, nil
     respecPending = nil
+    bankPending = nil
 end
 
 function Ledger.SetContext(key, active)
@@ -1142,6 +1241,11 @@ function Ledger.OnPlayerInteraction(itype, shown)
     local PIT = Enum.PlayerInteractionType
     if itype == PIT.AccountBanker then
         Ledger.SetContext("accountBank", shown)
+    elseif itype == PIT.Banker or itype == PIT.CharacterBanker then
+        -- The bank frame also shows the Warband money tab here: remember its balance to recognize transfers.
+        Ledger.SetContext("bank", shown)
+        bankPending = nil
+        bankBase = shown and ns.Wealth and ns.Wealth.FetchAccountBank() or nil
     elseif itype == PIT.GuildBanker then
         Ledger.SetContext("guildBank", shown)
     elseif itype == PIT.Merchant or itype == PIT.Vendor then
@@ -1173,6 +1277,30 @@ function Ledger.OnPlayerInteraction(itype, shown)
     end
 end
 
+-- ACCOUNT_MONEY (via Wealth.OnAccountMoney) with the new Warband balance. When it follows the PLAYER_MONEY of a
+-- transfer at a bank frame, that change was booked as "other" a moment ago: take it back.
+function Ledger.OnAccountMoney(bank)
+    if not db or type(bank) ~= "number" or ns.IsSecret(bank) then return end
+    local p = bankPending
+    if not p then return end
+    local amount = math.abs(p.delta)
+    if (GetTime() - p.at) > BANK_WINDOW or p.claim.done or p.claim.amount ~= amount then
+        bankPending = nil
+        return
+    end
+    if bank - p.base ~= -p.delta then return end
+    bankPending = nil
+    bankBase = bank
+    for i = #otherIncomeQueue, 1, -1 do
+        if otherIncomeQueue[i] == p.claim then
+            table.remove(otherIncomeQueue, i)
+            break
+        end
+    end
+    ns.Debug("ledger", "money %+d was a Warband bank transfer: booking taken back", p.delta)
+    UnbookCashflow(p.claim, amount)
+end
+
 -- Master PLAYER_MONEY classifier. Returns true if the delta was already handled as loot coin.
 function Ledger.OnPlayerMoney(delta, lootState, onSessionMoney)
     if not db or not delta or delta == 0 then return false end
@@ -1199,12 +1327,18 @@ function Ledger.OnPlayerMoney(delta, lootState, onSessionMoney)
     end
 
     -- 2. Loot window coins (when PLAYER_MONEY fires before or without CHAT_MSG_MONEY).
-    -- Do not hijack mailbox payouts if the player opened mail within MONEY_GRACE of closing loot.
-    if
-        delta > 0
-        and lootState.category
-        and (lootState.open or (now <= (lootState.moneyUntil or 0) and not ui.mail and #pendingMails == 0))
-    then
+    -- After the window closed (MONEY_GRACE) a gain is only loot coin while nothing else explains it: no mail, vendor,
+    -- trade, auction house or bank window, and no quest turn-in of exactly this amount.
+    local graceFree = not ui.mail
+        and #pendingMails == 0
+        and not ui.merchant
+        and not ui.trade
+        and not ui.ah
+        and not ui.guildBank
+        and not ui.accountBank
+        and not ui.bank
+        and not (pendingQuest and (now - pendingQuest.at) <= QUEST_WINDOW and pendingQuest.amount == delta)
+    if delta > 0 and lootState.category and (lootState.open or (now <= (lootState.moneyUntil or 0) and graceFree)) then
         PruneQueue(recentLootMoney, now, CLAIM_WINDOW)
         recentLootMoney[#recentLootMoney + 1] = { amount = delta, at = now }
         local zone = ns.Where()
@@ -1216,7 +1350,8 @@ function Ledger.OnPlayerMoney(delta, lootState, onSessionMoney)
                 delta,
                 lootState.windowSources,
                 lootState.isFromItem,
-                zone
+                zone,
+                lootState.moneySlots
             )
         end
         if onSessionMoney then onSessionMoney(lootState.category, delta) end
@@ -1243,8 +1378,7 @@ function Ledger.OnPlayerMoney(delta, lootState, onSessionMoney)
 
     if delta > 0 and ui.mail then
         if ns.Wealth and ns.Wealth.OnMailReceived(nil, delta) then return false end
-        Ledger.RecordCashflow("in", "mail", delta)
-        QueueLateClaim("mail", delta, now)
+        QueueLateClaim("mail", delta, now, Ledger.RecordCashflow("in", "mail", delta))
         return false
     end
 
@@ -1278,9 +1412,11 @@ function Ledger.OnPlayerMoney(delta, lootState, onSessionMoney)
             Ledger.RecordCashflow("out", "ahDeposit", -delta)
         else
             if buyActive then ahBuyUntil = 0 end
-            local d = Ledger.EnsureDay()
-            d.ah.buys = (d.ah.buys or 0) + 1
-            d.ah.buyTotal = (d.ah.buyTotal or 0) + -delta
+            if ns.Setting("trackAlways") then
+                local d = Ledger.EnsureDay()
+                d.ah.buys = (d.ah.buys or 0) + 1
+                d.ah.buyTotal = (d.ah.buyTotal or 0) + -delta
+            end
             Ledger.RecordCashflow("out", "ahBuy", -delta)
         end
         return false
@@ -1293,8 +1429,7 @@ function Ledger.OnPlayerMoney(delta, lootState, onSessionMoney)
             repairUntil = 0
             Ledger.RecordCashflow("out", "repair", -delta)
         elseif delta > 0 then
-            Ledger.RecordCashflow("in", "vendor", delta)
-            QueueLateClaim("vendor", delta, now)
+            QueueLateClaim("vendor", delta, now, Ledger.RecordCashflow("in", "vendor", delta))
         else
             Ledger.RecordCashflow("out", "vendor", -delta)
         end
@@ -1303,6 +1438,19 @@ function Ledger.OnPlayerMoney(delta, lootState, onSessionMoney)
 
     -- 8. Account bank transfers are internal (neutral for account cashflow).
     if ui.accountBank then return false end
+    -- A bank frame shows the Warband money tab too: a change the Warband balance mirrors is a transfer. Anything
+    -- else (a bank slot purchase) falls through and is booked; a late ACCOUNT_MONEY may still take it back.
+    local bankNow
+    if ui.bank then
+        bankNow = ns.Wealth and ns.Wealth.FetchAccountBank() or nil
+        if bankNow and bankBase and bankNow - bankBase == -delta then
+            bankBase = bankNow
+            bankPending = nil
+            ns.Debug("ledger", "money %+d is a Warband bank transfer", delta)
+            return false
+        end
+        if bankNow then bankBase = bankNow end
+    end
 
     -- 9. Taxi, Trainer, Trade.
     if delta < 0 and ui.taxi then
@@ -1314,8 +1462,12 @@ function Ledger.OnPlayerMoney(delta, lootState, onSessionMoney)
         return false
     end
     if ui.trade then
-        Ledger.RecordCashflow(delta > 0 and "in" or "out", "trade", math.abs(delta))
-        QueueLateClaim("trade", delta, now)
+        QueueLateClaim(
+            "trade",
+            delta,
+            now,
+            Ledger.RecordCashflow(delta > 0 and "in" or "out", "trade", math.abs(delta))
+        )
         return false
     end
 
@@ -1333,10 +1485,16 @@ function Ledger.OnPlayerMoney(delta, lootState, onSessionMoney)
             respecPending = nil
         end
     end
-    Ledger.RecordCashflow(delta > 0 and "in" or "out", "other", math.abs(delta), cause and { note = cause } or nil)
+    local inSession =
+        Ledger.RecordCashflow(delta > 0 and "in" or "out", "other", math.abs(delta), cause and { note = cause } or nil)
+    local claim
     if not cause then
         -- A group coin split can fire PLAYER_MONEY before its chat line; OnChatMsgMoney may still claim it.
-        QueueLateClaim("other", delta, now)
+        claim = QueueLateClaim("other", delta, now, inSession)
+    end
+    if ui.bank and bankBase then
+        claim = claim or NewClaim("other", delta > 0 and "in" or "out", math.abs(delta), now, inSession)
+        if claim then bankPending = { claim = claim, delta = delta, base = bankBase, at = now } end
     end
     return false
 end
@@ -1460,7 +1618,13 @@ function Ledger.Reconcile(fromTs, toTs)
     end
     if ns.DebugEnabled() then
         -- The dashboard asks again on every refresh: only a changed answer is worth a line.
-        local key = string.format("%s/%s/%s/%s", result.partial, result.income, result.expense, result.unexplained)
+        local key = string.format(
+            "%s/%s/%s/%s",
+            tostring(result.partial),
+            tostring(result.income),
+            tostring(result.expense),
+            tostring(result.unexplained)
+        )
         if key ~= lastReconcileKey then
             lastReconcileKey = key
             ns.Debug(
@@ -1469,8 +1633,8 @@ function Ledger.Reconcile(fromTs, toTs)
                 result.days,
                 result.income,
                 result.expense,
-                result.partial,
-                result.unexplained
+                tostring(result.partial),
+                tostring(result.unexplained)
             )
         end
     end
@@ -1586,11 +1750,18 @@ local function InstallHooks()
         end)
     end
 
+    -- Collecting mail is play: a long round of auction payouts must not trip the idle auto-pause halfway.
     if type(_G.TakeInboxMoney) == "function" then
-        hooksecurefunc("TakeInboxMoney", function(index) CaptureInboxMail(index) end)
+        hooksecurefunc("TakeInboxMoney", function(index)
+            CaptureInboxMail(index)
+            if ns.MarkActivity then ns.MarkActivity() end
+        end)
     end
     if type(_G.AutoLootMailItem) == "function" then
-        hooksecurefunc("AutoLootMailItem", function(index) CaptureInboxMail(index) end)
+        hooksecurefunc("AutoLootMailItem", function(index)
+            CaptureInboxMail(index)
+            if ns.MarkActivity then ns.MarkActivity() end
+        end)
     end
     if type(_G.SendMail) == "function" then
         hooksecurefunc("SendMail", function(recipient)
@@ -1663,6 +1834,7 @@ end
 function Ledger.ResetTransient()
     pendingMails, pendingSendMail, pendingQuest = {}, nil, nil
     claimedChatMoneys, recentLootMoney, otherIncomeQueue = {}, {}, {}
+    bankBase, bankPending = nil, nil
     respecPending = nil
     ahPostSeq, ahPostUntil, ahBuySeq, ahBuyUntil, repairUntil = 0, 0, 0, 0, 0
     for k in pairs(ui) do

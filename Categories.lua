@@ -278,8 +278,10 @@ function ns.RepairSaved(db)
     local tallies = { map = tallyRow }
     local point = { seq = { "string", "string", "number", "number", "number" } }
     local series = { list = { strict = true, need = { 1, 2 }, seq = { "number", "number" } } }
-    local sessionFields =
-        fieldsOf("id started ended archived elapsed xp levels honor hk rep expenses lastActive", "name category", {
+    local sessionFields = fieldsOf(
+        "id started ended archived elapsed xp levels honor hk rep expenses income lastActive",
+        "name category",
+        {
             gold = counts,
             coin = counts,
             items = itemsByCategory,
@@ -289,8 +291,10 @@ function ns.RepairSaved(db)
             honorSources = counts,
             repFactions = rows,
             expenseByKind = counts,
+            incomeByKind = counts,
             samples = { list = "table" },
-        })
+        }
+    )
     -- The running session also keeps its gold-per-hour goal flag (never part of an archived entry).
     local liveSessionFields = fieldsOf("", "", { goalGphDone = "boolean" })
     for name, sub in pairs(sessionFields) do
@@ -505,7 +509,7 @@ end
 
 function ns.OnSpellCastFailed(spellID, db)
     if not lastGatherCast.kind then return end
-    if spellID == nil then
+    if not ns.IsSecret(spellID) and spellID == nil then
         ns.ClearGatherCast()
         return
     end
