@@ -569,6 +569,41 @@ def test_slot_item_after_a_chat_booked_item_of_the_same_kind_is_not_lost():
     print("ok test_slot_item_after_a_chat_booked_item_of_the_same_kind_is_not_lost")
 
 
+def _money_scenario(lag, grace_over):
+    """A 4s 99c coin: money change, then its chat line `lag` seconds later. Returns the session cash that came in as
+    other income and the session's looted coin."""
+    lua = runtime()
+    open_loot(lua, [("ORE_LINK", 1, MOB)])
+    lua.execute("fire('LOOT_SLOT_CLEARED', 1); closeLoot()")
+    if grace_over:
+        lua.execute("now = now + 3")  # past MONEY_GRACE: the money change is no loot coin by itself
+    lua.execute(
+        f"""
+      now = now + 0.2; money = money + 499; fire('PLAYER_MONEY')
+      now = now + {lag}; fire('CHAT_MSG_MONEY', 'You loot 4 Silver, 99 Copper.')
+      flushTimers()
+    """
+    )
+    other = lua.eval("(GoldPerHourDB.session.incomeByKind or {}).other or 0")
+    coin = lua.eval("(function() local t = 0; for _, v in pairs(GoldPerHourDB.coin or {}) do t = t + v end return t end)()")
+    return int(other), int(coin)
+
+
+def test_chat_money_line_up_to_one_second_late_books_once():
+    # The client delivers a coin's chat line up to ~1.0 s after its money change (measured in the debug log).
+    for lag in (0.3, 0.9, 1.01):
+        other, coin = _money_scenario(lag, grace_over=False)
+        assert (other, coin) == (0, 499), (lag, other, coin)
+    print("ok test_chat_money_line_up_to_one_second_late_books_once")
+
+
+def test_late_chat_line_takes_back_the_other_income_booking():
+    for lag in (0.9, 1.01):
+        other, coin = _money_scenario(lag, grace_over=True)
+        assert (other, coin) == (0, 499), (lag, other, coin)
+    print("ok test_late_chat_line_takes_back_the_other_income_booking")
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in sorted(globals().items()):

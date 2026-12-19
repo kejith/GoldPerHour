@@ -123,6 +123,8 @@ def build(db, args):
         "counters": db.get("counters") or {},
         "sessionCounters": (db.get("session") or {}).get("counters") or {},
         "errors": list(db.get("errors") or []),
+        "marks": list(db.get("marks") or []),
+        "totals": (db.get("session") or {}).get("tally") or {},
         "entries": chosen,
     }
 
@@ -140,6 +142,12 @@ def print_report(report, only_errors):
         print(f"errors ({len(report['errors'])}):")
         for text in report["errors"]:
             print("  " + text.replace("\n", "\n    "))
+    if report["totals"] and not only_errors:
+        print("totals (this login): " + ", ".join(f"{k}={v}" for k, v in sorted(report["totals"].items())))
+    if report["marks"]:
+        print(f"marks ({len(report['marks'])}):")
+        for text in report["marks"]:
+            print("  " + text)
     if only_errors:
         return
     print(f"entries ({len(report['entries'])} shown):")

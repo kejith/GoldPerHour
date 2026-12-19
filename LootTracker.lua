@@ -937,14 +937,27 @@ function LootTracker.OnFallbackLootMoney(category, copper, windowSources, isFrom
     copper = math.floor((copper or 0) + 0.5)
     if copper <= 0 then return end
     local now = NowClock()
-    if ConsumeClaimedCoin(copper, now) then return end
-    if AbsorbShareIntoSlotCoin(copper, now) then return end
+    if ConsumeClaimedCoin(copper, now) then
+        ns.Debug("tracker", "coin %d: already credited by its cleared slot", copper)
+        return
+    end
+    if AbsorbShareIntoSlotCoin(copper, now) then
+        ns.Debug("tracker", "coin %d: absorbed into the group coin slot already credited", copper)
+        return
+    end
     local slot = MatchMoneySlot(moneySlots, copper)
     local sources = windowSources
     if slot then
         slot.fallbackTaken = true
         sources = slot.sources
     end
+    ns.Debug(
+        "tracker",
+        "coin %d: no slot credit left, credited from the money event (%s, %d sources)",
+        copper,
+        slot and "matched an uncleared slot" or "spread over the window sources",
+        sources and #sources or 0
+    )
     if not sources or #sources == 0 then return end
     fallbackCoins[#fallbackCoins + 1] = { amount = copper, at = now }
     local splits = DistributeAmount(sources, copper, true)

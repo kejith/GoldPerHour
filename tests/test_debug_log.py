@@ -194,21 +194,21 @@ def test_slash_subcommands():
 
 def test_ring_and_byte_caps():
     lua = runtime()
-    lua.execute('for i = 1, 4000 do NS.Debug("loot", "entry %d", i) end')
+    lua.execute('for i = 1, 12000 do NS.Debug("loot", "entry %d", i) end')
     st = lua_to_py(lua.eval("NS.DebugStatus()"))
-    assert 1500 <= st["entries"] <= 1600 and st["dropped"] > 0, st  # batch trim: at most 100 over until logout
+    assert 8000 <= st["entries"] <= 8400 and st["dropped"] > 0, st  # batch trim: at most 400 over until logout
     kept = entries(lua)
-    assert kept[-1].endswith("entry 4000") and len(kept) == st["entries"]
+    assert kept[-1].endswith("entry 12000") and len(kept) == st["entries"]
     lua.execute('fire("PLAYER_LOGOUT")')
-    assert lua_to_py(lua.eval("NS.DebugStatus()"))["entries"] <= 1500, "the saved log is trimmed to its exact size"
+    assert lua_to_py(lua.eval("NS.DebugStatus()"))["entries"] <= 8000, "the saved log is trimmed to its exact size"
     lua.execute('NS.Debug("loot", "after logout trim")')
     lua.execute('NS.DebugClear()')
-    lua.execute('local big = string.rep("x", 400); for i = 1, 3000 do NS.Debug("loot", "%s", big) end')
+    lua.execute('local big = string.rep("x", 500); for i = 1, 4000 do NS.Debug("loot", "%s", big) end')
     st = lua_to_py(lua.eval("NS.DebugStatus()"))
-    assert st["bytes"] <= st["maxBytes"] == 250000, st
-    assert all(len(e) < 380 for e in entries(lua)), "messages are cut"
+    assert st["bytes"] <= st["maxBytes"] == 1116000, st
+    assert all(len(e) < 480 for e in entries(lua)), "messages are cut"
     real = sum(len(e) + 1 for e in entries(lua))
-    assert real <= 230000 and real == st["bytes"], (real, st["bytes"])  # no errors stored here
+    assert real <= 1000000 and real == st["bytes"], (real, st["bytes"])  # no errors stored here
     # Errors count toward the total: 20 of at most 1000 characters.
     raw = lua_to_py(lua.globals().GoldPerHourDebugDB)
     assert len(values(raw["errors"])) == 0
@@ -239,7 +239,7 @@ def test_values_are_safe():
     assert "[item:9906]" in log and "Secret Name" not in log and "Bob" not in log
     assert "bad format" in log and "wrong" in log, "a failing format still logs its raw arguments"
     assert all("\n" not in e and "\t" not in e for e in entries(lua))
-    assert all(len(e) < 380 for e in entries(lua))
+    assert all(len(e) < 480 for e in entries(lua))
     print("ok test_values_are_safe")
 
 
@@ -365,7 +365,7 @@ def test_many_changed_settings_are_not_truncated_in_the_header():
     joined = " ".join(e for e in entries(lua) if " setting " in e)
     for key in ("scale=1.3", "tooltipItems=9", "priceSource=vendor", "dropAlertToast=false", "deductAhCut=false"):
         assert key in joined, (key, joined)
-    assert all(len(e) < 380 for e in entries(lua))
+    assert all(len(e) < 480 for e in entries(lua))
     print("ok test_many_changed_settings_are_not_truncated_in_the_header")
 
 
@@ -487,6 +487,65 @@ def test_report_script_reads_a_log_written_by_the_addon():
         code, _ = run("--file", os.path.join(tmp, "bad.lua"))
         assert code == 1
     print("ok test_report_script_reads_a_log_written_by_the_addon")
+
+
+def test_marks_outlive_the_ring_and_tally_reaches_the_footer():
+    lua = runtime()
+    lua.execute('NS.DebugMark("suspect", "kept %d", 1); NS.DebugTally("gained", 40); NS.DebugTally("gained", 2)')
+    lua.execute('for i = 1, 12000 do NS.Debug("loot", "entry %d", i) end')
+    assert not any(" suspect kept 1" in e for e in entries(lua)), "the ring rotated the entry away"
+    raw = lua_to_py(lua.globals().GoldPerHourDebugDB)
+    assert any(" suspect kept 1" in m for m in values(raw["marks"])), raw["marks"]
+    assert lua_to_py(lua.eval("NS.DebugStatus()"))["marks"] == 1
+    lua.execute('fire("PLAYER_LOGOUT")')
+    assert any("totals: gained=42" in e for e in entries(lua)), entries(lua)[-3:]
+    raw = lua_to_py(lua.globals().GoldPerHourDebugDB)
+    assert raw["session"]["tally"]["gained"] == 42
+    lua.execute("for i = 1, 300 do NS.DebugMark('suspect', 'm %d', i) end")
+    assert lua_to_py(lua.eval("NS.DebugStatus()"))["marks"] == 200, "marks are capped"
+    lua.execute("NS.DebugClear()")
+    assert lua_to_py(lua.eval("NS.DebugStatus()"))["marks"] == 0
+    print("ok test_marks_outlive_the_ring_and_tally_reaches_the_footer")
+
+
+def test_late_chat_money_line_is_traced_and_marked():
+    # The loot coin is booked from the money change; its chat line comes 1.7 s later, after the 1.5 s claim window.
+    lua = runtime()
+    open_loot(lua, [("ORE_LINK", 1, MOB)])
+    lua.execute(
+        """
+      fire('LOOT_SLOT_CLEARED', 1); closeLoot()
+      now = now + 0.2; money = money + 499; fire('PLAYER_MONEY')
+      now = now + 1.7; fire('CHAT_MSG_MONEY', 'You loot 4 Silver, 99 Copper.')
+    """
+    )
+    log = text(lua)
+    assert "queue recentLoot: 499 expired unmatched after 1.700 s (window 1.50 s)" in log, log
+    assert "chat money line 499: 1.700 s after the last money change (+499)" in log, log
+    assert "queues recentLoot=[499@1.70]" in log, log
+    raw = lua_to_py(lua.globals().GoldPerHourDebugDB)
+    marks = values(raw["marks"])
+    assert len(marks) == 1 and " suspect chat money line 499 booked as [" in marks[0] and "expired 1.700 s old" in marks[0], marks
+    tally = raw["session"]["tally"]
+    assert tally["moneyGained"] == 499 and tally["lootCoinByChange"] == 499 and tally["lootCoinByChat"] == 499, tally
+    print("ok test_late_chat_money_line_is_traced_and_marked")
+
+
+def test_timely_chat_money_line_is_covered_and_not_marked():
+    lua = runtime()
+    open_loot(lua, [("ORE_LINK", 1, MOB)])
+    lua.execute(
+        """
+      fire('LOOT_SLOT_CLEARED', 1); closeLoot()
+      now = now + 0.2; money = money + 499; fire('PLAYER_MONEY')
+      now = now + 0.3; fire('CHAT_MSG_MONEY', 'You loot 4 Silver, 99 Copper.')
+    """
+    )
+    log = text(lua)
+    assert "covered by the loot coin its money change booked" in log, log
+    raw = lua_to_py(lua.globals().GoldPerHourDebugDB)
+    assert not raw["marks"] and raw["session"]["tally"].get("lootCoinByChat") is None
+    print("ok test_timely_chat_money_line_is_covered_and_not_marked")
 
 
 if __name__ == "__main__":

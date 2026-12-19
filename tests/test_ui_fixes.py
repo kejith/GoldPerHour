@@ -261,6 +261,19 @@ def test_locale_keys_of_the_ui_are_in_both_languages():
     print("ok test_locale_keys_of_the_ui_are_in_both_languages")
 
 
+def test_reset_popup_on_accept_returns_nil_so_dialog_closes():
+    # Blizzard's StaticPopup_OnClick keeps the popup open when OnAccept returns a truthy value.
+    # Reset() returns archivedId for `/gph reset`, so the popup wrapper must discard it.
+    lua, ns = start()
+    lua.execute("now = now + 30")
+    loot(lua, CREATURE % (589, 1))
+    before = len(lua.globals().GoldPerHourDB["history"])
+    ret = lua.eval('StaticPopupDialogs["GOLDPERHOUR_RESET"].OnAccept()')
+    assert not ret, f"OnAccept returned truthy {ret!r}, which keeps StaticPopup open"
+    assert len(lua.globals().GoldPerHourDB["history"]) == before + 1
+    print("ok test_reset_popup_on_accept_returns_nil_so_dialog_closes")
+
+
 TESTS = [
     test_object_respawn_and_container_keys,
     test_container_cards_use_a_neutral_key_and_migrate,
@@ -278,6 +291,7 @@ TESTS = [
     test_confirm_runs_directly_without_popup_api,
     test_settings_have_help_and_confirm,
     test_locale_keys_of_the_ui_are_in_both_languages,
+    test_reset_popup_on_accept_returns_nil_so_dialog_closes,
 ]
 
 if __name__ == "__main__":

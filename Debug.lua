@@ -6,20 +6,22 @@ local ADDON, ns = ...
 -- every SavedVariables global of an addon into ONE file named after the addon, so the log ends up in
 -- WTF/Account/<Account>/SavedVariables/GoldPerHour.lua next to GoldPerHourDB, on /reload and logout only. The desktop
 -- app reads only GoldPerHourDB and ignores the log, but the log makes the shared file bigger, so it is kept small
--- (MAX_ENTRIES entries and about 250 KB in all) and is cleared at login while the setting is off.
+-- (MAX_ENTRIES entries and about 1.1 MB in all) and is cleared at login while the setting is off.
 -- While the setting is off nothing is recorded: every ns.Debug call returns on its first line.
 --
 -- Entry format: "<seq> <time()> +<ms since login> <category> <message>". Entries never carry other players' names, chat
 -- text or item names: items appear as ids, links are reduced to [item:<id>]. Every logged value goes through Safe(),
 -- so a secret value (Midnight) or a table can never make the logger fail or leak.
 
-local MAX_ENTRIES = 1500 -- ring size of the saved file (the list may exceed it by TRIM_SLACK between trims)
-local TRIM_SLACK = 100 -- trimmed in batches so the list is not shifted on every write; exact again on logout and flush
-local MAX_MSG = 300 -- characters per entry message
+local MAX_ENTRIES = 8000 -- ring size of the saved file (the list may exceed it by TRIM_SLACK between trims)
+local TRIM_SLACK = 400 -- trimmed in batches so the list is not shifted on every write; exact again on logout and flush
+local MAX_MSG = 400 -- characters per entry message
 local MAX_ERRORS = 20 -- full error texts kept besides the ring
 local MAX_ERROR_LEN = 1000
-local MAX_ENTRY_BYTES = 230000 -- cap of the stored entry text
-local MAX_BYTES = MAX_ENTRY_BYTES + MAX_ERRORS * MAX_ERROR_LEN -- about 250 KB in all, errors included
+local MAX_MARKS = 200 -- marks (ns.DebugMark): suspicious findings kept besides the ring, so they outlive its rotation
+local MAX_MARK_LEN = MAX_MSG + 80
+local MAX_ENTRY_BYTES = 1000000 -- cap of the stored entry text
+local MAX_BYTES = MAX_ENTRY_BYTES + MAX_ERRORS * MAX_ERROR_LEN + MAX_MARKS * MAX_MARK_LEN -- about 1.1 MB in all
 local ERR_PER_MINUTE = 20 -- error and perf lines per minute; repeats of the same one are counted in place instead
 local MAX_CATEGORIES = 40
 local SLOW_MS = 5 -- a single event handler slower than this is logged under "perf"
@@ -136,12 +138,14 @@ local function Repair(raw)
         logins = math.max(0, math.floor(Num(raw.logins))),
         entries = StringList(raw.entries, MAX_ENTRIES, MAX_MSG + 80),
         errors = StringList(raw.errors, MAX_ERRORS, MAX_ERROR_LEN),
+        marks = StringList(raw.marks, MAX_MARKS, MAX_MARK_LEN),
         counters = NumberMap(raw.counters),
-        session = { counters = {} },
+        session = { counters = {}, tally = {} },
     }
     if type(raw.session) == "table" then
         s.session.started = Num(raw.session.started, nil)
         s.session.counters = NumberMap(raw.session.counters)
+        s.session.tally = NumberMap(raw.session.tally)
     end
     return s
 end
@@ -289,6 +293,52 @@ end
 
 function ns.DebugEnabled() return enabled end
 
+-- ns.DebugMark(category, format, ...) -- like ns.Debug, and the line is also kept in a short list of its own (marks) that
+-- the ring never rotates away: for findings that must still be there after hours of ordinary entries.
+function ns.DebugMark(cat, fmt, ...)
+    if not enabled then return end
+    local ok, entry = pcall(Add, cat, fmt, ...)
+    if not ok or not entry then return end
+    local marks = store.marks
+    marks[#marks + 1] = #entry > MAX_MARK_LEN and entry:sub(1, MAX_MARK_LEN) or entry
+    while #marks > MAX_MARKS do
+        table.remove(marks, 1)
+    end
+end
+
+-- ns.DebugTally(key, amount) -- adds to a running total of this login (written to the footer and to the saved log), e.g.
+-- copper really gained against copper booked, so the books can be checked against each other.
+function ns.DebugTally(key, amount)
+    if not enabled or type(key) ~= "string" then return end
+    amount = Num(amount, 0)
+    if IsSecret(amount) or amount <= 0 then return end
+    local t = store.session.tally
+    if t[key] == nil then
+        local n = 0
+        for _ in pairs(t) do
+            n = n + 1
+        end
+        if n >= MAX_CATEGORIES then return end
+        t[key] = 0
+    end
+    t[key] = t[key] + amount
+end
+
+-- The tally as "key=value,..." in key order.
+local function TallyText()
+    local t = store and store.session and store.session.tally or {}
+    local keys = {}
+    for k in pairs(t) do
+        keys[#keys + 1] = k
+    end
+    table.sort(keys)
+    local parts = {}
+    for _, k in ipairs(keys) do
+        parts[#parts + 1] = k .. "=" .. Text(t[k])
+    end
+    return table.concat(parts, ",")
+end
+
 local function NonDefaultSettings()
     local out = {}
     if type(settings) ~= "table" or type(defaults) ~= "table" then return out end
@@ -337,6 +387,13 @@ local function Header(reason)
         CountKeys(main and main.wealth and main.wealth.chars),
         #nd
     )
+    Add(
+        "session",
+        "log limits: %d entries, %d bytes, %d marks; marks and totals on",
+        MAX_ENTRIES,
+        MAX_ENTRY_BYTES,
+        MAX_MARKS
+    )
     -- The changed settings follow as their own entries (a message is cut at MAX_MSG characters).
     local chunk = ""
     for _, item in ipairs(nd) do
@@ -374,7 +431,7 @@ local function Enable(reason)
     end
     enabled = true
     store.logins = store.logins + 1
-    store.session = { started = time(), counters = {} }
+    store.session = { started = time(), counters = {}, tally = {} }
     snapshot = CopySettings()
     Header(reason)
 end
@@ -441,8 +498,8 @@ end
 
 function ns.DebugClear()
     if not store then return false end
-    store.entries, store.errors, store.counters = {}, {}, {}
-    store.session = { started = time(), counters = {} }
+    store.entries, store.errors, store.marks, store.counters = {}, {}, {}, {}
+    store.session = { started = time(), counters = {}, tally = {} }
     store.dropped = 0
     bytes, categories = 0, 0
     limit.key, limit.entry, limit.base, limit.count, limit.suppressed = nil, nil, nil, 0, 0
@@ -453,6 +510,9 @@ end
 local function ErrorBytes()
     local n = 0
     for _, e in ipairs(store.errors) do
+        n = n + #e + 1
+    end
+    for _, e in ipairs(store.marks) do
         n = n + #e + 1
     end
     return n
@@ -466,6 +526,7 @@ function ns.DebugStatus()
         bytes = bytes + (store and ErrorBytes() or 0),
         dropped = store and store.dropped or 0,
         errors = store and #store.errors or 0,
+        marks = store and #store.marks or 0,
         seq = store and store.seq or 0,
         maxEntries = MAX_ENTRIES,
         maxBytes = MAX_BYTES,
@@ -487,7 +548,17 @@ function ns.DebugReport(printFn)
     for _, k in ipairs(names) do
         parts[#parts + 1] = string.format("%s %d (%d)", k, store.counters[k], store.session.counters[k] or 0)
     end
-    printFn(string.format("%d entries, %d errors, %d dropped", #store.entries, #store.errors, store.dropped))
+    printFn(
+        string.format(
+            "%d entries, %d errors, %d marks, %d dropped",
+            #store.entries,
+            #store.errors,
+            #store.marks,
+            store.dropped
+        )
+    )
+    local tally = TallyText()
+    if tally ~= "" then printFn("totals: " .. tally) end
     printFn(#parts > 0 and table.concat(parts, ", ") or "no counters")
     for i = math.max(1, #store.errors - 2), #store.errors do
         printFn((store.errors[i]:sub(1, 200)))
@@ -499,6 +570,8 @@ function ns.DebugFlush()
     if enabled then
         FlushSuppressed()
         Add("session", "flush requested (reload)")
+        local tally = TallyText()
+        if tally ~= "" then Add("session", "totals so far: %s", tally) end
         Trim(true)
     end
     if ReloadUI then pcall(ReloadUI) end
@@ -521,6 +594,8 @@ function ns.DebugFooter(main)
         collectgarbage("count"),
         store and #store.entries or 0
     )
+    local tally = TallyText()
+    if tally ~= "" then pcall(Add, "session", "totals: %s", tally) end
     if store then Trim(true) end
 end
 

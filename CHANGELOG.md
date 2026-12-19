@@ -4,6 +4,16 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.22.1] - 2026-12-19
+
+### Fixed
+- Confirming the session reset dialog (`GOLDPERHOUR_RESET`) sometimes left the popup open and required a second confirmation click: `Reset()` returns the archived session ID (for `/gph reset`), which Blizzard's `StaticPopup` treats as a truthy "keep dialog open" signal.
+- Looted coins were booked twice (once from the money change, once from its chat line) and counted twice in Gold/h, the session cash and the mob tracker. The client delivers the chat line up to about 1 s after the money change, but the books only matched the two within 0.6 s; the window is now 1.5 s. The same gap booked a coin collected late (after the loot window grace) as other cash income and as loot coin at once.
+
+### Changed
+- Debug log (only while it is on): it keeps 8000 entries and about 1.1 MB instead of 1500 entries and 250 KB, messages may be 400 characters long, and it has two new parts that survive the ring: marks (suspicious findings, at most 200) and totals (copper really gained and spent against copper booked as loot coin, per login).
+- Debug log: every chat money line is traced with its delay after the last money change and the state of the claim queues; entries leaving a queue unmatched are logged with their age, and a chat line booked as loot coin again right after the same amount was booked from its money change is marked as a suspected double booking. The mob tracker logs how it credited each coin.
+
 ## [0.22.0] - 2026-12-16
 
 ### Added

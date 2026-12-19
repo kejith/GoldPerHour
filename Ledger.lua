@@ -12,7 +12,7 @@ local DAILY_ITEM_RETENTION_DAYS = 90
 local RUN_ITEM_LIMIT = 25 -- items kept per archived run (the run totals stay complete)
 local RUN_RESUME_GAP = 1800 -- same instance after this much inactivity is a new run, not a continuation
 local MAIL_GRACE = 5
-local CLAIM_WINDOW = 0.6
+local CLAIM_WINDOW = 1.5 -- the chat line of a money change comes up to ~1.0 s after it (measured in the debug log)
 local QUEST_WINDOW = 2.0
 local DEPOSIT_WINDOW = 4.0
 local REPAIR_WINDOW = 1.5
@@ -41,6 +41,11 @@ local pendingQuest = nil
 local claimedChatMoneys = {}
 local recentLootMoney = {} -- loot coin booked from PLAYER_MONEY that its chat lines (one or several) may still follow
 local otherIncomeQueue = {} -- unclassified positive PLAYER_MONEY events that late CHAT_MSG_MONEY lines may claim (a burst can hold several)
+-- Debug log only: the last money change and the entries that left a claim queue unmatched, to see how late a chat line
+-- came and whether the entry it belonged to had already expired.
+local lastMoneyEvent = nil -- { delta, at }
+local recentlyExpired = {} -- { name, amount, age, at }
+local EXPIRED_KEEP, SUSPECT_WINDOW = 8, 5
 local ahSeq = 0 -- orders post/buy actions that happen within the same clock tick
 local ahPostSeq, ahPostUntil = 0, 0
 local ahBuySeq, ahBuyUntil = 0, 0
@@ -410,6 +415,7 @@ function Ledger.RecordLootMoney(cat, copper, zone, charKey)
     if not db or not ns.Setting("trackAlways") or not copper or copper <= 0 then return end
     copper = math.floor(copper + 0.5)
     ns.Debug("ledger", "loot money %d [%s]", copper, cat)
+    ns.DebugTally("lootCoinBooked", copper)
     local d = Ledger.EnsureDay()
     local lb = d.loot[cat]
     if not lb then
@@ -685,10 +691,32 @@ function Ledger.CheckInstance()
     end
 end
 
-local function PruneQueue(queue, now, maxAge)
+-- Debug text of a claim queue: "amount@age" per entry (age in seconds), "-" when empty.
+local function QueueText(queue, now)
+    if #queue == 0 then return "-" end
+    local parts = {}
+    for i, e in ipairs(queue) do
+        if i > 6 then
+            parts[#parts + 1] = "..."
+            break
+        end
+        parts[#parts + 1] = string.format("%d@%.2f", e.amount or 0, now - (e.at or 0))
+    end
+    return table.concat(parts, " ")
+end
+
+local function NoteExpired(name, e, now, maxAge)
+    local age = now - (e.at or 0)
+    ns.Debug("ledger", "queue %s: %d expired unmatched after %.3f s (window %.2f s)", name, e.amount or 0, age, maxAge)
+    recentlyExpired[#recentlyExpired + 1] = { name = name, amount = e.amount, age = age, at = now, window = maxAge }
+    if #recentlyExpired > EXPIRED_KEEP then table.remove(recentlyExpired, 1) end
+end
+
+local function PruneQueue(queue, now, maxAge, name)
     local i = 1
     while i <= #queue do
         if (now - (queue[i].at or 0)) > maxAge then
+            if name and ns.DebugEnabled() then NoteExpired(name, queue[i], now, maxAge) end
             table.remove(queue, i)
         else
             i = i + 1
@@ -718,7 +746,7 @@ local function QueueLateClaim(kind, delta, now, inSession)
     if delta <= 0 then return nil end
     local claim = NewClaim(kind, "in", delta, now, inSession)
     if not claim then return nil end
-    PruneQueue(otherIncomeQueue, now, CLAIM_WINDOW)
+    PruneQueue(otherIncomeQueue, now, CLAIM_WINDOW, "otherIncome")
     otherIncomeQueue[#otherIncomeQueue + 1] = claim
     return claim
 end
@@ -727,7 +755,7 @@ end
 -- entry, a part of a larger one (one money change carried several split lines) or a run of entries the line adds up
 -- to. The matched part is taken back from the books. Returns true when the line is covered.
 local function ClaimOtherIncome(copper, now)
-    PruneQueue(otherIncomeQueue, now, CLAIM_WINDOW)
+    PruneQueue(otherIncomeQueue, now, CLAIM_WINDOW, "otherIncome")
     for i = 1, #otherIncomeQueue do
         local e = otherIncomeQueue[i]
         if e.amount == copper then
@@ -765,7 +793,7 @@ local function ClaimOtherIncome(copper, now)
 end
 
 local function ConsumeClaimedChatMoney(delta, now)
-    PruneQueue(claimedChatMoneys, now, CLAIM_WINDOW)
+    PruneQueue(claimedChatMoneys, now, CLAIM_WINDOW, "claimedChat")
     for i = 1, #claimedChatMoneys do
         if claimedChatMoneys[i].amount == delta then
             table.remove(claimedChatMoneys, i)
@@ -791,7 +819,7 @@ end
 -- Matches a chat line against the loot coin PLAYER_MONEY already booked a moment ago. Returns true when the line
 -- is covered (nothing may be booked for it).
 local function ConsumeRecentLootMoney(copper, now)
-    PruneQueue(recentLootMoney, now, CLAIM_WINDOW)
+    PruneQueue(recentLootMoney, now, CLAIM_WINDOW, "recentLoot")
     for i = 1, #recentLootMoney do
         if recentLootMoney[i].amount == copper then
             table.remove(recentLootMoney, i)
@@ -911,6 +939,42 @@ local function IsOtherPlayersMoneyLine(text)
 end
 Ledger.IsOtherPlayersMoneyLine = IsOtherPlayersMoneyLine
 
+-- Debug log only: a chat line is about to be booked as coin. Says so, and marks it as a suspected double booking when the
+-- same amount was booked from a money change moments ago (its queue entry had expired, or was never made).
+local function NoteBookedFromChat(copper, cat, now)
+    local why
+    for i = #recentlyExpired, 1, -1 do
+        local e = recentlyExpired[i]
+        if e.amount == copper and (now - e.at) <= SUSPECT_WINDOW then
+            why = string.format(
+                "entry %d of queue %s expired %.3f s old (window %.2f s) %.3f s before this line",
+                e.amount,
+                e.name,
+                e.age,
+                e.window,
+                now - e.at
+            )
+            break
+        end
+    end
+    if
+        not why
+        and lastMoneyEvent
+        and lastMoneyEvent.delta == copper
+        and (now - lastMoneyEvent.at) <= SUSPECT_WINDOW
+    then
+        why = string.format(
+            "a money change of exactly this amount came %.3f s ago and is in no queue",
+            now - lastMoneyEvent.at
+        )
+    end
+    if why then
+        ns.DebugMark("suspect", "chat money line %d booked as [%s] again: %s", copper, cat, why)
+    else
+        ns.Debug("ledger", "chat money line %d: booked as [%s] from the line", copper, cat)
+    end
+end
+
 -- Handle CHAT_MSG_MONEY (covers both solo loot coins and shared party/dungeon/raid gold).
 function Ledger.OnChatMsgMoney(text, lootState, onSessionMoney)
     if not db then return end
@@ -925,21 +989,45 @@ function Ledger.OnChatMsgMoney(text, lootState, onSessionMoney)
     local inLootWindow = lootState.open or now <= (lootState.moneyUntil or 0)
     local worldCat = ns.WorldCategory and ns.WorldCategory() or "loot"
     local cat = (inLootWindow and lootState.category) or worldCat
+    if ns.DebugEnabled() then
+        ns.Debug(
+            "ledger",
+            "chat money line %d: %s; loot window %s, grace %s; queues recentLoot=[%s] claimedChat=[%s] otherIncome=[%s]",
+            copper,
+            lastMoneyEvent
+                    and string.format(
+                        "%.3f s after the last money change (%+d)",
+                        now - lastMoneyEvent.at,
+                        lastMoneyEvent.delta
+                    )
+                or "no money change seen yet",
+            lootState.open and "open" or "closed",
+            now <= (lootState.moneyUntil or 0) and string.format("%.2f s left", lootState.moneyUntil - now) or "over",
+            QueueText(recentLootMoney, now),
+            QueueText(claimedChatMoneys, now),
+            QueueText(otherIncomeQueue, now)
+        )
+    end
 
     -- Deduplicate if PLAYER_MONEY already fired a split-second earlier for this coin. One PLAYER_MONEY can carry the
     -- sum of several chat lines (and several PLAYER_MONEY events can precede their lines), so the booked amounts
     -- are a short queue: a line takes an exact entry, a part of a larger one, or a run of entries it adds up to.
-    if ConsumeRecentLootMoney(copper, now) then return end
+    if ConsumeRecentLootMoney(copper, now) then
+        ns.Debug("ledger", "chat money line %d: covered by the loot coin its money change booked", copper)
+        return
+    end
 
     -- PLAYER_MONEY can arrive before the chat line (shared gold in a group): it was then booked as "other"
     -- income. Take that back so the coin is counted exactly once, as loot.
     -- A covered line was already paid out by its money change: no later PLAYER_MONEY may be swallowed for it.
     if not ClaimOtherIncome(copper, now) then
-        PruneQueue(claimedChatMoneys, now, CLAIM_WINDOW)
+        PruneQueue(claimedChatMoneys, now, CLAIM_WINDOW, "claimedChat")
         claimedChatMoneys[#claimedChatMoneys + 1] = { amount = copper, at = now, cat = cat }
     end
     local zone = ns.Where()
     local charKey = ns.CharKey()
+    if ns.DebugEnabled() then NoteBookedFromChat(copper, cat, now) end
+    ns.DebugTally("lootCoinByChat", copper)
     Ledger.RecordLootMoney(cat, copper, zone, charKey)
     if inLootWindow and ns.LootTracker and ns.LootTracker.OnFallbackLootMoney then
         ns.LootTracker.OnFallbackLootMoney(
@@ -1306,6 +1394,8 @@ function Ledger.OnPlayerMoney(delta, lootState, onSessionMoney)
     if not db or not delta or delta == 0 then return false end
     local now = GetTime()
     if ns.DebugEnabled() then
+        lastMoneyEvent = { delta = delta, at = now }
+        ns.DebugTally(delta > 0 and "moneyGained" or "moneySpent", math.abs(delta))
         local open = {}
         for key, on in pairs(ui) do
             if on then open[#open + 1] = key end
@@ -1339,8 +1429,18 @@ function Ledger.OnPlayerMoney(delta, lootState, onSessionMoney)
         and not ui.bank
         and not (pendingQuest and (now - pendingQuest.at) <= QUEST_WINDOW and pendingQuest.amount == delta)
     if delta > 0 and lootState.category and (lootState.open or (now <= (lootState.moneyUntil or 0) and graceFree)) then
-        PruneQueue(recentLootMoney, now, CLAIM_WINDOW)
+        PruneQueue(recentLootMoney, now, CLAIM_WINDOW, "recentLoot")
         recentLootMoney[#recentLootMoney + 1] = { amount = delta, at = now }
+        ns.DebugTally("lootCoinByChange", delta)
+        ns.Debug(
+            "ledger",
+            "money change %d: booked as [%s] loot coin from the change itself (loot window %s, grace %s); a chat line has %.2f s to cover it",
+            delta,
+            lootState.category,
+            lootState.open and "open" or "closed",
+            lootState.open and "-" or string.format("%.2f s left", (lootState.moneyUntil or 0) - now),
+            CLAIM_WINDOW
+        )
         local zone = ns.Where()
         local charKey = ns.CharKey()
         Ledger.RecordLootMoney(lootState.category, delta, zone, charKey)
