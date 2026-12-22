@@ -918,13 +918,27 @@ local function CycleItemOverride(id, name)
     return true
 end
 
--- One shared dropdown/context menu (settings dropdowns, the tracker's options menu). `entries` is a list of
--- { text, checked, header, disabled, onClick }; header rows are plain captions. The menu opens under `anchor`, closes on
--- a click outside, Escape or a pick, and scrolls with the mouse wheel when it is longer than MAX_ROWS.
+-- One shared dropdown/context menu (settings dropdowns, the tracker's options menu, the HUD menu). `entries` is a list
+-- of { text, checked, radio, header, disabled, tip, onClick }; header rows are plain captions, `radio` rows show a radio
+-- button, `tip` is a tooltip. The menu opens under `anchor`, closes on a click outside, Escape or a pick, and scrolls
+-- with the mouse wheel when it is longer than MAX_ROWS. `opts.onClose` runs once when it closes.
 local PopupMenu = { rows = {}, entries = {}, offset = 0 }
 do
     local ROW_H, MAX_ROWS, PADX = 20, 18, 6
+    local RADIO, RADIO_W = "Interface\\Buttons\\UI-RadioButton", 18 -- ring in the first quarter, dot in the second
+    local OPAQUE = { THEME.bg[1], THEME.bg[2], THEME.bg[3], 1 } -- the menu lies on top of other text
     local frame, catcher
+
+    local function Closed()
+        local onClose = PopupMenu.onClose
+        PopupMenu.onClose = nil
+        if onClose then onClose() end
+    end
+
+    local function LetKeysThrough()
+        if InCombatLockdown and InCombatLockdown() then return end
+        if frame.SetPropagateKeyboardInput then frame:SetPropagateKeyboardInput(true) end
+    end
 
     local function Layout()
         local n = #PopupMenu.entries
@@ -933,7 +947,12 @@ do
         for i = 1, shown do
             local row, e = PopupMenu.rows[i], PopupMenu.entries[i + PopupMenu.offset]
             row.entry = e
-            row.label:SetText((e.checked and "|cffe8c46a> |r" or "  ") .. tostring(e.text))
+            row.ring:SetShown(e.radio and true or false)
+            row.dot:SetShown(e.radio and e.checked and true or false)
+            row.rule:SetShown(e.separator and i > 1 or false)
+            local mark = e.radio and "" or (e.checked and "|cffe8c46a> |r" or "  ")
+            row.label:SetPoint("LEFT", e.radio and 4 + RADIO_W or 4, 0)
+            row.label:SetText(mark .. tostring(e.text))
             local c = e.header and THEME.gold or (e.disabled and THEME.dim) or (e.checked and THEME.text) or THEME.muted
             row.label:SetTextColor(c[1], c[2], c[3])
             row:SetShown(true)
@@ -948,10 +967,12 @@ do
     function PopupMenu.Close()
         if frame then frame:Hide() end
         if catcher then catcher:Hide() end
+        Closed()
     end
 
     function PopupMenu.Open(anchor, entries, opts)
         opts = opts or {}
+        Closed()
         if not frame then
             catcher = CreateFrame("Button", nil, UIParent)
             catcher:SetAllPoints(UIParent)
@@ -963,7 +984,7 @@ do
             frame:SetClampedToScreen(true)
             frame:EnableMouse(true)
             frame:EnableMouseWheel(true)
-            frameBox(frame, THEME.bg, THEME.borderHi)
+            frameBox(frame, OPAQUE, THEME.borderHi)
             -- Deliberately not in UISpecialFrames: Escape would close the dashboard together with the menu.
             -- The menu takes the keyboard while shown, closes on Escape and lets every other key through.
             frame:EnableKeyboard(true)
@@ -976,23 +997,27 @@ do
                 if key == "ESCAPE" then
                     if self.SetPropagateKeyboardInput then self:SetPropagateKeyboardInput(false) end
                     PopupMenu.Close()
+                    -- Not in this frame (Escape would reach the game): a menu opened in combat must let keys through.
+                    C_Timer.After(0, LetKeysThrough)
                 elseif self.SetPropagateKeyboardInput then
                     self:SetPropagateKeyboardInput(true)
                 end
             end)
             frame:SetScript("OnHide", function()
                 if catcher then catcher:Hide() end
+                Closed()
             end)
             frame:SetScript("OnMouseWheel", function(_, delta)
                 PopupMenu.offset = PopupMenu.offset - delta * 3
                 Layout()
             end)
             PopupMenu.frame, PopupMenu.catcher = frame, catcher
+            LetKeysThrough()
         end
         PopupMenu.entries, PopupMenu.offset = entries, opts.offset or 0
         local width = opts.width or 0
         for _, e in ipairs(entries) do
-            width = math.max(width, #tostring(e.text) * 6 + 28)
+            width = math.max(width, #tostring(e.text) * 6 + (e.radio and 40 or 28))
         end
         width = math.min(math.max(width, 120), 280)
         frame:SetWidth(width)
@@ -1004,15 +1029,41 @@ do
             local hl = solid(row, "BACKGROUND", THEME.hover)
             hl:SetAllPoints()
             hl:Hide()
+            -- The dot is only the filling: the client's radio button draws it on top of the empty ring.
+            row.ring = row:CreateTexture(nil, "ARTWORK", nil, 0)
+            row.dot = row:CreateTexture(nil, "ARTWORK", nil, 1)
+            for n, tex in ipairs({ row.ring, row.dot }) do
+                tex:SetTexture(RADIO)
+                tex:SetTexCoord((n - 1) * 0.25, n * 0.25, 0, 1)
+                tex:SetSize(14, 14)
+                tex:SetPoint("LEFT", 4, 0)
+            end
+            row.rule = solid(row, "BORDER", THEME.border)
+            row.rule:SetPoint("TOPLEFT")
+            row.rule:SetPoint("TOPRIGHT")
+            row.rule:SetHeight(1)
             row.label = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             row.label:SetPoint("LEFT", 4, 0)
             row.label:SetPoint("RIGHT", -4, 0)
             row.label:SetJustifyH("LEFT")
             row.label:SetWordWrap(false)
             row:SetScript("OnEnter", function(self)
-                if self.entry and not self.entry.header and not self.entry.disabled then hl:Show() end
+                local e = self.entry
+                if not e then return end
+                if not e.header and not e.disabled then hl:Show() end
+                if e.tip then
+                    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                    GameTooltip:SetText(tostring(e.text), 1, 0.82, 0)
+                    GameTooltip:AddLine(e.tip, 0.85, 0.85, 0.85, true)
+                    GameTooltip:Show()
+                end
             end)
-            row:SetScript("OnLeave", function() hl:Hide() end)
+            local function release(self)
+                hl:Hide()
+                if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+            end
+            row:SetScript("OnLeave", release)
+            row:SetScript("OnHide", release) -- a pick hides the row under the mouse
             row:SetScript("OnClick", function(self)
                 local e = self.entry
                 if not e or e.header or e.disabled then return end
@@ -1042,6 +1093,7 @@ do
         end
         catcher:Show()
         frame:Show()
+        PopupMenu.onClose = opts.onClose
         return frame
     end
 end

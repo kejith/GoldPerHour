@@ -25,12 +25,14 @@ The desktop app from [wow-tools-forever](https://github.com/kejith/wow-tools-for
 
 A compact movable meter in the style of Details!:
 
-- **Title bar:** Addon icon (grey while paused), "Gold per hour", plus buttons for Display & Filter (eye icon opening a multi-select menu for headline metric, metrics, and loot categories), Loot Tracker (bag icon), Dashboard, Play/Pause, Reset (with confirmation), and Close.
-- **Single-line header:** Primary per-hour rate (Gold/XP/Honor/Rep/Cash) on the left, Session total and running/paused clock on the right. Shows `--` during the first minute so early drops do not spike the rate (its tooltip says so).
+- **Title bar:** "Gold per hour", a text button that starts, pauses or resumes the session, the "⋮" menu button, and Close.
+- **Menu ("⋮" or a right-click anywhere on the HUD):** Display & Filter (popover for the headline metric, the bars and the loot categories), Loot Tracker, Dashboard, End & reset session (with confirmation), the headline metric as a radio list (Gold/XP/Honor/Rep/Cash), and Settings. It closes on Escape, a click outside, or when the HUD is hidden.
+- **Header:** Primary per-hour rate (Gold/XP/Honor/Rep/Cash) in large type, Session total and running/paused clock below it. Shows `--` during the first minute so early drops do not spike the rate (its tooltip says so). A click on the rate opens its graph; the metric is chosen in the menu. Without a session it says whether loot is still recorded in the background (`trackAlways`). The compact HUD puts everything on one line.
 - **Dynamic metric & category bars:** Optional XP/h, Honor/h, Reputation/h and Cash bars (Cash: net session cash and its rate, click for the Cashflow tab) plus active loot categories sorted by gold value with icon, localized name, amount, and percentage share.
-- **Total rep:** Left-click to expand or collapse all factions with reputation gains this session, sorted by gain. Each row shows standing progress, gain and (after one minute) rate. Right-click a metric to open its session graph.
+- **Total rep:** Left-click to expand or collapse all factions with reputation gains this session, sorted by gain. Each row shows standing progress, gain and (after one minute) rate. Click a faction row (or any other metric bar) to open the session graph.
 - **Footer strip:** Today's loot total on the left and Account wealth on the right.
-- **Tooltips & shortcuts:** Hover the window for top items across all categories, zones, today's net cash flow, 7-day AH sales, a bag row and wealth delta; hover a bar to filter to that category. Drag anywhere to move, right-click to open the Dashboard, or use the Addon Compartment icon (left-click HUD, right-click Dashboard).
+- **Open dashboard:** Full-width button at the bottom that opens or closes the dashboard (left out in the compact HUD, where the menu has it).
+- **Tooltips & shortcuts:** Hover the window for top items across all categories, zones, today's net cash flow, 7-day AH sales, a bag row and wealth delta; hover a bar to filter to that category. Drag anywhere to move, right-click to open the menu, or use the Addon Compartment icon (left-click HUD, right-click Dashboard).
 
 ## In-Game Dashboard (`/gph stats`)
 

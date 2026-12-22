@@ -4,6 +4,26 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-22
+
+### Changed
+- The HUD title bar has words instead of six unlabelled icons: a "Start" / "Pause" / "Resume" button, one "⋮" menu button and close. The menu holds Display & Filter, Loot Tracker, Dashboard, End & reset session (still with the confirmation), the headline metric as a radio list, and Settings.
+- A right-click anywhere on the HUD, including its bars and buttons, opens that menu. It used to open the dashboard, the Per Hour tab or a graph depending on where you clicked.
+- A click on the rate opens its graph instead of silently switching the metric; the metric is chosen in the menu (or with `/gph metric`). A click on an expanded faction row opens the reputation graph.
+- The rate is larger, with session total and time on their own line below it, and a full-width "Open dashboard" button sits at the bottom. The compact HUD keeps its single line and leaves the button out.
+- Without a session the HUD and `/gph status` say "No session running. Loot is still recorded." while background recording is on; the old text only appears when it is off.
+- The HUD tooltip is shorter: it no longer repeats the session's only zone, the cash that the Cash bar shows, or the price source while one is found.
+- Overview and Cashflow list income and expenses with the largest amount first. Expenses were listed the smallest first, on the Overview in no order.
+- The auction house tab shows the AH cut with coin icons like every other amount.
+- The settings page names the last command of the desktop app and its time instead of a request number.
+
+### Fixed
+- The HUD tooltip and the HUD menu are opaque: the quest tracker and the HUD no longer show through their text.
+- The chosen metric in the HUD menu is a filled radio button; it was a dot without its ring.
+- The "Farm Zones" button of the Loot & Spots tab was cut off in German.
+- Mobs listed as "NPC #<id>" get their name when the client knows the creature.
+- With "Auto-hide HUD title bar" on, the title bar buttons could stay visible after the display popover was closed with the mouse outside the HUD.
+
 ## [0.22.1] - 2026-12-19
 
 ### Fixed

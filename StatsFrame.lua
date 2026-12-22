@@ -925,12 +925,25 @@ local function LayoutContextBar()
     local availLeft = math.max(160, (curW - 2 * PAD) - rightReserved)
     local subGap = 4
     local subW = math.min(96, math.max(58, math.floor((availLeft - (count - 1) * subGap) / count)))
+    -- Equal widths while every label fits; otherwise each button gets the width of its label, if that is enough.
+    local texts, sum, widest = {}, 0, 0
+    for i = 1, count do
+        local label = subButtons[i] and subButtons[i].label
+        local width = label and label.GetUnboundedStringWidth and label:GetUnboundedStringWidth()
+        texts[i] = math.ceil(tonumber(width) or 0)
+        sum, widest = sum + texts[i], math.max(widest, texts[i])
+    end
+    local padding = math.min(16, math.floor((availLeft - (count - 1) * subGap - sum) / count))
+    local byLabel = widest + 8 > subW and padding >= 4
+    local x = PAD
     for i = 1, MAX_SUBS do
         local btn = subButtons[i]
         if btn then
+            local w = byLabel and texts[i] and texts[i] + padding or subW
             btn:ClearAllPoints()
-            btn:SetSize(subW, 20)
-            btn:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD + (i - 1) * (subW + subGap), barY)
+            btn:SetSize(w, 20)
+            btn:SetPoint("TOPLEFT", frame, "TOPLEFT", x, barY)
+            x = x + w + subGap
         end
     end
 end
@@ -1673,56 +1686,69 @@ local function RenderOverview()
     if p.income > 0 or p.expense > 0 then
         list[#list + 1] = { isSection = true, cells = { ColorText("ffd100", L.secOverviewCashflow), "", "", "" } }
     end
-    for _, pair in ipairs({
-        { "ah", L.cfAh },
-        { "dungeon", L.cfDungeon },
-        { "loot", L.cfLoot },
-        { "quest", L.cfQuest },
-        { "vendor", L.cfVendor },
-        { "trade", L.cfTrade },
-        { "mail", L.cfMail },
-        { "other", L.cfOther },
-    }) do
-        local v = p.incomeByKind[pair[1]] or 0
-        if v > 0 then
-            local share = p.income > 0 and (v / p.income) or 0
-            list[#list + 1] = {
-                cells = {
-                    pair[2],
-                    ColorText("4ce64c", L.income),
-                    ColorText("4ce64c", "+" .. ns.Money(v)),
-                    ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))),
-                },
-                barShare = share,
-                barColor = { 0.25, 0.75, 0.30 },
-            }
+    -- The kinds with an amount, the largest first: { kind, label, amount }.
+    local function byAmount(kinds, amounts)
+        local out = {}
+        for i, pair in ipairs(kinds) do
+            local v = amounts[pair[1]] or 0
+            if v > 0 then out[#out + 1] = { pair[1], pair[2], v, i } end
         end
+        table.sort(out, function(a, b)
+            if a[3] ~= b[3] then return a[3] > b[3] end
+            return a[4] < b[4]
+        end)
+        return out
     end
-    for _, pair in ipairs({
-        { "repair", L.cfRepair },
-        { "ahBuy", L.cfAhBuy },
-        { "ahDeposit", L.cfAhDeposit },
-        { "vendor", L.cfVendorBuy },
-        { "taxi", L.cfTaxi },
-        { "trainer", L.cfTrainer },
-        { "mail", L.cfMailOut },
-        { "trade", L.cfTradeOut },
-        { "other", L.cfOtherOut },
-    }) do
-        local v = p.expenseByKind[pair[1]] or 0
-        if v > 0 then
-            local share = p.expense > 0 and (v / p.expense) or 0
-            list[#list + 1] = {
-                cells = {
-                    pair[2],
-                    ColorText("f05454", L.expense),
-                    ColorText("f05454", "-" .. ns.Money(v)),
-                    ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))),
-                },
-                barShare = share,
-                barColor = { 0.85, 0.28, 0.28 },
-            }
-        end
+    for _, pair in
+        ipairs(byAmount({
+            { "ah", L.cfAh },
+            { "dungeon", L.cfDungeon },
+            { "loot", L.cfLoot },
+            { "quest", L.cfQuest },
+            { "vendor", L.cfVendor },
+            { "trade", L.cfTrade },
+            { "mail", L.cfMail },
+            { "other", L.cfOther },
+        }, p.incomeByKind))
+    do
+        local v = pair[3]
+        local share = p.income > 0 and (v / p.income) or 0
+        list[#list + 1] = {
+            cells = {
+                pair[2],
+                ColorText("4ce64c", L.income),
+                ColorText("4ce64c", "+" .. ns.Money(v)),
+                ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))),
+            },
+            barShare = share,
+            barColor = { 0.25, 0.75, 0.30 },
+        }
+    end
+    for _, pair in
+        ipairs(byAmount({
+            { "repair", L.cfRepair },
+            { "ahBuy", L.cfAhBuy },
+            { "ahDeposit", L.cfAhDeposit },
+            { "vendor", L.cfVendorBuy },
+            { "taxi", L.cfTaxi },
+            { "trainer", L.cfTrainer },
+            { "mail", L.cfMailOut },
+            { "trade", L.cfTradeOut },
+            { "other", L.cfOtherOut },
+        }, p.expenseByKind))
+    do
+        local v = pair[3]
+        local share = p.expense > 0 and (v / p.expense) or 0
+        list[#list + 1] = {
+            cells = {
+                pair[2],
+                ColorText("f05454", L.expense),
+                ColorText("f05454", "-" .. ns.Money(v)),
+                ColorText("a8998a", ("%d%%"):format(math.floor(share * 100 + 0.5))),
+            },
+            barShare = share,
+            barColor = { 0.85, 0.28, 0.28 },
+        }
     end
     local items = {}
     for _, it in pairs(p.items) do
@@ -2819,6 +2845,8 @@ local function RenderLoot()
             runsBar.exportBtn:ClearAllPoints()
             runsBar.exportBtn:SetPoint("LEFT", runsBarBtn, "RIGHT", 6, 0)
             runsBarBtn.label:SetText(L.lockoutsResetBtn)
+            local labelW = runsBarBtn.label.GetUnboundedStringWidth and runsBarBtn.label:GetUnboundedStringWidth()
+            runsBarBtn:SetSize(math.max(130, math.ceil(tonumber(labelW) or 0) + 20), 20)
             runsBar.aggBtn.label:SetText(aggMode and L.runsAllRuns or L.runsPerInstance)
             runsBar.aggBtn:setActive(aggMode and true or false)
             runsBar:Show()
@@ -3139,7 +3167,7 @@ local function RenderAH()
                         ColorText("a8998a", date("%m-%d %H:%M", e.t or 0)),
                         ItemText(e.itemID, e.item or L.cfAh, q) .. ColorText("a8998a", qty),
                         ColorText("a8998a", e.counterparty or "-"),
-                        ColorText("f05454", e.cut and e.cut > 0 and ("-" .. ShortMoney(e.cut)) or "-"),
+                        ColorText("f05454", e.cut and e.cut > 0 and ("-" .. ns.Money(e.cut)) or "-"),
                         ColorText("4ce64c", ns.Money(SaleNet(e))),
                     },
                 }
@@ -3199,7 +3227,7 @@ local function RenderAH()
                     ItemText(it.itemID, it.name, q),
                     tostring(it.count),
                     ns.Money(avg),
-                    ColorText("f05454", ShortMoney(it.cut)),
+                    ColorText("f05454", ns.Money(it.cut)),
                     ColorText("4ce64c", ns.Money(it.net)),
                 },
             }
@@ -3313,7 +3341,10 @@ local function RenderCashflow()
                 }
             end
         end
-        table.sort(list, function(a, b) return a.sortV > b.sortV end)
+        table.sort(list, function(a, b) -- income first, then expenses, each with the largest amount on top
+            if (a.sortV > 0) ~= (b.sortV > 0) then return a.sortV > 0 end
+            return math.abs(a.sortV) > math.abs(b.sortV)
+        end)
         ConfigureTable(tableTop, {
             { label = L.statsSource, w = 0.42, align = "LEFT" },
             { label = L.statsCategory, w = 0.18, align = "LEFT" },
@@ -4063,9 +4094,19 @@ local function BuildSettingsBox(parent)
         local ovCount = ns.ListItemOverrides and #ns.ListItemOverrides() or 0
         local syncTxt
         if type(lr) == "table" and lr.id then
+            local names = {
+                start = ns.L.syncActStart,
+                stop = ns.L.syncActStop,
+                reset = ns.L.syncActReset,
+                resetglobal = ns.L.syncActResetGlobal,
+                editsession = ns.L.syncActEdit,
+                deletesession = ns.L.syncActDelete,
+            }
             local desc = lr.error and ns.L.syncStatusError:format(tostring(lr.error))
-                or tostring(lr.action or ns.L.syncStatusOk)
-            syncTxt = ns.L.syncStatusLast:format(lr.id, desc)
+                or names[lr.action]
+                or tostring(lr.action or ns.L.syncActSettings)
+            local at = tonumber(lr.done)
+            syncTxt = ns.L.syncStatusLast:format(desc, at and date("%Y-%m-%d %H:%M", at) or "?")
         else
             syncTxt = ns.L.syncStatusNone
         end
@@ -4874,6 +4915,7 @@ local function BuildFrame()
     ns.statsUi = {
         frame = frame,
         tabs = tabButtons,
+        subButtons = subButtons,
         kpis = kpiCards,
         rows = rowFrames,
         headers = headerCols,

@@ -981,23 +981,25 @@ def test_window_and_stats_frame():
     lua.execute("GoldPerHourDB.settings.autoStart = false; NS.ApplyLiveSettings()")  # new installs auto-start
     refresh()
     assert ui.state == "idle" and ui.viewScope == "session", (ui.state, ui.viewScope)
+    assert "No session running. Loot is still recorded." in ui.session.text and ui.clock.text == "", ui.session.text
+    lua.execute("GoldPerHourDB.settings.trackAlways = false; NS.ApplyLiveSettings()")
     assert "Press start to count your gold" in ui.session.text and ui.clock.text == "", (ui.session.text, ui.clock.text)
     assert "--" in ui.perHour.text and ui.perHourLabel.text == "/h"
-    assert ui.reset.enabled is False and ui.toggle.normal.endswith("NextPage-Up")
+    assert ui.toggle.label.text == "Start" and lua.eval("NS.HudMenuEntries()[4].disabled") is True
     assert lua.eval("UI.frame.scripts.OnUpdate == nil")
     assert values(lua_to_py(ui.visibleBars)) == [] and values(lua_to_py(ui.visibleMetricBars)) == []
 
     # With autoStart=true and idle: prompt reflects auto-start
     lua.execute("GoldPerHourDB.settings.autoStart = true; NS.ApplyLiveSettings()")
     assert "Loot something or press start" in ui.session.text and ui.clock.text == ""
-    lua.execute("GoldPerHourDB.settings.autoStart = false; NS.ApplyLiveSettings()")
+    lua.execute("GoldPerHourDB.settings.autoStart = false; GoldPerHourDB.settings.trackAlways = true; NS.ApplyLiveSettings()")
 
     lua.execute("UI.toggle.scripts.OnClick(UI.toggle)")
     assert lua.eval("UI.frame.scripts.OnUpdate ~= nil")
     mob_loot(lua)
     refresh(30)
     assert ui.state == "running" and ui.viewScope == "session" and db(lua)["elapsed"] == 0
-    assert ui.toggle.normal.endswith("PauseButton") and ui.reset.enabled is True
+    assert ui.toggle.label.text == "Pause" and lua.eval("NS.HudMenuEntries()[4].disabled") is False
     assert "--" in ui.perHour.text and ui.perHourLabel.text == "/h"
     assert "0:00:30" in ui.clock.text and "3350" in ui.session.text
 
@@ -1008,11 +1010,11 @@ def test_window_and_stats_frame():
     # Tooltips, compact footer, compartment click & 7-tab stats dashboard (including Per Hour rates!)
     assert "Today:" in ui.footerLeft.text and "Account:" in ui.footerRight.text
     lua.execute("""UI.frame.scripts.OnEnter(UI.frame, true); UI.bars.loot.scripts.OnEnter(UI.bars.loot, true)
-      UI.toggle.scripts.OnEnter(UI.toggle, true); UI.reset.scripts.OnEnter(UI.reset, true)
-      UI.close.scripts.OnEnter(UI.close, true); UI.stats.scripts.OnEnter(UI.stats, true)
+      UI.toggle.scripts.OnEnter(UI.toggle, true); UI.menu.scripts.OnEnter(UI.menu, true)
+      UI.close.scripts.OnEnter(UI.close, true); UI.dashboard.scripts.OnEnter(UI.dashboard, true)
       GoldPerHour_OnAddonCompartmentEnter("GoldPerHour", UI.frame)
       GoldPerHour_OnAddonCompartmentLeave()""")
-    lua.execute('UI.frame.scripts.OnMouseUp(UI.frame, "RightButton")')
+    lua.execute('UI.dashboard.scripts.OnClick(UI.dashboard, "LeftButton")')
     assert ns.statsUi.frame.shown is True
     for tab in ("overview", "rates", "wealth", "loot", "ah", "cashflow", "settings"):
         ns.Stats.Show(tab)
@@ -1038,8 +1040,8 @@ def test_window_and_stats_frame():
     refresh(100)
     assert ui.state == "paused" and db(lua)["elapsed"] == 90
     lua.globals().SlashCmdList.GOLDPERHOUR("reset")
-    assert ui.state == "idle" and ui.viewScope == "session" and ui.reset.enabled is False
-    assert "Press start to count your gold" in ui.session.text and ui.clock.text == ""
+    assert ui.state == "idle" and ui.viewScope == "session" and lua.eval("NS.HudMenuEntries()[4].disabled") is True
+    assert "No session running" in ui.session.text and ui.clock.text == "" and ui.toggle.label.text == "Start"
     assert lua.eval("UI.frame.scripts.OnUpdate == nil")
     assert values(lua_to_py(ui.visibleBars)) == [] and len(values(db(lua)["history"])) == 1
     lua.execute("UI.close.scripts.OnClick(UI.close)")
@@ -1292,7 +1294,11 @@ def test_reputation_hud():
     assert bars.rep.amount.text == "+300 · 1.8k/h", bars.rep.amount.text
     assert bars[1].nameText.text == "Warsong Outriders" and bars[1].amount.text == "+200 · 1.2k/h"
     assert abs(bars[1].value - 2200 / 12000) < 1e-8
-    lua.execute('UI.metricBars[1].scripts.OnEnter(UI.metricBars[1]); clickRep("RightButton")')
+    # A click on a faction row opens the graph (the right-click belongs to the menu).
+    lua.execute("""
+      local row = UI.metricBars[1]
+      row.scripts.OnEnter(row); row.scripts.OnMouseDown(row, "LeftButton"); row.scripts.OnMouseUp(row, "LeftButton")
+    """)
     assert ns.Stats.ActiveTab() == "rates" and ns.statsUi.sessionBar.shown and bars[1].shown
     lua.execute('clickRep("LeftButton")')
     assert ui.frame.height == height and not bars[1].shown and not bars[2].shown
@@ -1396,21 +1402,22 @@ def test_global_and_session_per_hour_metrics():
     # Global kept tracking everything in parallel!
     assert g["gold"]["loot"] == 3350 and g["xp"] == 15000 and g["honor"] == 650 and g["rep"] == 800, g
 
-    # Hover metric bars & cycle headline metric
+    # Hover metric bars & pick the headline metric in the HUD menu
     lua.execute("""
       UI.metricBars.xp.scripts.OnEnter(UI.metricBars.xp)
       UI.metricBars.honor.scripts.OnEnter(UI.metricBars.honor)
       UI.metricBars.rep.scripts.OnEnter(UI.metricBars.rep)
-      UI.headline.scripts.OnClick(UI.headline, "LeftButton")
+      for _, e in ipairs(NS.HudMenuEntries()) do if e.text == NS.L.metricXp then e.onClick() end end
     """)
     assert db(lua)["settings"]["hudMetric"] == "xp"
-    # Eye button opens multi-select display popover menu; stays open while toggling multiple options!
+    # "Display & Filter" opens the multi-select display popover; it stays open while toggling multiple options!
     assert ui.filterMenu.shown is False
     lua.execute("""
-      UI.eye.scripts.OnEnter(UI.eye)
-      UI.eye.scripts.OnClick(UI.eye)
+      UI.menu.scripts.OnClick(UI.menu, "LeftButton")
+      local row = NS.StatsUI.PopupMenu.rows[1]
+      row.scripts.OnClick(row)
     """)
-    assert ui.filterMenu.shown is True and ui.eye.activeBg.shown is True
+    assert ui.filterMenu.shown is True and ui.menu.active is True
     # Multi-select: toggle XP off, toggle loot category off, switch headline to Honor — menu stays open throughout
     lua.execute("""
       UI.filterMenu.metricRows.xp.scripts.OnClick(UI.filterMenu.metricRows.xp)
@@ -1434,9 +1441,11 @@ def test_global_and_session_per_hour_metrics():
     assert "xp" in values(lua_to_py(ui.visibleMetricBars))
     assert "loot" in values(lua_to_py(ui.visibleBars))
     assert ui.filterMenu.catRows.loot.checked is True
-    # Clicking Eye button again closes menu cleanly
-    lua.execute('UI.eye.scripts.OnClick(UI.eye)')
-    assert ui.filterMenu.shown is False and ui.eye.activeBg.shown is False
+    # The HUD menu replaces the popover; closing it turns the menu button off
+    lua.execute('UI.menu.scripts.OnClick(UI.menu, "LeftButton")')
+    assert ui.filterMenu.shown is False and ui.menu.active is True
+    lua.execute("NS.StatsUI.PopupMenu.Close()")
+    assert ui.menu.active is False
     lua.execute('SlashCmdList.GOLDPERHOUR("metric gold")')
     assert db(lua)["settings"]["hudMetric"] == "gold"
 
@@ -1456,7 +1465,7 @@ def test_global_and_session_per_hour_metrics():
     assert len(hist) == 1
     assert hist[0]["xp"] == 3000 and hist[0]["honor"] == 400 and hist[0]["rep"] == 300, hist[0]
     assert ui.state == "idle" and ui.viewScope == "session"
-    assert "Press start to count your gold" in ui.session.text and ui.clock.text == ""
+    assert "No session running. Loot is still recorded." in ui.session.text and ui.clock.text == ""
     assert values(lua_to_py(ui.visibleBars)) == [] and values(lua_to_py(ui.visibleMetricBars)) == []
     assert lua.eval("UI.frame.scripts.OnUpdate == nil")
     # Global totals are untouched by session reset!

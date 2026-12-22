@@ -104,7 +104,6 @@ local loot = {
     moneySlots = {},
     windowSources = {},
 }
-local lastToggleRunning = nil
 local lastBarKey = nil
 
 local SLOT_ITEM = Enum.LootSlotType and Enum.LootSlotType.Item or 1
@@ -333,25 +332,19 @@ end
 local function IconText(texture) return ("|T%s:14|t"):format(tostring(texture)) end
 
 ---------------------------------------------------------------------------
--- Window: a compact meter in the style of Details!. A slim title bar with controls, gold per hour as
--- the big number, session total below it, and dynamic bars for active categories.
+-- Window: a compact meter in the style of Details!. A slim title bar with Start/Pause, the menu and close, the
+-- rate as the big number, session total and time below it, dynamic bars for active categories, today's totals and
+-- a button that opens the dashboard.
 ---------------------------------------------------------------------------
 local WIDTH, PAD = 260, 8
-local TITLE_HEIGHT, HEADER_ROW_H, BAR_HEIGHT, BAR_GAP, FOOTER_HEIGHT = 20, 26, 18, 2, 18
-local BASE_HEIGHT = TITLE_HEIGHT + HEADER_ROW_H + FOOTER_HEIGHT + PAD + 4 -- header + footer + padding
+local TITLE_HEIGHT, BAR_HEIGHT, BAR_GAP, FOOTER_HEIGHT = 20, 18, 2, 18
+-- Header below the title bar: one line in the compact HUD, else the large rate with session total and time under it.
+local HEADER = { compact = 26, full = 42, wrapLine = 12, dashButton = 20 }
 local WARMUP = 60 -- seconds of session time before the gold per hour is shown; earlier it is mostly noise
 
-local TEXTURE = {
-    bar = "Interface\\TargetingFrame\\UI-StatusBar",
-    play = "Interface\\Buttons\\UI-SpellbookIcon-NextPage-Up",
-    pause = "Interface\\TimeManager\\PauseButton",
-    reset = "Interface\\TimeManager\\ResetButton",
-    stats = "Interface\\Icons\\INV_Misc_Book_09", -- the dashboard: a ledger, distinct from the tracker's bag and note icons
-    highlight = "Interface\\Buttons\\UI-Common-MouseHilight",
-}
+local BAR_TEXTURE = "Interface\\TargetingFrame\\UI-StatusBar"
 local GREY, GREEN, YELLOW, RED = "|cff9d9d9d%s|r", "|cff4ce64c%s|r", "|cffffd100%s|r", "|cfff05454%s|r"
 local PURPLE, TEAL = "|cffb87aff%s|r", "|cff42d4ba%s|r"
-local HUD_METRICS = { "gold", "xp", "honor", "rep", "cash" }
 local METRIC_META = {
     xp = { icon = "Interface\\Icons\\XP_Icon", color = { 0.68, 0.40, 0.96 } },
     honor = { icon = "Interface\\Icons\\INV_BannerPVP_01", color = { 0.88, 0.34, 0.34 } },
@@ -398,7 +391,7 @@ local modernBorder = TooltipBackdropTemplateMixin ~= nil
 local frame =
     CreateFrame("Frame", "GoldPerHourFrame", UIParent, modernBorder and "TooltipBackdropTemplate" or "BackdropTemplate")
 ns.hudFrame = frame
-frame:SetSize(WIDTH, BASE_HEIGHT)
+frame:SetSize(WIDTH, TITLE_HEIGHT + HEADER.full + FOOTER_HEIGHT + PAD + 4)
 frame:SetClampedToScreen(true)
 frame:SetMovable(true)
 frame:EnableMouse(true)
@@ -425,85 +418,30 @@ titleLine:SetPoint("TOPRIGHT", titleBar, "BOTTOMRIGHT")
 titleLine:SetHeight(1)
 titleLine:SetColorTexture(1, 0.82, 0, 0.25)
 
-local titleIcon = frame:CreateTexture(nil, "OVERLAY")
-titleIcon:SetSize(14, 14)
-titleIcon:SetPoint("LEFT", titleBar, "LEFT", 4, 0)
-titleIcon:SetTexture(ADDON_ICON)
-titleIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-
 local closeButton = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
 closeButton:SetSize(18, 18)
 closeButton:SetPoint("RIGHT", titleBar, "RIGHT", -1, 0)
 closeButton:SetFrameLevel(frame:GetFrameLevel() + 2)
 
-local function IconButton(texture)
-    local button = CreateFrame("Button", nil, frame)
-    button:SetSize(18, 18)
-    button:SetNormalTexture(texture)
-    button:SetDisabledTexture(texture)
-    button:SetHighlightTexture(TEXTURE.highlight, "ADD")
-    button:SetMotionScriptsWhileDisabled(true)
-    local disabled = button.GetDisabledTexture and button:GetDisabledTexture()
-    if disabled then
-        disabled:SetDesaturated(true)
-        disabled:SetAlpha(0.35)
-    end
-    return button
+-- Three dots drawn as textures: the game font has no vertical ellipsis glyph.
+local menuButton = ns.StatsUI.flatButton(frame, "ghost")
+menuButton:SetSize(18, 16)
+menuButton:SetPoint("RIGHT", closeButton, "LEFT", -1, 0)
+for i = -1, 1 do
+    local dot = ns.StatsUI.solid(menuButton, "OVERLAY", ns.StatsUI.THEME.text)
+    dot:SetSize(2, 2)
+    dot:SetPoint("CENTER", 0, i * 4)
 end
 
-local resetButton = IconButton(TEXTURE.reset)
-resetButton:SetPoint("RIGHT", closeButton, "LEFT", -1, 0)
-local toggleButton = IconButton(TEXTURE.play)
-toggleButton:SetPoint("RIGHT", resetButton, "LEFT", 0, 0)
-local statsButton = IconButton(TEXTURE.stats)
-statsButton:SetSize(15, 15)
-do
-    local normal = statsButton.GetNormalTexture and statsButton:GetNormalTexture()
-    if normal and normal.SetTexCoord then normal:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
-    local off = statsButton.GetDisabledTexture and statsButton:GetDisabledTexture()
-    if off and off.SetTexCoord then off:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
-end
-statsButton:SetPoint("RIGHT", toggleButton, "LEFT", -2, 0)
-
-local trackerButton = CreateFrame("Button", nil, frame)
-trackerButton:SetSize(16, 16)
-trackerButton:SetPoint("RIGHT", statsButton, "LEFT", -3, 0)
-trackerButton:SetHighlightTexture(TEXTURE.highlight, "ADD")
-local trackerActive = trackerButton:CreateTexture(nil, "BACKGROUND")
-trackerActive:SetAllPoints()
-trackerActive:SetColorTexture(1, 0.82, 0, 0.25)
-trackerActive:Hide()
-trackerButton.activeBg = trackerActive
-local trackerTex = trackerButton:CreateTexture(nil, "ARTWORK")
-trackerTex:SetSize(14, 14)
-trackerTex:SetPoint("CENTER")
-trackerTex:SetTexture("Interface\\Icons\\INV_Misc_Bag_08")
-trackerTex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-trackerButton.icon = trackerTex
-
-local eyeButton = CreateFrame("Button", nil, frame)
-eyeButton:SetSize(16, 16)
-eyeButton:SetPoint("RIGHT", trackerButton, "LEFT", -2, 0)
-eyeButton:SetHighlightTexture(TEXTURE.highlight, "ADD")
-local eyeActive = eyeButton:CreateTexture(nil, "BACKGROUND")
-eyeActive:SetAllPoints()
-eyeActive:SetColorTexture(1, 0.82, 0, 0.25)
-eyeActive:Hide()
-eyeButton.activeBg = eyeActive
-local eyeTex = eyeButton:CreateTexture(nil, "ARTWORK")
-eyeTex:SetSize(15, 15)
-eyeTex:SetPoint("CENTER")
-if eyeTex.SetAtlas then
-    eyeTex:SetAtlas("socialqueuing-icon-eye")
-else
-    eyeTex:SetTexture("Interface\\Icons\\INV_Misc_Eye_01")
-    eyeTex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-end
-eyeButton.icon = eyeTex
+-- One fixed width for "Start", "Pause" and "Resume", so the button does not jump when the state changes.
+local toggleButton = ns.StatsUI.flatButton(frame, "ghost")
+toggleButton:SetSize(58, 16)
+toggleButton:SetPoint("RIGHT", menuButton, "LEFT", -3, 0)
+toggleButton.label:SetText(L.start)
 
 local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-title:SetPoint("LEFT", titleIcon, "RIGHT", 4, 0)
-title:SetPoint("RIGHT", eyeButton, "LEFT", -4, 0)
+title:SetPoint("LEFT", titleBar, "LEFT", 5, 0)
+title:SetPoint("RIGHT", toggleButton, "LEFT", -4, 0)
 title:SetJustifyH("LEFT")
 title:SetWordWrap(false)
 title:SetText(L.title)
@@ -515,24 +453,19 @@ local perHourLabel = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmal
 perHourLabel:SetPoint("BOTTOMLEFT", perHourText, "BOTTOMRIGHT", 3, 1)
 
 local clockText = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-clockText:SetPoint("TOPRIGHT", -PAD, -(TITLE_HEIGHT + 9))
 clockText:SetJustifyH("RIGHT")
 
 local sessionText = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-sessionText:SetPoint("LEFT", perHourLabel, "RIGHT", 6, 0)
-sessionText:SetPoint("RIGHT", clockText, "LEFT", -6, 0)
-sessionText:SetJustifyH("RIGHT")
-sessionText:SetWordWrap(false)
 
 local headlineButton = CreateFrame("Button", nil, frame)
 headlineButton:SetPoint("TOPLEFT", PAD, -(TITLE_HEIGHT + 4))
 headlineButton:SetPoint("BOTTOMRIGHT", perHourLabel, "BOTTOMRIGHT", 4, -4)
-headlineButton:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 headlineButton:RegisterForDrag("LeftButton")
 
 -- Dynamic status bars created per category; only categories with actual loot are shown.
 local bars = {}
 local StartMoving, StopMoving, ShowTooltip, HideTooltip
+local OpenHudMenu -- forward declaration: a right-click anywhere on the HUD opens the menu
 local HudLeave -- forward declaration: every mouse-enabled child of the HUD reports leaving through it
 
 local function GetBar(category)
@@ -542,7 +475,7 @@ local function GetBar(category)
     local meta = ns.CategoryMeta(category)
     bar = CreateFrame("StatusBar", nil, frame)
     bar:SetHeight(BAR_HEIGHT)
-    bar:SetStatusBarTexture(TEXTURE.bar)
+    bar:SetStatusBarTexture(BAR_TEXTURE)
     bar:SetStatusBarColor(meta.color[1], meta.color[2], meta.color[3], 0.9)
     bar:SetMinMaxValues(0, 1)
     bar:SetValue(0)
@@ -575,7 +508,7 @@ local function GetBar(category)
     bar:SetScript("OnDragStart", function() StartMoving() end)
     bar:SetScript("OnDragStop", function() StopMoving() end)
     bar:SetScript("OnMouseUp", function(_, button)
-        if button == "RightButton" then ns.Stats.Toggle() end
+        if button == "RightButton" then OpenHudMenu() end
     end)
     bar:SetScript("OnEnter", function(self) ShowTooltip(self, self.category) end)
     bar:SetScript("OnLeave", function()
@@ -603,7 +536,7 @@ local function GetMetricBar(metricKey)
     local meta = METRIC_META[isFaction and "rep" or metricKey]
     bar = CreateFrame("StatusBar", nil, frame)
     bar:SetHeight(BAR_HEIGHT)
-    bar:SetStatusBarTexture(TEXTURE.bar)
+    bar:SetStatusBarTexture(BAR_TEXTURE)
     bar:SetStatusBarColor(meta.color[1], meta.color[2], meta.color[3], 0.85)
     bar:SetMinMaxValues(0, 1)
     bar:SetValue(0)
@@ -644,10 +577,12 @@ local function GetMetricBar(metricKey)
     bar:SetScript("OnDragStop", function() StopMoving() end)
     bar:SetScript("OnMouseUp", function(self, button)
         if dragged then return end
-        if metricKey == "rep" and button == "LeftButton" then
+        if button == "RightButton" then
+            OpenHudMenu()
+        elseif metricKey == "rep" and button == "LeftButton" then
             repExpanded = not repExpanded
             ns.RefreshHUD()
-        elseif (button == "RightButton" or button == "LeftButton") and ns.Stats and ns.Stats.ShowSessionRates then
+        elseif button == "LeftButton" and ns.Stats and ns.Stats.ShowSessionRates then
             ns.Stats.ShowSessionRates(self.metricKey)
         end
     end)
@@ -666,22 +601,60 @@ for _, mk in ipairs({ "xp", "honor", "rep", "cash" }) do
     GetMetricBar(mk)
 end
 
--- Subtle footer strip (Today loot / Account wealth) at the bottom of the window.
+-- Full-width button at the very bottom; left out in the compact HUD, where the menu has the same entry.
+local dashboardButton = ns.StatsUI.flatButton(frame, "ghost")
+dashboardButton:SetHeight(HEADER.dashButton)
+dashboardButton:SetPoint("BOTTOMLEFT", PAD, 6)
+dashboardButton:SetPoint("BOTTOMRIGHT", -PAD, 6)
+dashboardButton.label:SetText(L.openDashboard)
+
+-- Subtle footer strip (Today loot / Account wealth) below the bars.
 local footerLine = frame:CreateTexture(nil, "ARTWORK")
-footerLine:SetPoint("BOTTOMLEFT", PAD, FOOTER_HEIGHT + 4)
-footerLine:SetPoint("BOTTOMRIGHT", -PAD, FOOTER_HEIGHT + 4)
 footerLine:SetHeight(1)
 footerLine:SetColorTexture(1, 0.82, 0, 0.18)
 
 local footerRight = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-footerRight:SetPoint("BOTTOMRIGHT", -PAD, 5)
 footerRight:SetJustifyH("RIGHT")
 
 local footerLeft = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-footerLeft:SetPoint("BOTTOMLEFT", PAD, 5)
-footerLeft:SetPoint("RIGHT", footerRight, "LEFT", -6, 0)
 footerLeft:SetJustifyH("LEFT")
 footerLeft:SetWordWrap(false)
+
+-- Places header and footer. `wrap`: the idle text needs a second line. Returns the height of the header (the bars
+-- start below it) and the height of the window without bars.
+local function LayoutHud(compact, wrap)
+    clockText:ClearAllPoints()
+    sessionText:ClearAllPoints()
+    sessionText:SetWordWrap(wrap and true or false)
+    if compact then
+        perHourText:SetFontObject("GameFontHighlight")
+        clockText:SetPoint("TOPRIGHT", -PAD, -(TITLE_HEIGHT + 9))
+        sessionText:SetPoint("LEFT", perHourLabel, "RIGHT", 6, 0)
+        sessionText:SetPoint("RIGHT", clockText, "LEFT", -6, 0)
+        sessionText:SetJustifyH("RIGHT")
+    else
+        perHourText:SetFontObject("GameFontHighlightLarge")
+        clockText:SetPoint("TOPRIGHT", -PAD, -(TITLE_HEIGHT + 28))
+        sessionText:SetPoint("TOPLEFT", PAD, -(TITLE_HEIGHT + 28))
+        sessionText:SetPoint("TOPRIGHT", clockText, "TOPLEFT", -6, 0)
+        sessionText:SetJustifyH("LEFT")
+    end
+    dashboardButton:SetShown(not compact)
+
+    local lift = compact and 0 or HEADER.dashButton + 5
+    footerLine:ClearAllPoints()
+    footerLine:SetPoint("BOTTOMLEFT", PAD, FOOTER_HEIGHT + 4 + lift)
+    footerLine:SetPoint("BOTTOMRIGHT", -PAD, FOOTER_HEIGHT + 4 + lift)
+    footerRight:ClearAllPoints()
+    footerRight:SetPoint("BOTTOMRIGHT", -PAD, 5 + lift)
+    footerLeft:ClearAllPoints()
+    footerLeft:SetPoint("BOTTOMLEFT", PAD, 5 + lift)
+    footerLeft:SetPoint("RIGHT", footerRight, "LEFT", -6, 0)
+
+    local header = compact and HEADER.compact or HEADER.full + (wrap and HEADER.wrapLine or 0)
+    return header, TITLE_HEIGHT + header + FOOTER_HEIGHT + PAD + 4 + lift
+end
+LayoutHud(false, false)
 
 local tooltip = { owner = nil, category = nil, metric = nil }
 local Refresh -- forward declaration for menu item clicks
@@ -729,7 +702,9 @@ local METRIC_TOGGLE_DEFS = {
     },
 }
 
--- Multi-select display popover menu opened by the title bar eye icon (Details!/DPS-meter style).
+local SyncMenuButton -- forward declaration: the menu button is lit while the menu or the popover is open
+
+-- Multi-select display popover opened by the "Display & Filter" entry of the HUD menu (Details!/DPS-meter style).
 local function BuildFilterMenu()
     local UI = ns.StatsUI
     local T = UI.THEME
@@ -1020,12 +995,12 @@ local function BuildFilterMenu()
         menu:Sync()
         menu:Position()
         menu:Show()
-        eyeActive:Show()
+        if SyncMenuButton then SyncMenuButton() end
     end
 
     function menu:Close()
         menu:Hide()
-        eyeActive:Hide()
+        if SyncMenuButton then SyncMenuButton() end
     end
 
     function menu:Toggle()
@@ -1037,11 +1012,11 @@ local function BuildFilterMenu()
     end
 
     menu:SetScript("OnShow", function()
-        eyeActive:Show()
+        if SyncMenuButton then SyncMenuButton() end
         pcall(frame.RegisterEvent, frame, "GLOBAL_MOUSE_DOWN")
     end)
     menu:SetScript("OnHide", function()
-        eyeActive:Hide()
+        if SyncMenuButton then SyncMenuButton() end
         pcall(frame.UnregisterEvent, frame, "GLOBAL_MOUSE_DOWN")
     end)
 
@@ -1062,10 +1037,9 @@ ns.ui = {
     bars = bars,
     metricBars = metricBars,
     toggle = toggleButton,
-    reset = resetButton,
+    menu = menuButton,
     close = closeButton,
-    stats = statsButton,
-    eye = eyeButton,
+    dashboard = dashboardButton,
     filterMenu = filterMenu,
     footerLeft = footerLeft,
     footerRight = footerRight,
@@ -1074,6 +1048,24 @@ ns.ui = {
 ---------------------------------------------------------------------------
 -- Tooltip
 ---------------------------------------------------------------------------
+
+-- The client's tooltip is translucent and the HUD tooltip is long, so whatever lies behind it (the quest tracker)
+-- shone through the text. An opaque sheet goes behind it while the HUD owns it, and off as soon as it is cleared.
+local tooltipSheet
+local function ShowOpaqueTooltip()
+    if not tooltipSheet then
+        if not (GameTooltip.CreateTexture and GameTooltip.HookScript) then return GameTooltip:Show() end
+        tooltipSheet = GameTooltip:CreateTexture(nil, "BACKGROUND", nil, -8)
+        tooltipSheet:SetColorTexture(0.03, 0.03, 0.05, 1)
+        tooltipSheet:SetPoint("TOPLEFT", 3, -3)
+        tooltipSheet:SetPoint("BOTTOMRIGHT", -3, 3)
+        local function off() tooltipSheet:Hide() end
+        GameTooltip:HookScript("OnHide", off)
+        pcall(GameTooltip.HookScript, GameTooltip, "OnTooltipCleared", off)
+    end
+    tooltipSheet:Show()
+    GameTooltip:Show()
+end
 
 local function SortedItems(category, itemsTbl)
     local src = itemsTbl or db.items
@@ -1386,7 +1378,7 @@ local function FillMetricTooltip(metricKey, snap)
         or tooltip.owner == metricBars.cash and L.cashClickHint
         or L.metricClickHint
     GameTooltip:AddLine(hint, 0.6, 0.6, 0.6, true)
-    GameTooltip:Show()
+    ShowOpaqueTooltip()
 end
 
 -- 7-day auction sales for the tooltip. The tooltip refreshes twice a second while it is open, so the ledger walk
@@ -1434,6 +1426,10 @@ local function FillTooltip()
     GameTooltip:ClearLines()
     -- The clock, the state and today's loot are on the HUD itself: the tooltip only adds what it does not show.
     GameTooltip:AddLine("GoldPerHour")
+    -- The one-line HUD only has room for the short idle text.
+    if Setting("hudCompact") and Setting("trackAlways") and not HasSession() then
+        GameTooltip:AddLine(L.idleTracked, 0.6, 0.6, 0.6, true)
+    end
     if viewElapsed < WARMUP and (running or HasSession()) then GameTooltip:AddLine(L.warmup, 0.6, 0.6, 0.6) end
     if Setting("trackAlways") and ns.Metrics then
         local gSnap = ns.Metrics.Snapshot("global")
@@ -1528,12 +1524,12 @@ local function FillTooltip()
         GameTooltip:AddDoubleLine(L.ttVendorShare, Money(vendorTotal), 0.75, 0.75, 0.75, 0.85, 0.85, 0.85)
     end
 
-    -- Top zones of the displayed scope
+    -- Top zones of the displayed scope; a single one would only repeat the session total of the HUD.
     local zList = {}
     for zName, zVal in pairs(viewZones) do
         if zVal > 0 then zList[#zList + 1] = { name = zName, val = zVal } end
     end
-    if #zList > 0 then
+    if #zList > 1 then
         table.sort(zList, function(a, b) return a.val > b.val end)
         GameTooltip:AddLine(" ")
         GameTooltip:AddLine(L.zones, 1, 0.82, 0)
@@ -1603,28 +1599,10 @@ local function FillTooltip()
     )
 
     GameTooltip:AddLine(" ")
-    local psMode = Setting("priceSource")
-    if psMode == "vendor" then
-        GameTooltip:AddDoubleLine(L.prices, L.vendorSetting, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6)
-    else
+    -- The price source is on the settings page; here only the problem that every item counts at vendor price.
+    if Setting("priceSource") ~= "vendor" then
         local detected = ns.DetectedPriceSources and ns.DetectedPriceSources() or {}
-        if #detected > 0 then
-            local names = {}
-            for i = 1, math.min(#detected, 3) do
-                names[#names + 1] = detected[i].name
-            end
-            if #detected > 3 then names[#names + 1] = "+" .. tostring(#detected - 3) end
-            local label
-            if psMode == "auto" then
-                label = L.pricesAuto:format(table.concat(names, ", "))
-            else
-                label = (ns.PRICE_SOURCE_LABELS and ns.PRICE_SOURCE_LABELS[psMode]) or psMode
-            end
-            if Setting("deductAhCut") then label = label .. " (" .. L.ahCutShort .. ")" end
-            GameTooltip:AddDoubleLine(L.prices, label, 0.6, 0.6, 0.6, 0.72, 0.88, 0.72)
-        else
-            GameTooltip:AddDoubleLine(L.prices, L.pricesNone, 0.6, 0.6, 0.6, 1, 0.3, 0.3)
-        end
+        if #detected == 0 then GameTooltip:AddDoubleLine(L.prices, L.pricesNone, 0.6, 0.6, 0.6, 1, 0.3, 0.3) end
     end
     local sExp = db.session and db.session.expenses or 0
     if HasSession() and sExp > 0 then
@@ -1641,9 +1619,10 @@ local function FillTooltip()
             1
         )
     end
-    -- The wallet view of the session (sales, quest gold, mail...) when it has income beyond loot coin.
+    -- The wallet view of the session (sales, quest gold, mail...) when it has income beyond loot coin and the HUD
+    -- does not show it as a bar.
     local cashNet, _, cashIncome = ns.SessionCash()
-    if cashIncome > 0 then
+    if cashIncome > 0 and not (metricBars.cash and metricBars.cash:IsShown()) then
         local cr = RateFor(cashNet, viewElapsed)
         GameTooltip:AddDoubleLine(
             L.metricCash,
@@ -1676,7 +1655,7 @@ local function FillTooltip()
     end
     GameTooltip:AddLine(L.headlineClickHint, 0.6, 0.6, 0.6, true)
     GameTooltip:AddLine(Setting("hudLocked") and L.hintLocked or L.hint, 0.6, 0.6, 0.6, true)
-    GameTooltip:Show()
+    ShowOpaqueTooltip()
 end
 
 ShowTooltip = function(owner, category, metric)
@@ -1694,9 +1673,9 @@ ShowTooltip = function(owner, category, metric)
     FillTooltip()
 end
 
-local function ButtonTooltip(button, heading, text, command)
+local function ButtonTooltip(button, heading, text, command, anchor)
     tooltip.owner, tooltip.category, tooltip.metric = nil, nil, nil
-    GameTooltip:SetOwner(button, "ANCHOR_TOP")
+    GameTooltip:SetOwner(button, anchor or "ANCHOR_TOP")
     GameTooltip:SetText(heading, 1, 1, 1)
     GameTooltip:AddLine(text, 1, 0.82, 0, true)
     if command then GameTooltip:AddLine(command, 0.6, 0.6, 0.6) end
@@ -1734,7 +1713,14 @@ local function ActiveMetricBars(snap)
     return out
 end
 
+-- With background recording on, an idle HUD does not mean that nothing is recorded.
+local function IdleText(short)
+    if Setting("trackAlways") then return short and L.idleShort or L.idleTracked end
+    return Setting("autoStart") and L.idleAuto or L.idle
+end
+
 local lastRefreshAt, refreshQueued = -math.huge, false
+local headerHeight, baseHeight = 0, 0
 
 Refresh = function()
     if not db then return end
@@ -1800,6 +1786,8 @@ Refresh = function()
     end
 
     local isIdle = (state == "idle")
+    local compact = Setting("hudCompact") and true or false
+    local wrapIdle = false
     if not isIdle and viewElapsed >= WARMUP then
         perHourText:SetText(metricFmt(metricVal / viewElapsed * 3600))
         perHourLabel:SetText(metricSuffix)
@@ -1809,8 +1797,10 @@ Refresh = function()
     end
 
     if isIdle then
-        sessionText:SetText(GREY:format(Setting("autoStart") and L.idleAuto or L.idle))
+        sessionText:SetText(GREY:format(IdleText(compact)))
         clockText:SetText("")
+        local textW = sessionText.GetUnboundedStringWidth and sessionText:GetUnboundedStringWidth()
+        wrapIdle = not compact and (textW or 0) > WIDTH - 2 * PAD - 6
     else
         local totalDisplay = (metric == "gold" and Money(viewGold))
             or (metric == "cash" and ns.Cash.Signed(metricVal, true))
@@ -1838,12 +1828,16 @@ Refresh = function()
     if repExpanded and activeMetrics[#activeMetrics] == "rep" then
         factions = ns.Metrics.SortedFactions(snap.repFactions, true)
     end
-    local barKey = (factions and #factions or 0)
+    local barKey = (compact and "c" or wrapIdle and "w" or "f")
+        .. (factions and #factions or 0)
         .. ":"
         .. table.concat(activeMetrics, ",")
         .. "|"
         .. table.concat(visible, "\0")
     local layoutChanged = (barKey ~= lastBarKey)
+    if layoutChanged then
+        headerHeight, baseHeight = LayoutHud(compact, wrapIdle)
+    end
     local rowIndex = 0
 
     local activeMetricSet = {}
@@ -1852,7 +1846,7 @@ Refresh = function()
         rowIndex = rowIndex + 1
         local bar = GetMetricBar(mk)
         if layoutChanged then
-            local y = -(TITLE_HEIGHT + HEADER_ROW_H) - (rowIndex - 1) * (BAR_HEIGHT + BAR_GAP)
+            local y = -(TITLE_HEIGHT + headerHeight) - (rowIndex - 1) * (BAR_HEIGHT + BAR_GAP)
             bar:ClearAllPoints()
             bar:SetPoint("TOPLEFT", PAD, y)
             bar:SetPoint("TOPRIGHT", -PAD, y)
@@ -1928,7 +1922,7 @@ Refresh = function()
         rowIndex = rowIndex + 1
         local bar, gold = GetBar(category), (viewGoldByCat and viewGoldByCat[category]) or 0
         if layoutChanged then
-            local y = -(TITLE_HEIGHT + HEADER_ROW_H) - (rowIndex - 1) * (BAR_HEIGHT + BAR_GAP)
+            local y = -(TITLE_HEIGHT + headerHeight) - (rowIndex - 1) * (BAR_HEIGHT + BAR_GAP)
             bar:ClearAllPoints()
             bar:SetPoint("TOPLEFT", PAD, y)
             bar:SetPoint("TOPRIGHT", -PAD, y)
@@ -1950,7 +1944,7 @@ Refresh = function()
     end
     if layoutChanged then
         lastBarKey = barKey
-        frame:SetHeight(BASE_HEIGHT + rowIndex * (BAR_HEIGHT + BAR_GAP))
+        frame:SetHeight(baseHeight + rowIndex * (BAR_HEIGHT + BAR_GAP))
     end
     ns.ui.visibleBars = visible
     ns.ui.visibleMetricBars = activeMetrics
@@ -1967,15 +1961,7 @@ Refresh = function()
 
     if filterMenu and filterMenu:IsShown() then filterMenu:Sync() end
 
-    if lastToggleRunning ~= running then
-        lastToggleRunning = running
-        toggleButton:SetNormalTexture(running and TEXTURE.pause or TEXTURE.play)
-    end
-    titleIcon:SetDesaturated(not running)
-    resetButton:SetEnabled(hasSession)
-    if trackerButton and trackerButton.activeBg then
-        trackerButton.activeBg:SetShown(ns.LootTrackerUI and ns.LootTrackerUI.IsShown() or false)
-    end
+    toggleButton.label:SetText(running and L.pause or (db.elapsed > 0 and L.resume or L.start))
     if UpdateLDB then UpdateLDB(metric, viewElapsed, metricVal, metricFmt, metricSuffix, todayLoot) end
 
     if tooltip.owner and GameTooltip:IsOwned(tooltip.owner) then FillTooltip() end
@@ -2016,6 +2002,8 @@ function ns.ApplyLanguage()
     if not db then return end
     ns.SetLanguage(Setting("language"))
     title:SetText(L.title)
+    dashboardButton.label:SetText(L.openDashboard)
+    ns.StatsUI.PopupMenu.Close() -- its entries are in the old language
     for _, bar in pairs(bars) do
         bar.nameText:SetText(L[bar.category] or bar.category)
     end
@@ -3867,8 +3855,8 @@ function handlers.SCREENSHOT_FAILED()
     if ns.Capture then ns.Capture.OnScreenshot(false) end
 end
 function handlers.GLOBAL_MOUSE_DOWN()
-    if filterMenu and filterMenu:IsShown() and filterMenu.IsMouseOver and eyeButton.IsMouseOver then
-        if not filterMenu:IsMouseOver() and not eyeButton:IsMouseOver() then filterMenu:Close() end
+    if filterMenu and filterMenu:IsShown() and filterMenu.IsMouseOver and menuButton.IsMouseOver then
+        if not filterMenu:IsMouseOver() and not menuButton:IsMouseOver() then filterMenu:Close() end
     end
 end
 
@@ -3907,10 +3895,11 @@ StartMoving = function()
     frame:StartMoving()
 end
 
-local titleButtons = { eyeButton, trackerButton, statsButton, toggleButton, resetButton, closeButton }
-local hudHovered = false
+local titleButtons = { toggleButton, menuButton, closeButton }
+local hudHovered, hudMenuOpen = false, false
 SyncTitleBarVisibility = function()
-    local hide = Setting("hudAutoHideBar") and not hudHovered and not (filterMenu and filterMenu:IsShown())
+    local menuOpen = hudMenuOpen or (filterMenu and filterMenu:IsShown())
+    local hide = Setting("hudAutoHideBar") and not hudHovered and not menuOpen
     local alpha = hide and 0 or 1
     for _, b in ipairs(titleButtons) do
         if b.SetAlpha then b:SetAlpha(alpha) end
@@ -3941,40 +3930,98 @@ HideTooltip = function()
     GameTooltip:Hide()
 end
 
--- Cycling skips metrics without data: an empty "--" headline is not worth a click. Gold always counts.
-function ns.NextHudMetric(cur)
-    local snap = ns.Metrics and ns.Metrics.Snapshot("session")
-    local has = {
-        gold = true,
-        xp = snap and (snap.xp or 0) > 0,
-        honor = snap and ((snap.honor or 0) > 0 or (snap.hk or 0) > 0),
-        rep = snap and (snap.rep or 0) > 0,
-        cash = ((db and db.session and db.session.income) or 0) > 0,
+-- Both menus lie outside the HUD: when one closes, the mouse may have left the window without an OnLeave.
+SyncMenuButton = function()
+    menuButton:setActive(hudMenuOpen or (filterMenu and filterMenu:IsShown()))
+    if not (frame.IsMouseOver and frame:IsMouseOver()) then hudHovered = false end
+    SyncTitleBarVisibility()
+end
+
+-- Entries of the HUD menu for UI.PopupMenu: everything that is not worth a button of its own.
+function ns.HudMenuEntries()
+    local entries = {
+        { text = L.hudDisplay .. "...", tip = L.hudDisplayTip, onClick = function() filterMenu:Open() end },
+        {
+            text = L.trackerTitle,
+            tip = L.trackerTip,
+            checked = ns.LootTrackerUI and ns.LootTrackerUI.IsShown() or false,
+            onClick = function()
+                if ns.LootTrackerUI then ns.LootTrackerUI.Toggle() end
+            end,
+        },
+        { text = L.stats, tip = L.statsTip, onClick = function() ns.Stats.Toggle() end },
+        {
+            text = L.endSession,
+            tip = L.resetTip,
+            disabled = not HasSession(),
+            onClick = function()
+                if HasSession() then StaticPopup_Show("GOLDPERHOUR_RESET") end
+            end,
+        },
+        { text = L.hudMenuHeadline, header = true, separator = true },
     }
-    local idx = 1
-    for i, m in ipairs(HUD_METRICS) do
-        if m == cur then
-            idx = i
-            break
+    local current = Setting("hudMetric")
+    for _, def in ipairs(METRIC_TOGGLE_DEFS) do
+        entries[#entries + 1] = {
+            text = L[def.labelKey],
+            radio = true,
+            checked = current == def.key,
+            onClick = function()
+                db.settings.hudMetric = def.key
+                Refresh()
+                if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown() end
+            end,
+        }
+    end
+    entries[#entries + 1] =
+        { text = L.tabSettings, separator = true, onClick = function() ns.Stats.Show("settings") end }
+    return entries
+end
+
+OpenHudMenu = function()
+    if not db then return end
+    HideTooltip()
+    filterMenu:Close()
+    ns.StatsUI.PopupMenu.Open(menuButton, ns.HudMenuEntries(), {
+        alignRight = true,
+        onClose = function()
+            hudMenuOpen = false
+            SyncMenuButton()
+        end,
+    })
+    hudMenuOpen = true
+    SyncMenuButton()
+end
+
+-- Buttons swallow the right-click of the window below them, so each one passes it on to the menu.
+local function OnButtonClick(button, onLeft)
+    button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    button:SetScript("OnClick", function(self, mouseButton)
+        if mouseButton == "RightButton" then
+            OpenHudMenu()
+        else
+            onLeft(self)
         end
-    end
-    for step = 1, #HUD_METRICS do
-        local m = HUD_METRICS[((idx - 1 + step) % #HUD_METRICS) + 1]
-        if has[m] then return m end
-    end
-    return "gold"
+    end)
+end
+
+-- Hover paint of the flat buttons plus a tooltip (their own scripts are replaced here).
+local function OnButtonHover(button, showTooltip)
+    button:SetScript("OnEnter", function(self)
+        self.hovered = true
+        self:paint()
+        showTooltip(self)
+    end)
+    button:SetScript("OnLeave", function(self)
+        self.hovered = false
+        self:paint()
+        HideTooltip()
+    end)
 end
 
 headlineButton:SetScript("OnDragStart", StartMoving)
 headlineButton:SetScript("OnDragStop", StopMoving)
-headlineButton:SetScript("OnClick", function(_, button)
-    if button == "RightButton" then
-        ns.Stats.ShowSessionRates(Setting("hudMetric"))
-        return
-    end
-    db.settings.hudMetric = ns.NextHudMetric(Setting("hudMetric"))
-    Refresh()
-end)
+OnButtonClick(headlineButton, function() ns.Stats.ShowSessionRates(Setting("hudMetric")) end)
 headlineButton:SetScript("OnEnter", function(self)
     local m = Setting("hudMetric")
     ShowTooltip(self, nil, m ~= "gold" and m or nil)
@@ -3994,8 +4041,13 @@ frame:SetScript("OnShow", function()
         Refresh()
     end
 end)
+-- Whatever hid the window (close button, key binding, settings, capture): its menus go with it.
+frame:SetScript("OnHide", function()
+    if filterMenu:IsShown() then filterMenu:Close() end
+    if hudMenuOpen then ns.StatsUI.PopupMenu.Close() end
+end)
 frame:SetScript("OnMouseUp", function(_, button)
-    if button == "RightButton" then ns.Stats.Toggle() end
+    if button == "RightButton" then OpenHudMenu() end
 end)
 frame:SetScript("OnEnter", function(self)
     SetHudHovered(true)
@@ -4005,10 +4057,6 @@ frame:SetScript("OnLeave", function()
     HudLeave()
     HideTooltip()
 end)
-for _, b in ipairs(titleButtons) do
-    b:HookScript("OnEnter", function() SetHudHovered(true) end)
-    b:HookScript("OnLeave", function() HudLeave() end)
-end
 
 -- Periodic ticker (runs even while the window is hidden): session curve, AFK/idle auto-pause, global tracking, wealth & zone time.
 local zoneTickAccum = 0
@@ -4056,14 +4104,14 @@ C_Timer.NewTicker(5, function()
     end
 end)
 
-closeButton:SetScript("OnClick", function()
+OnButtonClick(closeButton, function()
     GameTooltip:Hide()
     SetVisible(false)
 end)
 closeButton:SetScript("OnEnter", function(self) ButtonTooltip(self, L.close, L.closeTip, "/gph hide") end)
 closeButton:SetScript("OnLeave", HideTooltip)
 
-toggleButton:SetScript("OnClick", function(self)
+OnButtonClick(toggleButton, function(self)
     if running then
         Stop()
     else
@@ -4071,31 +4119,24 @@ toggleButton:SetScript("OnClick", function(self)
     end
     if GameTooltip:IsOwned(self) then ToggleTooltip(self) end
 end)
-toggleButton:SetScript("OnEnter", ToggleTooltip)
-toggleButton:SetScript("OnLeave", HideTooltip)
+OnButtonHover(toggleButton, ToggleTooltip)
 
-resetButton:SetScript("OnClick", function()
-    if HasSession() then StaticPopup_Show("GOLDPERHOUR_RESET") end
-end)
-resetButton:SetScript("OnEnter", function(self) ButtonTooltip(self, L.reset, L.resetTip, "/gph reset") end)
-resetButton:SetScript("OnLeave", HideTooltip)
+OnButtonClick(menuButton, function() OpenHudMenu() end)
+OnButtonHover(menuButton, function(self) ButtonTooltip(self, L.hudMenu, L.hudMenuTip) end)
 
-statsButton:SetScript("OnClick", function() ns.Stats.Toggle() end)
-statsButton:SetScript("OnEnter", function(self) ButtonTooltip(self, L.stats, L.statsTip, "/gph stats") end)
-statsButton:SetScript("OnLeave", HideTooltip)
+OnButtonClick(dashboardButton, function() ns.Stats.Toggle() end)
+OnButtonHover(
+    dashboardButton,
+    function(self) ButtonTooltip(self, L.stats, L.statsTip, "/gph stats", "ANCHOR_BOTTOM") end
+)
+dashboardButton:RegisterForDrag("LeftButton")
+dashboardButton:SetScript("OnDragStart", StartMoving)
+dashboardButton:SetScript("OnDragStop", StopMoving)
 
-trackerButton:SetScript("OnClick", function()
-    if ns.LootTrackerUI then ns.LootTrackerUI.Toggle() end
-end)
-trackerButton:SetScript("OnEnter", function(self) ButtonTooltip(self, L.trackerTitle, L.trackerTip, "/gph tracker") end)
-trackerButton:SetScript("OnLeave", HideTooltip)
-
-eyeButton:SetScript("OnClick", function()
-    GameTooltip:Hide()
-    filterMenu:Toggle()
-end)
-eyeButton:SetScript("OnEnter", function(self) ButtonTooltip(self, L.hudDisplay, L.hudDisplayTip) end)
-eyeButton:SetScript("OnLeave", HideTooltip)
+for _, b in ipairs({ toggleButton, menuButton, closeButton, dashboardButton }) do
+    b:HookScript("OnEnter", function() SetHudHovered(true) end)
+    b:HookScript("OnLeave", function() HudLeave() end)
+end
 
 function GoldPerHour_OnAddonCompartmentClick(_, button)
     if button == "RightButton" then
@@ -4363,7 +4404,7 @@ end
 
 local function PrintStatus()
     if not HasSession() then
-        Print(L.idle)
+        Print(IdleText())
         return
     end
     local total = TotalGold()

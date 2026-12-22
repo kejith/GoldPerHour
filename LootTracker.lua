@@ -72,11 +72,37 @@ local function IsPlaceholderName(name)
     return L ~= nil and (name == L.trackerContainer or name == L.trackerUnknownMob or name == L.treasure)
 end
 
+-- Names of looted NPCs that were unknown when they were looted (killed by someone else, no nameplate): asked from the
+-- client by ID when a card is shown. The first question often gets no answer because the client fetches the creature
+-- from the server, so it is repeated a few times.
+local NPC_ASK_WAIT, NPC_ASK_TRIES = 2, 4
+local npcAsked = {}
+local function NpcName(npcID)
+    if type(npcID) ~= "number" or npcID <= 0 then return nil end
+    local known = npcNames[npcID] or (db and db.mobNames and db.mobNames[npcID])
+    if known then return known end
+    if not (C_TooltipInfo and C_TooltipInfo.GetHyperlink) then return nil end
+    local asked, now = npcAsked[npcID], NowClock()
+    if asked and (asked.n >= NPC_ASK_TRIES or now - asked.at < NPC_ASK_WAIT) then return nil end
+    npcAsked[npcID] = { n = (asked and asked.n or 0) + 1, at = now }
+    local ok, data = pcall(C_TooltipInfo.GetHyperlink, ("unit:Creature-0-0-0-0-%d-0000000000"):format(npcID))
+    local line = ok and type(data) == "table" and type(data.lines) == "table" and data.lines[1]
+    local text = line and line.leftText
+    if type(text) ~= "string" or ns.IsSecret(text) or text == "" then return nil end
+    if text == _G.UNKNOWNOBJECT or text == _G.UNKNOWN or IsPlaceholderName(text) then return nil end
+    npcNames[npcID] = text
+    if db then
+        db.mobNames = db.mobNames or {}
+        db.mobNames[npcID] = text
+    end
+    return text
+end
+
 -- Name of a stored or aggregated card as it should be shown now.
 function LootTracker.DisplayName(m)
     local L = ns.L or {}
     if m.fb == "npc" then
-        return (L.trackerNpcFmt or "NPC #%d"):format(m.npcID or 0)
+        return NpcName(m.npcID) or (L.trackerNpcFmt or "NPC #%d"):format(m.npcID or 0)
     elseif m.fb then
         return L[m.fb] or m.name or "?"
     end

@@ -226,15 +226,19 @@ def test_hud_cash_bar_tooltip_and_click():
                  "Cashflow tab"):
         assert want in joined, (want, lines)
     assert not any("Now " in x for x in lines), "cash has no rolling rate"
-    # Main tooltip carries one cash row.
+    # The main tooltip does not repeat the bar, but has the row while the bar is not on the HUD.
+    lines = tooltip_of(lua, "UI.frame")
+    assert not any(x.startswith("Cash |") for x in lines), lines
+    lua.execute("GoldPerHourDB.settings.showHudCash = false; NS.RefreshHUD()")
     lines = tooltip_of(lua, "UI.frame")
     assert any(x.startswith("Cash | +12200") for x in lines), lines
+    lua.execute("GoldPerHourDB.settings.showHudCash = true; NS.RefreshHUD()")
     # The bar opens the Cashflow tab.
     lua.execute('UI.metricBars.cash.scripts.OnMouseUp(UI.metricBars.cash, "LeftButton")')
     assert ns.Stats.ActiveTab() == "cashflow"
-    # Toggle off in the eye menu.
+    # Toggle off in the display popover.
     lua.execute("""
-      UI.eye.scripts.OnClick(UI.eye)
+      NS.HudMenuEntries()[1].onClick()
       UI.filterMenu.metricRows.cash.scripts.OnClick(UI.filterMenu.metricRows.cash)
     """)
     assert lua.globals().GoldPerHourDB.settings.showHudCash is False
@@ -250,17 +254,18 @@ def test_cash_headline_metric_negative_values_and_persistence():
       RepairAllItems(false); money = money - 3700; fire("PLAYER_MONEY"); fire("MERCHANT_CLOSED")
       now = now + 3600; tick(); flushTimers()
     """)
-    # Cycling: gold -> cash (no XP, honor or rep in this session).
-    lua.execute('UI.headline.scripts.OnClick(UI.headline, "LeftButton")')
+    # Picked in the HUD menu.
+    pick = "for _, e in ipairs(NS.HudMenuEntries()) do if e.text == NS.L.%s then e.onClick() end end"
+    lua.execute(pick % "metricCash")
     assert lua.globals().GoldPerHourDB.settings.hudMetric == "cash"
     assert plain(ns.ui.perHour.text) == "-3600" and ns.ui.perHourLabel.text == "Cash/h", ns.ui.perHour.text
     assert "-3600" in plain(ns.ui.session.text)
     assert "cash" not in values(lua_to_py(ns.ui.visibleMetricBars)), "the headline metric has no bar of its own"
-    lua.execute('UI.headline.scripts.OnClick(UI.headline, "LeftButton")')
+    lua.execute(pick % "metricGold")
     assert lua.globals().GoldPerHourDB.settings.hudMetric == "gold"
-    # The command and the saved setting survive a reload; the headline's right-click opens the Cashflow tab.
+    # The command and the saved setting survive a reload; a click on the rate opens the Cashflow tab.
     cmd(lua, "metric cash")
-    lua.execute('UI.headline.scripts.OnClick(UI.headline, "RightButton")')
+    lua.execute('UI.headline.scripts.OnClick(UI.headline, "LeftButton")')
     assert ns.Stats.ActiveTab() == "cashflow"
     lua.execute('fire("PLAYER_LOGOUT")')
     ns = load_addon(lua)
