@@ -790,6 +790,7 @@ ns.translations.ruRU = {
     summaryRun = "%s: %s за %s, %s",
     summaryRunAverage = "(%s к вашему среднему, заходов: %d)",
     summaryRunBest = "(ваш лучший результат, заходов: %d)",
+    ttZoneAverage = "Эта зона, дней: %d",
     editingArchived = "нет активного сеанса: изменяется архивный сеанс №%d",
     categoryList = "категории сеансов: %s",
     categoryUnknown = "неизвестная категория '%s'. Допустимые: %s",

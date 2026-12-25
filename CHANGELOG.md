@@ -4,6 +4,11 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.28.0]
+
+### Added
+- The HUD tooltip shows your average gold/h in the current zone over the last 30 days (without today), so you can tell whether the zone goes better or worse than usual. It appears once you have spent at least 30 minutes there in that time.
+
 ## [0.27.0]
 
 ### Added

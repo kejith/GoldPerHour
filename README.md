@@ -116,6 +116,10 @@ The Overview tab's bottom button `Characters` (and back with `Sources`) shows on
 - **Dungeon or raid run:** leaving an instance prints the same line for the run, compared with your earlier runs of the same instance and difficulty (at least 2): `Deadmines: 3g 20s in 24m, 8g/h (+12% against your average of 5 runs)`. Switch it with "Chat summary after a dungeon or raid" (`runSummary`, on by default). Leaving as a ghost, and runs that ended with a logout, print nothing.
 - **Code:** `Summary.lua`; the figures are pure functions (`ns.Summary.Session(entry, history)`, `ns.Summary.Run(run, runs)`).
 
+## Average of the current zone
+
+The HUD tooltip shows what the zone you are in usually brings: `This zone, last 30 days: 21g/h`, next to the current rate and the session average. It divides the recorded loot by the recorded time of the zone over the last 30 days, without today, and needs at least 30 minutes of time there. The figures are those of the Farm Zones view.
+
 ## Time of day and weekday
 
 The `Daytime` sub-view of the Loot tab (`/gph tod`) analyses the archived sessions of the selected period (`Today`, `7 days`, `30 days`, `All time`):

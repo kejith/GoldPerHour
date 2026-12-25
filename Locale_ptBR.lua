@@ -571,6 +571,7 @@ ns.translations.ptBR = {
     summaryRun = "%s: %s em %s, %s",
     summaryRunAverage = "(%s em relação à sua média de %d runs)",
     summaryRunBest = "(sua melhor de %d runs)",
+    ttZoneAverage = "Esta zona, últimos %d dias",
     editingArchived = "nenhuma sessão ativa: editando a sessão arquivada #%d",
     categoryList = "categorias de sessão: %s",
     categoryUnknown = "categoria desconhecida '%s'. Válidas: %s",
