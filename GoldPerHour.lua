@@ -63,6 +63,7 @@ local DEFAULTS = {
     hudLocked = false, -- lock compact HUD position
     hudAutoHideBar = false, -- auto-hide HUD title bar buttons until hovered
     hudCompact = false, -- compact 1-line HUD (hide metric & category bars)
+    hudAlpha = 1, -- opacity of the compact HUD while the mouse is elsewhere (0.4 - 1)
     hudDarkTheme = false, -- use Dark Stone & Bronze border matching Dashboard
     minimapButton = false, -- show optional draggable minimap button
     language = "auto", -- "auto" (game client) or one of ns.LANGUAGES; applied live
@@ -76,6 +77,7 @@ local DEFAULTS = {
 ns.SETTING_RANGES = {
     scale = { 0.5, 2 },
     statsScale = { 0.8, 1.4 },
+    hudAlpha = { 0.4, 1 },
     tooltipItems = { 1, 30 },
     idlePauseMinutes = { 0, 60 },
     wealthInterval = { 60, 3600 },
@@ -3357,6 +3359,7 @@ local function ApplySettings(s)
     end
     db.settings.scale = math.min(2, math.max(0.5, Setting("scale")))
     db.settings.statsScale = math.min(1.4, math.max(0.8, Setting("statsScale")))
+    db.settings.hudAlpha = math.min(1, math.max(0.4, Setting("hudAlpha")))
     db.settings.tooltipItems = math.min(30, math.max(1, math.floor(Setting("tooltipItems"))))
     if not (ns.VALID_PRICE_SOURCES and ns.VALID_PRICE_SOURCES[db.settings.priceSource]) then
         db.settings.priceSource = "auto"
@@ -3909,6 +3912,8 @@ SyncTitleBarVisibility = function()
         if b.SetAlpha then b:SetAlpha(alpha) end
         if b.EnableMouse then b:EnableMouse(not hide) end
     end
+    -- The whole HUD: solid under the mouse and while one of its menus is open, so it stays readable and usable.
+    if frame.SetAlpha then frame:SetAlpha((hudHovered or menuOpen) and 1 or Setting("hudAlpha")) end
 end
 
 local function SetHudHovered(on)

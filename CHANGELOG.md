@@ -4,6 +4,11 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.29.0]
+
+### Added
+- HUD opacity: the new setting "HUD opacity" (40% to 100%, default 100%) lets the game show through the HUD. It turns fully opaque while the mouse is over it or one of its menus is open.
+
 ## [0.28.0]
 
 ### Added
