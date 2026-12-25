@@ -1,0 +1,85 @@
+name: Release train
+
+# Once a day the oldest release waiting on `beta` moves to `main` and is published (scripts/release_train.py).
+# Pause: gh workflow disable release-train.yml    Extra release: gh workflow run release-train.yml
+on:
+  schedule:
+    - cron: '17 15 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Only test the next release, publish nothing'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: release-train
+
+jobs:
+  depart:
+    name: Release the next version
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Find the next release
+        id: next
+        run: |
+          if ! git rev-parse -q --verify origin/beta > /dev/null; then
+            echo "::notice::There is no branch beta, nothing to release."
+            exit 0
+          fi
+          python3 scripts/release_train.py status | tee -a "$GITHUB_STEP_SUMMARY" || true
+          next=$(python3 scripts/release_train.py next)
+          if [ -z "$next" ]; then
+            # Fails on purpose: GitHub mails a failed scheduled run, and an empty stack needs attention.
+            echo "::error::The stack on beta is empty, no release today."
+            exit 1
+          fi
+          read -r commit version <<< "$next"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Test exactly that commit
+        if: steps.next.outputs.commit
+        env:
+          COMMIT: ${{ steps.next.outputs.commit }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/next" "$COMMIT"
+          cd "$RUNNER_TEMP/next"
+          for t in tests/test_*.py; do echo "==> $t"; uv run "$t"; done
+          python3 tests/check_changelog.py
+      - name: Move main, tag and publish
+        if: steps.next.outputs.commit && !inputs.dry_run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.next.outputs.commit }}
+          TAG: v${{ steps.next.outputs.version }}
+        run: |
+          # Without force: fails when main moved meanwhile. Atomic: never a new main without its tag.
+          git push --atomic origin "$COMMIT:refs/heads/main" "$COMMIT:refs/tags/$TAG"
+          # Pushes with this token start no workflows, so the release is started here.
+          gh workflow run release.yml --ref "$TAG"
+          run_id=""
+          for _ in {1..12}; do
+            sleep 5
+            run_id=$(gh run list --workflow release.yml --branch "$TAG" --event workflow_dispatch \
+              --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+            [ -n "$run_id" ] && break
+          done
+          if [ -z "$run_id" ]; then
+            echo "::error::The release run of $TAG did not appear."
+            exit 1
+          fi
+          gh run watch "$run_id" --exit-status --interval 10
+          echo "::notice::Released $TAG"

@@ -170,7 +170,9 @@ just debug-report --json --last 500       # machine-readable
 
 ## Releases
 
-Releases are automated via GitHub Actions. Raise `## Version:` in `GoldPerHour.toc`, add a matching `## [<version>] - YYYY-MM-DD` section to `CHANGELOG.md`, and push to `main`:
+Finished work waits on the branch `beta` and one release leaves per day. A release is closed by the commit that raises `## Version:` in `GoldPerHour.toc` and adds a matching `## [<version>]` section to `CHANGELOG.md`; commits after the last such commit stay on `beta`. `.github/workflows/release-train.yml` tests the oldest waiting release, fast-forwards `main` to it, tags it and starts `release.yml`. `just stack` lists what is waiting.
+
+Urgent fixes and changes to `.github/workflows` go to `main` directly, then `beta` is rebased onto `main`. For a new version pushed to `main`:
 
 1. CI runs the `tests/test_*.py` suites, `stylua --check` and the changelog check, builds the zip with the [BigWigs packager](https://github.com/BigWigsMods/packager), and checks it via `tests/check_package.py`.
 2. If the version has no tag yet, CI creates `v<version>` and triggers `release.yml`.

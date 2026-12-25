@@ -22,3 +22,8 @@ fmt:
 # Read the debug log the addon wrote (turn it on with /gph debug on, then /reload): e.g. just debug-report --errors
 debug-report *args:
     uv run scripts/debug_report.py {{args}}
+
+# The releases waiting on beta: one leaves per day (.github/workflows/release-train.yml)
+stack:
+    git fetch -q origin
+    python3 scripts/release_train.py status

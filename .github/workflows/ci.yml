@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, beta]
   pull_request:
 
 permissions:
@@ -17,6 +17,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@v10.3.3
       - uses: actions/setup-python@v6
         with:
@@ -26,6 +28,9 @@ jobs:
           for t in tests/test_*.py; do echo "==> $t"; uv run "$t"; done
       - name: Check that the changelog covers this version
         run: python3 tests/check_changelog.py
+      - name: Check every release in the stack
+        if: github.ref == 'refs/heads/beta'
+        run: python3 scripts/release_train.py check
       - name: Check formatting
         uses: JohnnyMorganz/stylua-action@v4
         with:
