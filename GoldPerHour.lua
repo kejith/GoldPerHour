@@ -70,6 +70,7 @@ local DEFAULTS = {
     goalGoldPerHour = 0, -- gold per hour target of the session in gold (0 = off); the HUD tooltip shows the progress
     goalDailyGold = 0, -- gold per day goal in gold (0 = off); announced once when today's loot reaches it
     bagWarnSlots = 0, -- chat line (and drop alert sound) when the free bag slots fall to this number (0 = off)
+    autoSellJunk = false, -- sell all gray items when a merchant window opens (Shift skips it once)
     debugLog = false, -- record a debug log in a separate SavedVariables file (written on /reload and logout)
 }
 
@@ -3816,7 +3817,8 @@ end
 
 function handlers.MERCHANT_SHOW()
     MarkActivity()
-    ns.Ledger.SetContext("merchant", true)
+    ns.Ledger.SetContext("merchant", true) -- first: the sale below must be booked as vendor income
+    ns.Bags.SellJunk()
 end
 function handlers.MERCHANT_CLOSED()
     ns.Ledger.SetContext("merchant", false)

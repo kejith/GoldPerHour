@@ -1,6 +1,7 @@
 -- Bag summary: free slots in the general bags, the vendor value of gray (poor quality) items and the optional "bags
--- almost full" warning. Read-only: nothing here touches the loot crediting or the bag growth watches. The scan is
--- cached; BAG_UPDATE_DELAYED invalidates it.
+-- almost full" warning. Nothing here touches the loot crediting or the bag growth watches. The scan is cached;
+-- BAG_UPDATE_DELAYED invalidates it. The only thing that changes the bags is SellJunk (setting autoSellJunk, off by
+-- default), and it leaves the choice of the items to the client.
 local _, ns = ...
 
 local Bags = {}
@@ -184,4 +185,51 @@ end
 -- Test helper: forget the edge state and the cooldown.
 function Bags.ResetWarn()
     warnArmed, lastWarnAt = nil, nil
+end
+
+---------------------------------------------------------------------------
+-- Selling gray items at a merchant (setting autoSellJunk)
+---------------------------------------------------------------------------
+Bags.SELL_CHECK = 1 -- seconds between two looks at the bags while the client sells
+Bags.SELL_CHECKS = 10 -- looks before giving up on further sales
+local sellRun = 0 -- a newer merchant visit ends the reporting of the one before
+local sellFailSaid = false
+
+-- Reports what really left the bags: the client sells over several moments and may leave items it does not want to
+-- sell. Done once nothing changed between two looks (the first sale gets three looks to show up).
+local function ReportSale(run, before, last, checks)
+    if run ~= sellRun then return end
+    local now = Bags.Scan()
+    local sold = before.junkItems - now.junkItems
+    if checks < Bags.SELL_CHECKS and (now.junkItems ~= last or (sold <= 0 and checks < 3)) then
+        C_Timer.After(Bags.SELL_CHECK, function() ReportSale(run, before, now.junkItems, checks + 1) end)
+        return
+    end
+    ns.Debug("bag", "gray items: %d sold after %d looks, %d left", sold, checks, now.junkItems)
+    if sold > 0 then
+        ns.Print(ns.L.junkSold:format(sold, ns.Money(math.max(0, before.junkValue - now.junkValue))))
+    elseif not sellFailSaid then
+        sellFailSaid = true
+        ns.Print(ns.L.junkNotSold)
+    end
+end
+
+-- Called when a merchant window opens. Uses the client's own "sell all junk", which respects the bags the player took
+-- out of it; no item is ever picked here. Holding Shift skips it once. Returns whether a sale was started.
+function Bags.SellJunk()
+    if not ns.Setting("autoSellJunk") then return false end
+    if IsShiftKeyDown and IsShiftKeyDown() then return false end
+    local M = C_MerchantFrame
+    if not (M and M.SellAllJunkItems and M.GetNumJunkItems and C_Timer and C_Timer.After) then return false end
+    if M.IsSellAllJunkEnabled and not M.IsSellAllJunkEnabled() then return false end
+    local count = M.GetNumJunkItems()
+    if not Plain(count) or count <= 0 then return false end
+    local before = Bags.Scan()
+    if before.junkItems <= 0 then return false end
+    sellRun = sellRun + 1
+    local run = sellRun
+    local ok, err = pcall(M.SellAllJunkItems)
+    ns.Debug("bag", "sell gray items: client counts %d, bags hold %d, ok=%s %s", count, before.junkItems, ok, err or "")
+    C_Timer.After(Bags.SELL_CHECK, function() ReportSale(run, before, before.junkItems, 1) end)
+    return ok
 end

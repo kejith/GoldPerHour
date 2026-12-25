@@ -3724,6 +3724,11 @@ local function BuildSettingsBox(parent)
         function() return ns.Setting("runSummary") end,
         function(v) db.settings.runSummary = v end
     )
+    AddCheck(
+        "setAutoSellJunk",
+        function() return ns.Setting("autoSellJunk") end,
+        function(v) db.settings.autoSellJunk = v end
+    )
     AddCheck("setDebugLog", function() return ns.Setting("debugLog") end, function(v) db.settings.debugLog = v end)
     local debugFlushBtn = flatButton(sc, "ghost")
     debugFlushBtn:SetPoint("TOPLEFT", 14, y)

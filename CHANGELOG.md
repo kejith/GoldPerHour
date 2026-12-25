@@ -4,6 +4,11 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.30.0]
+
+### Added
+- Sell gray items at merchants: with the new setting (off by default) opening a merchant sells all gray items and prints the result, for example `Sold 12 gray items for 1g 40s`. It uses the game's own "sell all junk", so bags that you excluded from it stay untouched. Hold Shift while opening the merchant to skip it once.
+
 ## [0.29.0]
 
 ### Added
