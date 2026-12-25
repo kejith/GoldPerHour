@@ -3975,6 +3975,8 @@ function ns.HudMenuEntries()
     end
     entries[#entries + 1] =
         { text = L.tabSettings, separator = true, onClick = function() ns.Stats.Show("settings") end }
+    entries[#entries + 1] =
+        { text = L.feedback .. "...", tip = L.feedbackTip, onClick = function() ns.Feedback.Show() end }
     return entries
 end
 
@@ -4560,6 +4562,8 @@ SlashCmdList.GOLDPERHOUR = function(msg)
         Print(Setting("hudLocked") and L.hudLocked or L.hudUnlocked)
     elseif cmd == "stats" then
         ns.Stats.Toggle()
+    elseif cmd == "feedback" then
+        ns.Feedback.Show()
     elseif cmd == "rates" or cmd == "perhour" then
         ns.Stats.Show("rates")
     elseif cmd == "xp" or cmd == "honor" or cmd == "rep" then

@@ -60,6 +60,7 @@ Shift-clicking any item row in the dashboard or tracker inserts its item link in
 | `/gph resetglobal` | Reset the always-on Global tracker for the current character |
 | `/gph show`, `/gph hide`, `/gph lock` | Show, hide, or lock/unlock the compact HUD |
 | `/gph stats` | Open or close the in-game dashboard |
+| `/gph feedback` | Show the links for feedback (GitHub issue or CurseForge comment) to copy, also in the HUD menu and the dashboard title bar |
 | `/gph tod` | Open the dashboard on the Loot tab's Daytime view (gold/h per time of day and weekday) |
 | `/gph tracker [show\|hide\|clear]` | Toggle, open, hide, or clear the optional RuneLite-style Mob Loot Tracker window |
 | `/gph mobs` | Open the dashboard directly on the Loot Tracker mob history sub-tab |

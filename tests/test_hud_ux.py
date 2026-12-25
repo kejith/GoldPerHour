@@ -171,7 +171,7 @@ def test_hud_menu_entries_do_what_the_icons_did():
     lua.execute("popups = {}; StaticPopup_Show = function(name) popups[#popups + 1] = name end")
     assert menu_texts(lua) == [
         "Display & Filter...", "Loot Tracker", "Dashboard", "End & reset session...",
-        "Headline metric", "Gold", "Experience (XP)", "Honor", "Reputation", "Cash", "Settings",
+        "Headline metric", "Gold", "Experience (XP)", "Honor", "Reputation", "Cash", "Settings", "Feedback...",
     ]
     open_hud_menu(lua)
     assert menu_shown(lua) and ns.ui.menu.active is True

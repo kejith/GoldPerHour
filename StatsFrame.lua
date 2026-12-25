@@ -4546,9 +4546,15 @@ local function BuildFrame()
     end)
     close:SetScript("OnClick", function() frame:Hide() end)
 
+    Stats.feedbackButton = flatButton(frame, "ghost")
+    Stats.feedbackButton:SetSize(96, 22)
+    Stats.feedbackButton:SetPoint("RIGHT", close, "LEFT", -6, 0)
+    Stats.feedbackButton.label:SetText(L.feedback)
+    Stats.feedbackButton:SetScript("OnClick", function() ns.Feedback.Show() end)
+
     titleSub = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     titleSub:SetPoint("LEFT", titleFS, "RIGHT", 12, 0)
-    titleSub:SetPoint("RIGHT", close, "LEFT", -10, 0)
+    titleSub:SetPoint("RIGHT", Stats.feedbackButton, "LEFT", -10, 0)
     titleSub:SetJustifyH("RIGHT")
     titleSub:SetWordWrap(false)
     titleSub:SetTextColor(THEME.muted[1], THEME.muted[2], THEME.muted[3])
@@ -4995,6 +5001,7 @@ function Stats.ApplyLanguage()
     if Stats.searchPlaceholder then Stats.searchPlaceholder:SetText(L.searchPlaceholder) end
     if runsBar and runsBar.exportBtn then runsBar.exportBtn.label:SetText(L.exportBtn) end
     if footExport then footExport.label:SetText(L.exportBtn) end
+    if Stats.feedbackButton then Stats.feedbackButton.label:SetText(L.feedback) end
     Stats.RefreshIfShown(true)
 end
 

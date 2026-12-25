@@ -1,0 +1,30 @@
+name: Feedback
+description: Report a bug, suggest something or ask a question about the addon.
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is it?
+      options:
+        - Bug
+        - Idea
+        - Question
+    validations:
+      required: true
+  - type: textarea
+    id: message
+    attributes:
+      label: Your feedback
+      description: English or German. For a bug, what did you do, what happened and what did you expect?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Addon version
+      description: Filled in by the link from /gph feedback.
+  - type: input
+    id: client
+    attributes:
+      label: Game client
+      description: Language, game version and build, filled in by the same link.

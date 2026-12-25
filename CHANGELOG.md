@@ -4,6 +4,11 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.24.2] - 2026-12-25
+
+### Added
+- Feedback button: "Feedback" in the dashboard title bar, "Feedback..." in the HUD menu and `/gph feedback` show links to copy, for a GitHub issue or a CurseForge comment. The GitHub link fills in the addon version, client language and game build, nothing about your character.
+
 ## [0.24.1] - 2026-12-25
 
 ### Added
