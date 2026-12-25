@@ -4,6 +4,11 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.31.0]
+
+### Added
+- Age of the auction prices: the HUD tooltip, the settings page and `/gph sources` show how old your newest auction data is, for example `5h old (Auctionator)`. When it is older than 24 hours, a chat line after login or at the start of a session recommends visiting an auction house and running a full scan (at most every 4 hours). The new setting "Warn about old auction prices" (on by default) turns the chat line off.
+
 ## [0.30.0]
 
 ### Added

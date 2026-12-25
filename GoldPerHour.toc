@@ -9,7 +9,7 @@
 ## Notes-ruRU: Золото в час, постоянная история добычи, учет аукциона и капитала учетной записи
 ## Notes-ptBR: Ouro por hora, histórico de saque sempre ativo, casa de leilões e rastreador de riqueza da conta
 ## Author: Kejith
-## Version: 0.30.0
+## Version: 0.31.0
 ## IconTexture: Interface\Icons\INV_Misc_Coin_01
 ## AddonCompartmentFunc: GoldPerHour_OnAddonCompartmentClick
 ## AddonCompartmentFuncOnEnter: GoldPerHour_OnAddonCompartmentEnter
@@ -29,6 +29,7 @@ Locales.lua
 Debug.lua
 Categories.lua
 Valuation.lua
+PriceAge.lua
 Bags.lua
 Report.lua
 Summary.lua

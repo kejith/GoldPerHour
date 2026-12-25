@@ -453,6 +453,15 @@ local function QueryAux(link, itemID, now)
     }
 end
 
+-- Seconds since Auctioneer's last scan, nil when it does not say.
+function ns.AuctioneerScanAge(now)
+    local scan = type(AucAdvanced) == "table" and AucAdvanced.Scan
+    if type(scan) ~= "table" or type(scan.GetScanStats) ~= "function" then return nil end
+    local ok, stats = pcall(scan.GetScanStats)
+    if not ok or type(stats) ~= "table" then return nil end
+    return NormalizeAge(stats.endTime or stats.startTime or stats.timestamp, now)
+end
+
 local function QueryAuctioneer(link, _, now)
     if type(AucAdvanced) ~= "table" then return nil end
     local price
@@ -469,17 +478,10 @@ local function QueryAuctioneer(link, _, now)
     end
     if not price then return nil end
 
-    local age
-    if type(AucAdvanced.Scan) == "table" and type(AucAdvanced.Scan.GetScanStats) == "function" then
-        local ok, stats = pcall(AucAdvanced.Scan.GetScanStats)
-        if ok and type(stats) == "table" then
-            age = NormalizeAge(stats.endTime or stats.startTime or stats.timestamp, now)
-        end
-    end
     return {
         source = "auctioneer",
         price = price,
-        age = age,
+        age = ns.AuctioneerScanAge(now),
         kind = "realm",
         priority = SOURCE_PRIORITY.auctioneer,
     }
@@ -521,6 +523,7 @@ local function WTFSyncStore()
     end
     return chk.ok and s or nil
 end
+ns.WTFSyncStore = WTFSyncStore
 
 local function QueryWTF(_, itemID, now)
     if not itemID then return nil end
