@@ -51,6 +51,7 @@ local DEFAULTS = {
     afkAutoPause = true, -- auto-pause active session on AFK (and optional idle timeout)
     idlePauseMinutes = 0, -- optional idle minutes before auto-pause (0 = AFK flag only)
     announceReset = false, -- announce ResetInstances() to party/raid
+    runSummary = true, -- print a chat summary when a dungeon or raid run ends
     trackAlways = true, -- always record loot, cashflow, AH, XP, honor, rep & runs in the background
     showHudGold = true, -- show Gold loot category bars on the compact HUD
     showHudXp = true, -- show XP/h bar on the compact HUD while leveling or earning XP

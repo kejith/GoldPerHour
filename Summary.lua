@@ -8,6 +8,7 @@ ns.Summary = Summary
 Summary.MIN_ELAPSED = 60 -- seconds before a rate says anything
 Summary.MIN_COMPARE = 300 -- seconds of a session before it is compared (and counts for the average)
 Summary.MIN_SESSIONS = 3 -- earlier sessions needed for a comparison
+Summary.MIN_RUNS = 2 -- earlier runs of the same instance needed for a comparison
 
 local function Num(v) return type(v) == "number" and v == v and v or 0 end
 
@@ -52,6 +53,32 @@ function Summary.Session(entry, history)
     return out
 end
 
+-- Figures of a finished run against the earlier runs of the same instance and difficulty.
+function Summary.Run(run, runs)
+    if type(run) ~= "table" then return nil end
+    local gold, elapsed = Num(run.total), Num(run.elapsed)
+    if gold <= 0 or elapsed < Summary.MIN_ELAPSED then return nil end
+    local earlier = {}
+    for _, r in ipairs(type(runs) == "table" and runs or {}) do
+        if
+            type(r) == "table"
+            and r ~= run
+            and r.instanceID == run.instanceID
+            and (r.difficulty or "") == (run.difficulty or "")
+            and Num(r.elapsed) >= Summary.MIN_ELAPSED
+        then
+            earlier[#earlier + 1] = { gold = Num(r.total), elapsed = r.elapsed }
+        end
+    end
+    return {
+        instance = run.instance or "?",
+        gold = gold,
+        elapsed = elapsed,
+        gph = gold / elapsed * 3600,
+        compare = Summary.Compare(gold, elapsed, earlier, Summary.MIN_RUNS),
+    }
+end
+
 local function Signed(pct) return (pct >= 0 and "+" or "") .. pct .. "%" end
 
 function Summary.SessionText(s)
@@ -66,4 +93,23 @@ end
 function Summary.PrintSession(entry, history)
     local s = Summary.Session(entry, history)
     if s then ns.Print(Summary.SessionText(s)) end
+end
+
+function Summary.RunText(s)
+    local L = ns.L
+    local text = L.summaryRun:format(s.instance, ns.Money(s.gold), ns.Report.Hours(s.elapsed), ns.Money(s.gph) .. "/h")
+    local c = s.compare
+    if not c then return text end
+    return text
+        .. " "
+        .. (c.best and L.summaryRunBest:format(c.count + 1) or L.summaryRunAverage:format(Signed(c.pct), c.count))
+end
+
+-- Called when the player just left an instance. A ghost on the way back to its corpse has not finished the run.
+function Summary.PrintRun(run, runs)
+    if not ns.Setting("runSummary") then return end
+    local dead = UnitIsDeadOrGhost and UnitIsDeadOrGhost("player")
+    if ns.IsSecret(dead) or dead then return end
+    local s = Summary.Run(run, runs)
+    if s then ns.Print(Summary.RunText(s)) end
 end

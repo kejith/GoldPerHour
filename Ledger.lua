@@ -645,7 +645,7 @@ local function FinalizeRun(endedTs)
         end
     end
 
-    PushRing(db.runs, {
+    local finished = {
         started = run.started,
         ended = ended,
         elapsed = elapsed,
@@ -661,7 +661,10 @@ local function FinalizeRun(endedTs)
         rollsWon = run.rollsWon or 0,
         items = itemList,
         itemsTrimmed = trimmed > 0 and trimmed or nil,
-    }, MAX_RUNS)
+    }
+    PushRing(db.runs, finished, MAX_RUNS)
+    -- An explicit end time means that the run ended earlier (logout inside, other character): nothing to announce now.
+    if not endedTs then ns.Summary.PrintRun(finished, db.runs) end
 end
 
 function Ledger.CheckInstance()

@@ -4,6 +4,11 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.26.0]
+
+### Added
+- Leaving a dungeon or raid prints a summary of the run in chat, for example `Deadmines: 3g 20s in 24m, 8g/h (+12% against your average of 5 runs)`. It compares with your earlier runs of the same instance and difficulty. The new setting "Chat summary after a dungeon or raid" (on by default) turns it off.
+
 ## [0.25.0]
 
 ### Added
