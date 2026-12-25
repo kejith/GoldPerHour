@@ -3,3 +3,4 @@ __pycache__/
 *.zip
 .release/
 .release-changelog.md
+build/

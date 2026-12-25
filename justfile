@@ -27,3 +27,14 @@ debug-report *args:
 stack:
     git fetch -q origin
     python3 scripts/release_train.py status
+
+# Renew the banner and the pictures of the CurseForge page (needs build/gameart)
+store:
+    uv run scripts/store_images.py
+
+# What has to be updated by hand on CurseForge since the last release
+store-status:
+    @uv run scripts/store_images.py --check
+    @last=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true); \
+    if [ -z "$last" ]; then echo "no release yet: upload everything in docs/store and paste docs/curseforge-description.md"; \
+    else echo "since $last:"; git diff --name-status "$last" -- docs/store docs/curseforge-description.md; fi
