@@ -4042,6 +4042,17 @@ local function BuildSettingsBox(parent)
     )
 
     AddCycler(
+        "setHudAlpha",
+        { 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1 },
+        function() return ns.Setting("hudAlpha") end,
+        function(v) db.settings.hudAlpha = v end,
+        function(v) return ("%d%%"):format(math.floor(v * 100 + 0.5)) end,
+        "tipHudAlpha",
+        nil,
+        true
+    )
+
+    AddCycler(
         "setStatsScale",
         { 0.8, 0.9, 1, 1.1, 1.2, 1.3, 1.4 },
         function() return Stats.GetScale() end,
