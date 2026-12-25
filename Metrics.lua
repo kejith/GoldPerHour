@@ -1516,6 +1516,20 @@ local function GoalLine(label, current, goal, fmt)
     }
 end
 
+local GOAL_ETA_MAX = 86400 -- a goal further away than this gets no estimate
+
+-- Time left until the daily goal at the current rate, e.g. "~35m". Nil while nothing can be said: goal reached, session
+-- not running, no current rate yet (under 2 minutes of data), nothing looted lately or more than a day to go.
+function Metrics.DailyGoalEta(today, goal)
+    if not today or today >= goal or not (ns.IsSessionRunning and ns.IsSessionRunning()) then return nil end
+    local rate = Metrics.RollingRate("gold")
+    if not rate or rate <= 0 then return nil end
+    local seconds = (goal - today) / rate * 3600
+    if seconds > GOAL_ETA_MAX then return nil end
+    local text = Metrics.FormatETA(seconds)
+    return seconds < 60 and text or ("~" .. text)
+end
+
 -- Goal progress rows for the HUD tooltip: {} when no goal is set, else { { label, text, reached, pct }, ... }.
 function Metrics.GoalLines()
     local lines = {}
@@ -1531,7 +1545,10 @@ function Metrics.GoalLines()
     end
     if dailyGoal > 0 then
         local today = ns.Ledger.TodayTotals()
-        lines[#lines + 1] = GoalLine(ns.L.goalDailyLabel, today, dailyGoal * 10000, GoldShort)
+        local row = GoalLine(ns.L.goalDailyLabel, today, dailyGoal * 10000, GoldShort)
+        local eta = Metrics.DailyGoalEta(today, dailyGoal * 10000)
+        if eta then row.text = row.text .. " · " .. eta end
+        lines[#lines + 1] = row
     end
     return lines
 end

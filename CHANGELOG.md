@@ -4,6 +4,11 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-25
+
+### Added
+- The daily gold goal shows the time left at your current rate, for example `62g of 100g (62%) · ~35m`, in the HUD tooltip and in `/gph status`. It uses the rate of the last 10 active minutes and appears while a session runs, after 2 minutes of data. Goals more than a day away get no estimate.
+
 ## [0.23.0] - 2026-12-22
 
 ### Changed
