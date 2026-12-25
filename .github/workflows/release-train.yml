@@ -1,6 +1,7 @@
 name: Release train
 
 # Once a day the oldest release waiting on `beta` moves to `main` and is published (scripts/release_train.py).
+# It waits a day when a release already went out today.
 # Pause: gh workflow disable release-train.yml    Extra release: gh workflow run release-train.yml
 on:
   schedule:
@@ -35,9 +36,17 @@ jobs:
           python-version: "3.12"
       - name: Find the next release
         id: next
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if ! git rev-parse -q --verify origin/beta > /dev/null; then
             echo "::notice::There is no branch beta, nothing to release."
+            exit 0
+          fi
+          # An urgent fix that went out today through main takes the place of today's release.
+          published=$(gh release list --limit 1 --json publishedAt --jq '.[0].publishedAt // ""')
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "${published%%T*}" = "$(date -u +%F)" ]; then
+            echo "::notice::There was a release today already, the stack waits until tomorrow."
             exit 0
           fi
           python3 scripts/release_train.py status | tee -a "$GITHUB_STEP_SUMMARY" || true
