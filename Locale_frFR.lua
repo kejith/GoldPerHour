@@ -608,6 +608,7 @@ ns.translations.frFR = {
     summaryRun = "%s : %s en %s, %s",
     summaryRunAverage = "(%s par rapport à votre moyenne sur %d runs)",
     summaryRunBest = "(votre meilleur sur %d runs)",
+    ttZoneAverage = "Cette zone, %d derniers jours",
     editingArchived = "aucune session active : modification de la session archivée #%d",
     categoryList = "catégories de session : %s",
     categoryUnknown = "catégorie inconnue '%s'. Valides : %s",

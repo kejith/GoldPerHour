@@ -1454,6 +1454,7 @@ local function FillTooltip()
     if ns.Metrics then
         ns.Metrics.AddRateToTooltip(GameTooltip, "gold", "session")
         ns.Metrics.AddGoalsToTooltip(GameTooltip)
+        ns.Summary.AddZoneToTooltip(GameTooltip)
     end
 
     if tooltip.category then

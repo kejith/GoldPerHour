@@ -1,5 +1,5 @@
 -- One-line chat summaries: how a finished session or dungeon run went compared to the earlier ones. The figures are
--- pure functions over the saved history; only the Print* functions talk to the chat.
+-- pure functions over the saved history; only the Print* functions talk to the chat. Also the average of the current zone.
 local _, ns = ...
 
 local Summary = {}
@@ -112,4 +112,45 @@ function Summary.PrintRun(run, runs)
     if ns.IsSecret(dead) or dead then return end
     local s = Summary.Run(run, runs)
     if s then ns.Print(Summary.RunText(s)) end
+end
+
+Summary.ZONE_DAYS = 30 -- days before today that the zone average covers
+Summary.ZONE_MIN = 1800 -- seconds of recorded time a zone needs for an average
+
+-- Average gold per hour (copper) of a zone over the daily data from firstKey up to, but without, todayKey; nil with too
+-- little time.
+function Summary.ZoneAverage(daily, zone, firstKey, todayKey)
+    local gold, seconds = 0, 0
+    for key, day in pairs(type(daily) == "table" and daily or {}) do
+        if type(key) == "string" and key >= firstKey and key < todayKey and type(day) == "table" then
+            local z = type(day.zones) == "table" and day.zones[zone]
+            if type(z) == "table" then
+                gold, seconds = gold + Num(z.v), seconds + Num(z.t)
+            end
+        end
+    end
+    if seconds < Summary.ZONE_MIN then return nil end
+    return gold / seconds * 3600
+end
+
+-- The average of the zone the player is in. Past days do not change, so one scan per zone and day is enough (the HUD
+-- tooltip asks twice a second).
+local zoneCache = {}
+function Summary.CurrentZoneAverage()
+    local zone = ns.Where()
+    if not ns.db or not zone or zone == "" or zone == "?" then return nil end
+    local today = ns.Ledger.DayKey()
+    if zoneCache.zone ~= zone or zoneCache.day ~= today or zoneCache.daily ~= ns.db.daily then
+        local first = ns.Ledger.DayKey(time() - Summary.ZONE_DAYS * 86400)
+        zoneCache.zone, zoneCache.day, zoneCache.daily = zone, today, ns.db.daily
+        zoneCache.gph = Summary.ZoneAverage(ns.db.daily, zone, first, today)
+    end
+    return zoneCache.gph
+end
+
+function Summary.AddZoneToTooltip(tip)
+    local gph = Summary.CurrentZoneAverage()
+    if not gph then return end
+    local text = ns.Metrics.FormatAmount("gold", gph) .. "/h"
+    tip:AddDoubleLine(ns.L.ttZoneAverage:format(Summary.ZONE_DAYS), text, 0.85, 0.85, 0.85, 1, 1, 1)
 end
