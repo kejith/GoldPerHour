@@ -70,6 +70,7 @@ local DEFAULTS = {
     goalGoldPerHour = 0, -- gold per hour target of the session in gold (0 = off); the HUD tooltip shows the progress
     goalDailyGold = 0, -- gold per day goal in gold (0 = off); announced once when today's loot reaches it
     bagWarnSlots = 0, -- chat line (and drop alert sound) when the free bag slots fall to this number (0 = off)
+    priceAgeWarn = true, -- chat line at login and session start when the auction data is older than 24 hours
     autoSellJunk = false, -- sell all gray items when a merchant window opens (Shift skips it once)
     debugLog = false, -- record a debug log in a separate SavedVariables file (written on /reload and logout)
 }
@@ -1605,10 +1606,11 @@ local function FillTooltip()
     )
 
     GameTooltip:AddLine(" ")
-    -- The price source is on the settings page; here only the problem that every item counts at vendor price.
+    -- The price source is on the settings page; here only its age, or that every item counts at vendor price.
     if Setting("priceSource") ~= "vendor" then
         local detected = ns.DetectedPriceSources and ns.DetectedPriceSources() or {}
         if #detected == 0 then GameTooltip:AddDoubleLine(L.prices, L.pricesNone, 0.6, 0.6, 0.6, 1, 0.3, 0.3) end
+        ns.PriceAge.AddToTooltip(GameTooltip)
     end
     local sExp = db.session and db.session.expenses or 0
     if HasSession() and sExp > 0 then
@@ -2425,6 +2427,7 @@ Start = function(reason)
     SyncHudUpdater()
     Sample()
     Refresh()
+    ns.PriceAge.CheckWarn()
 end
 
 Stop = function(isAfkAuto, reason)
@@ -3487,6 +3490,7 @@ function handlers.PLAYER_ENTERING_WORLD(_, isReloadingUi)
         Start("reload-resume")
         Print(L.resumed)
     end
+    ns.PriceAge.OnLogin()
     SyncHudUpdater()
     Refresh()
 end
@@ -4597,6 +4601,11 @@ SlashCmdList.GOLDPERHOUR = function(msg)
                 names[#names + 1] = s.name
             end
             Print(L.priceSourcesActive:format(table.concat(names, ", ")))
+            local status = ns.PriceAge.Get()
+            if status then
+                local hint = ns.PriceAge.IsOld(status) and (". " .. ns.PriceAge.Hint(status)) or ""
+                Print(L.priceAgeLabel .. ": " .. ns.PriceAge.Text(status) .. hint)
+            end
         end
     elseif cmd == "overrides" then
         local sub = (arg or ""):lower()

@@ -3725,6 +3725,11 @@ local function BuildSettingsBox(parent)
         function(v) db.settings.runSummary = v end
     )
     AddCheck(
+        "setPriceAgeWarn",
+        function() return ns.Setting("priceAgeWarn") end,
+        function(v) db.settings.priceAgeWarn = v end
+    )
+    AddCheck(
         "setAutoSellJunk",
         function() return ns.Setting("autoSellJunk") end,
         function(v) db.settings.autoSellJunk = v end
@@ -4112,7 +4117,13 @@ local function BuildSettingsBox(parent)
             for _, s in ipairs(detected) do
                 names[#names + 1] = s.name
             end
-            statusPrices:SetText(ColorText("8ec07c", ns.L.priceSourcesActive:format(table.concat(names, ", "))))
+            local text = ColorText("8ec07c", ns.L.priceSourcesActive:format(table.concat(names, ", ")))
+            local status = ns.PriceAge.Get()
+            if status then
+                local color = ns.PriceAge.IsOld(status) and "f05454" or "8ec07c"
+                text = text .. ColorText(color, "  ·  " .. ns.PriceAge.Text(status))
+            end
+            statusPrices:SetText(text)
         else
             statusPrices:SetText(ColorText("f05454", ns.L.priceSourcesNone))
         end
