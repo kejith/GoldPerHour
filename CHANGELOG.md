@@ -4,10 +4,16 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.25.0]
+
+### Added
+- Ending a session prints a summary in chat, for example `Session: 42g in 1h 10m, 36g/h (+12% against your average)`, or says that it was your best session so far. It works for `/gph reset`, the HUD menu and the desktop app. The comparison needs a session of at least 5 minutes and 3 earlier ones.
+
 ## [0.24.2] - 2026-12-25
 
 ### Added
 - Feedback button: "Feedback" in the dashboard title bar, "Feedback..." in the HUD menu and `/gph feedback` show links to copy, for a GitHub issue or a CurseForge comment. The GitHub link fills in the addon version, client language and game build, nothing about your character.
+
 
 ## [0.24.1] - 2026-12-25
 

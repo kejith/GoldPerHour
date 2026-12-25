@@ -1,0 +1,69 @@
+-- One-line chat summaries: how a finished session or dungeon run went compared to the earlier ones. The figures are
+-- pure functions over the saved history; only the Print* functions talk to the chat.
+local _, ns = ...
+
+local Summary = {}
+ns.Summary = Summary
+
+Summary.MIN_ELAPSED = 60 -- seconds before a rate says anything
+Summary.MIN_COMPARE = 300 -- seconds of a session before it is compared (and counts for the average)
+Summary.MIN_SESSIONS = 3 -- earlier sessions needed for a comparison
+
+local function Num(v) return type(v) == "number" and v == v and v or 0 end
+
+local function SessionGold(entry)
+    local gold = 0
+    for _, v in pairs(type(entry.gold) == "table" and entry.gold or {}) do
+        gold = gold + Num(v)
+    end
+    return gold
+end
+
+-- Compares gold and seconds with a list of { gold, elapsed }: percent against the weighted average, and whether the
+-- rate beats every one of them. Nil with fewer than minCount entries or without any gold in them.
+function Summary.Compare(gold, elapsed, earlier, minCount)
+    if #earlier < minCount then return nil end
+    local sumGold, sumTime, best = 0, 0, 0
+    for _, e in ipairs(earlier) do
+        sumGold, sumTime = sumGold + e.gold, sumTime + e.elapsed
+        best = math.max(best, e.gold / e.elapsed)
+    end
+    if sumGold <= 0 then return nil end
+    local rate, avg = gold / elapsed, sumGold / sumTime
+    local pct = (rate / avg - 1) * 100
+    return { pct = math.floor(pct + 0.5), best = rate > best, count = #earlier }
+end
+
+-- Figures of an archived session against the other ones of the history; nil when there is nothing worth a line.
+function Summary.Session(entry, history)
+    if type(entry) ~= "table" then return nil end
+    local gold, elapsed = SessionGold(entry), Num(entry.elapsed)
+    if gold <= 0 or elapsed < Summary.MIN_ELAPSED then return nil end
+    local out = { gold = gold, elapsed = elapsed, gph = gold / elapsed * 3600 }
+    if elapsed >= Summary.MIN_COMPARE then
+        local earlier = {}
+        for _, h in ipairs(type(history) == "table" and history or {}) do
+            if type(h) == "table" and h ~= entry and Num(h.elapsed) >= Summary.MIN_COMPARE then
+                earlier[#earlier + 1] = { gold = SessionGold(h), elapsed = h.elapsed }
+            end
+        end
+        out.compare = Summary.Compare(gold, elapsed, earlier, Summary.MIN_SESSIONS)
+    end
+    return out
+end
+
+local function Signed(pct) return (pct >= 0 and "+" or "") .. pct .. "%" end
+
+function Summary.SessionText(s)
+    local L = ns.L
+    local text = L.summarySession:format(ns.Money(s.gold), ns.Report.Hours(s.elapsed), ns.Money(s.gph) .. "/h")
+    local c = s.compare
+    if not c then return text end
+    return text .. " " .. (c.best and L.summaryBest or L.summaryVsAverage:format(Signed(c.pct)))
+end
+
+-- Called with the entry that Reset() just archived.
+function Summary.PrintSession(entry, history)
+    local s = Summary.Session(entry, history)
+    if s then ns.Print(Summary.SessionText(s)) end
+end

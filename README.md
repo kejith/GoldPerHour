@@ -55,7 +55,7 @@ Shift-clicking any item row in the dashboard or tracker inserts its item link in
 | --- | --- |
 | `/gph` (or `/goldperhour`) | Show or hide the compact HUD |
 | `/gph start`, `/gph stop` | Start or pause the live session |
-| `/gph reset` | Archive the session to history and start over |
+| `/gph reset` | Archive the session to history, print its summary and start over |
 | `/gph name <text>`, `/gph cat <category>` | Name or categorize the active (or latest archived) session |
 | `/gph resetglobal` | Reset the always-on Global tracker for the current character |
 | `/gph show`, `/gph hide`, `/gph lock` | Show, hide, or lock/unlock the compact HUD |
@@ -109,6 +109,11 @@ The Overview tab's bottom button `Characters` (and back with `Sources`) shows on
 ## Chat report
 
 `/gph report [day|week|month]` (default `week`; also `today`) prints three chat lines built from the daily data (`db.daily`): the gold looted in the period, the active time and gold/h; the best day (date and gold) and how many days were active (not for `day`); and the same figures for the period before (`yesterday`, the 7 days before, the 30 days before) with the change of gold and of gold/h in percent, for example `gold +23%, gold/h +12%`. `week` and `month` are the last 7 and 30 days including today, like the dashboard filters. The current period is not over yet, so its gold total is usually lower than the full previous period; gold/h (gold divided by active time) is the fair comparison. A period without data prints one line, and an unknown argument prints the usage. The computation is `ns.Report.Build(days, period, { now, date })` in `Report.lua`; the date function is injectable, so tests run in any time zone.
+
+## Chat summaries
+
+- **Session:** ending a session (`/gph reset`, the HUD menu or the desktop app) prints its gold, time and gold/h, and how the gold/h compares with your earlier sessions: `Session: 42g in 1h 10m, 36g/h (+12% against your average)`, or "your best session so far". Only sessions of at least 5 minutes are compared, with at least 3 earlier ones; the average is weighted by time. Sessions under a minute or without gold print nothing.
+- **Code:** `Summary.lua`; the figures are pure functions (`ns.Summary.Session(entry, history)`).
 
 ## Time of day and weekday
 

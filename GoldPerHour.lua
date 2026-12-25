@@ -2552,6 +2552,7 @@ local function Reset()
     ns.autoPauseSaid = nil
     sessionGen = sessionGen + 1
     local archivedId = Archive()
+    if archivedId then ns.Summary.PrintSession(db.history[#db.history], db.history) end
     db.elapsed = 0
     db.session = NewSession()
     for _, category in ipairs(AllKnownCategories()) do
