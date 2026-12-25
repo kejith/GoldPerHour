@@ -4,6 +4,11 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.27.0]
+
+### Added
+- Instance limit warning: entering an instance prints a chat line when at most one more entry is left (5 per hour, 30 in 24 hours), for example `Instance limit: 4 of 5 this hour. One more entry is free. The next one frees up in 12m`. Entries of all your characters count. The new setting "Warn before the instance limit" (on by default) turns it off.
+
 ## [0.26.0]
 
 ### Added

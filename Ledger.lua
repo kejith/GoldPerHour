@@ -529,11 +529,12 @@ local function HasRecentLockout(instanceID, difficulty, charKey, nowTs)
     return false
 end
 
+-- Returns whether the entry counts as a new instance.
 local function RecordLockoutEnter(name, instanceID, difficulty, charKey, nowTs)
     if not db then return end
     db.lockouts = db.lockouts or {}
     PruneLockouts(nowTs)
-    if HasRecentLockout(instanceID, difficulty, charKey, nowTs) then return end
+    if HasRecentLockout(instanceID, difficulty, charKey, nowTs) then return false end
     db.lockouts[#db.lockouts + 1] = {
         instance = name or "?",
         instanceID = instanceID or 0,
@@ -542,6 +543,7 @@ local function RecordLockoutEnter(name, instanceID, difficulty, charKey, nowTs)
         entered = nowTs,
         left = nil,
     }
+    return true
 end
 
 local function StampLockoutExit(instanceID, charKey, endedTs)
@@ -587,6 +589,25 @@ function Ledger.GetLockoutStatus(nowTs)
         nextDayIn = nextDayIn,
         entries = list,
     }
+end
+
+-- The text of the instance limit warning, nil while more than WARN_LEFT entries are left in both windows.
+local WARN_LEFT = 1
+function Ledger.LockoutWarning(nowTs)
+    local lo = Ledger.GetLockoutStatus(nowTs)
+    local hourLeft, dayLeft = lo.hourlyLimit - lo.hourly, lo.dailyLimit - lo.daily
+    if hourLeft > WARN_LEFT and dayLeft > WARN_LEFT then return nil end
+    local L = ns.L
+    -- With both windows short the fuller one decides; the day window takes longer to free up.
+    local tightDay = dayLeft <= hourLeft
+    local left = math.max(0, tightDay and dayLeft or hourLeft)
+    local text = tightDay and L.lockoutWarnDay:format(lo.daily, lo.dailyLimit)
+        or L.lockoutWarnHour:format(lo.hourly, lo.hourlyLimit)
+    return text
+        .. " "
+        .. (left == 0 and L.lockoutWarnNone or L.lockoutWarnOne)
+        .. " "
+        .. L.lockoutWarnNext:format(ns.Metrics.FormatETA(tightDay and lo.nextDayIn or lo.nextHourIn))
 end
 
 function Ledger.ResetInstances()
@@ -690,7 +711,10 @@ function Ledger.CheckInstance()
         end
         local nowTs = time()
         ns.Debug("session", "instance enter: id %s, type %s, difficulty %s", instanceID, instanceType, difficultyName)
-        RecordLockoutEnter(name, instanceID, difficultyName, charKey, nowTs)
+        if RecordLockoutEnter(name, instanceID, difficultyName, charKey, nowTs) and ns.Setting("lockoutWarn") then
+            local warning = Ledger.LockoutWarning(nowTs)
+            if warning then ns.Print(warning) end
+        end
         db.activeRun = {
             started = nowTs,
             lastActivity = nowTs,

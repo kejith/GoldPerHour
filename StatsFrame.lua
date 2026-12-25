@@ -3715,6 +3715,11 @@ local function BuildSettingsBox(parent)
         function(v) db.settings.announceReset = v end
     )
     AddCheck(
+        "setLockoutWarn",
+        function() return ns.Setting("lockoutWarn") end,
+        function(v) db.settings.lockoutWarn = v end
+    )
+    AddCheck(
         "setRunSummary",
         function() return ns.Setting("runSummary") end,
         function(v) db.settings.runSummary = v end
