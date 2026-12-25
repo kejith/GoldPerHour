@@ -13,7 +13,7 @@ Addon for World of Warcraft: Forever (interface `16001`). Tracks **Gold, XP, Hon
 - **Always-on history, expenses & lockouts:** Records daily loot, per-mob drops & kill counts (with smart prefix/suffix mob grouping), XP, honor, reputation, farm zones, dungeon/raid runs, **5/hour & 30/24h instance lockout tracking** (with optional `/resetinstances` party/raid announce), **session expenses & Net Profit/h**, notable drops (with sound + visual toast alerts), AFK/idle auto-pause, auction house sales/purchases/pending payouts, cashflow, and account-wide wealth snapshots even when the live session timer is stopped.
 - **RuneLite-style Mob Loot Tracker:** Optional floating window (`/gph tracker`) with collapsible per-mob cards, item icon grid, coin tile, recent kills feed, name/item search and a cog menu (lock, opacity, item order, zone filter including a "No zone" entry), plus multi-corpse AoE loot attribution, backed by persistent history in the dashboard (`/gph mobs`).
 - **HUD & Integrations:** Supports HUD lock, hover auto-hide buttons, compact 1-line mode, optional Dark Stone HUD theme, Addon Compartment, optional draggable minimap button, LibDataBroker (`LDB`) feed, and Blizzard Settings integration. Key bindings (Options > Key Bindings > GoldPerHour) toggle the HUD, start/pause the session, and toggle the dashboard and loot tracker.
-- **Bilingual (EN / DE):** Follows the game client locale automatically, or can be switched live between English and German in Settings without `/reload`.
+- **Six languages:** English, German, Spanish (Spain and Latin America), French, Russian and Brazilian Portuguese. Follows the game client locale automatically, or can be switched live in Settings without `/reload`. Corrections from native speakers are welcome as [issues](https://github.com/kejith/GoldPerHour/issues).
 
 ## Installation
 
@@ -148,7 +148,7 @@ just check        # plus stylua --check and the changelog check (what CI runs)
 
 `--dump <file>` writes the state at the end of the main scenario as a SavedVariables file used as test fixture data by `wow-tools-forever` (`scripts/fixtures/goldperhour`).
 
-Texts live in `Locales.lua`. English is the default; additional locales only list translated keys.
+Texts live in `Locales.lua` (English, the default, and German) and in one `Locale_<locale>.lua` per other language. A new text needs a translation in all of them (`tests/test_languages.py`).
 
 ## Debug log
 

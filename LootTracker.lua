@@ -1197,6 +1197,14 @@ local GROUP_STOPWORDS = {
     schrecklicher = true,
     schreckliche = true,
 }
+-- The other languages list theirs in their locale file; mob names follow the client, not the addon setting.
+do
+    local locale = GetLocale()
+    if locale == "esMX" then locale = "esES" end
+    for _, word in ipairs(ns.mobAdjectives and ns.mobAdjectives[locale] or {}) do
+        GROUP_STOPWORDS[word] = true
+    end
+end
 
 local function SmartPrefix(name)
     if type(name) ~= "string" then return nil end

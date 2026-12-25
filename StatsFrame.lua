@@ -3979,10 +3979,10 @@ local function BuildSettingsBox(parent)
     end, function(v) return v == 0 and ns.L.optOff or ns.L.optBagSlots:format(v) end, "tipBagWarn", nil, true)
 
     ry = AddSection("secSystem", true, ry - 4)
-    AddCycler("setLanguage", { "auto", "en", "de" }, function() return ns.Setting("language") end, function(v)
+    AddCycler("setLanguage", ns.LANGUAGES, function() return ns.Setting("language") end, function(v)
         db.settings.language = v
         if ns.ApplyLanguage then ns.ApplyLanguage() end
-    end, function(v) return v == "en" and ns.L.langEn or v == "de" and ns.L.langDe or ns.L.langAuto end, nil, true)
+    end, function(v) return ns.L["lang" .. v:sub(1, 1):upper() .. v:sub(2)] or ns.L.langAuto end, nil, true)
 
     AddCycler(
         "setHudMetric",

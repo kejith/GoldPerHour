@@ -924,10 +924,10 @@ def test_login_does_not_resume():
 
 def test_locales():
     texts = {}
-    for locale in ("enUS", "deDE", "frFR"):
+    for locale in ("enUS", "deDE", "itIT"):
         lua = new_runtime(locale)
         texts[locale] = lua_to_py(load_addon(lua).L)
-    assert texts["frFR"] == texts["enUS"], "an unknown locale falls back to English"
+    assert texts["itIT"] == texts["enUS"], "an unknown locale falls back to English"
     assert texts["deDE"].keys() == texts["enUS"].keys(), (set(texts["enUS"]) ^ set(texts["deDE"]))
     assert texts["deDE"]["perHour"] == "pro Stunde" and texts["enUS"]["perHour"] == "per hour"
     for key, text in texts["enUS"].items():

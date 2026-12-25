@@ -56,26 +56,43 @@ local bankBase = nil
 local bankPending = nil
 
 -- Localized currency patterns derived from WoW's own GlobalStrings so parsing works in any client locale.
-local GOLD_PAT, SILVER_PAT, COPPER_PAT
+local GOLD_PATS, SILVER_PATS, COPPER_PATS
+
+local function AmountPatterns(fmt, fallback)
+    local pats = {}
+    for _, variant in ipairs(ns.FormatVariants(fmt)) do
+        pats[#pats + 1] = ns.FormatToPattern(variant, true)
+    end
+    if #pats == 0 then pats[1] = fallback end
+    return pats
+end
 
 local function InitPatterns()
-    GOLD_PAT = ns.FormatToPattern(_G.GOLD_AMOUNT, true) or "(%d+)%s*[Gg]old"
-    SILVER_PAT = ns.FormatToPattern(_G.SILVER_AMOUNT, true) or "(%d+)%s*[Ss]il[bv]er"
-    COPPER_PAT = ns.FormatToPattern(_G.COPPER_AMOUNT, true) or "(%d+)%s*[CKck][ou]p[pf]er"
+    GOLD_PATS = AmountPatterns(_G.GOLD_AMOUNT, "(%d+)%s*[Gg]old")
+    SILVER_PATS = AmountPatterns(_G.SILVER_AMOUNT, "(%d+)%s*[Ss]il[bv]er")
+    COPPER_PATS = AmountPatterns(_G.COPPER_AMOUNT, "(%d+)%s*[CKck][ou]p[pf]er")
+end
+
+local function Amount(text, pats)
+    for _, pat in ipairs(pats) do
+        local n = tonumber(text:match(pat))
+        if n then return n end
+    end
+    return 0
 end
 
 function Ledger.ParseMoneyText(text)
     if type(text) ~= "string" or ns.IsSecret(text) or text == "" then return 0 end
-    if not GOLD_PAT then InitPatterns() end
+    if not GOLD_PATS then InitPatterns() end
     -- Strip texture strings, parenthetical guild-bank deposits, and thousands separators inside numbers.
     local clean = text:gsub("|T.-|t", ""):gsub("%b()", "")
     local changed = 1
     while changed > 0 do
         clean, changed = clean:gsub("(%d)[,%.](%d%d%d)", "%1%2")
     end
-    local g = tonumber(clean:match(GOLD_PAT)) or 0
-    local s = tonumber(clean:match(SILVER_PAT)) or 0
-    local c = tonumber(clean:match(COPPER_PAT)) or 0
+    local g = Amount(clean, GOLD_PATS)
+    local s = Amount(clean, SILVER_PATS)
+    local c = Amount(clean, COPPER_PATS)
     return g * 10000 + s * 100 + c
 end
 

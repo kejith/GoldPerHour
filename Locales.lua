@@ -1,5 +1,6 @@
 -- Texts of the addon. English is the default; a locale only lists what it translates, everything else
--- falls back to English. To add a language, add a block for its GetLocale() code below.
+-- falls back to English. German is below; every other language has its own file, Locale_<GetLocale()>.lua,
+-- which the .toc loads before this one. A new language also needs an entry in ns.LANGUAGES and LOCALE_OF.
 local _, ns = ...
 
 local L = {
@@ -282,6 +283,10 @@ local L = {
     langAuto = "Automatic (game client)",
     langEn = "English",
     langDe = "Deutsch",
+    langEs = "Español",
+    langFr = "Français",
+    langRu = "Русский",
+    langPt = "Português",
     languageReload = "language changes after /reload",
     optOn = "On",
     optOff = "Off",
@@ -670,7 +675,8 @@ local L = {
     tipManageOverrides = "Opens a list of all items with their own price override, with the current AH quote next to it. Single overrides can be removed there.",
 }
 
-local translations = {
+local translations = ns.translations or {}
+local german = {
     deDE = {
         title = "Gold pro Stunde",
         herb = "Kräuterkunde",
@@ -951,6 +957,10 @@ local translations = {
         langAuto = "Automatisch (Spielclient)",
         langEn = "English",
         langDe = "Deutsch",
+        langEs = "Español",
+        langFr = "Français",
+        langRu = "Русский",
+        langPt = "Português",
         languageReload = "Die Sprache ändert sich nach /reload",
         optOn = "An",
         optOff = "Aus",
@@ -1339,19 +1349,26 @@ local translations = {
     },
 }
 
+translations.deDE = german.deDE
+
 -- The English texts stay as the base; a language overlays its own on top of them.
 local english = {}
 for key, text in pairs(L) do
     english[key] = text
 end
 
-local CHOICES = { auto = true, en = true, de = true }
-local LOCALE_OF = { en = "enUS", de = "deDE" }
+-- The values of the setting `language`, in the order the settings offer them.
+ns.LANGUAGES = { "auto", "en", "de", "es", "fr", "ru", "pt" }
+local LOCALE_OF = { en = "enUS", de = "deDE", es = "esES", fr = "frFR", ru = "ruRU", pt = "ptBR" }
+-- Clients that share the texts of another one.
+local SHARED = { esMX = "esES" }
 
--- choice: "auto" follows the game client, "en" and "de" force a language (the setting `language`).
+function ns.IsLanguage(choice) return choice == "auto" or LOCALE_OF[choice] ~= nil end
+
+-- choice: "auto" follows the game client, "en", "de", "es", ... force a language (the setting `language`).
 -- L is changed in place, so every file that holds a reference to it sees the new texts.
 function ns.SetLanguage(choice)
-    if not CHOICES[choice] then choice = "auto" end
+    if not ns.IsLanguage(choice) then choice = "auto" end
     for key in pairs(L) do
         if english[key] == nil then L[key] = nil end
     end
@@ -1359,7 +1376,7 @@ function ns.SetLanguage(choice)
         L[key] = text
     end
     local locale = LOCALE_OF[choice] or (choice == "auto" and GetLocale()) or "enUS"
-    for key, text in pairs(translations[locale] or {}) do
+    for key, text in pairs(translations[SHARED[locale] or locale] or {}) do
         L[key] = text
     end
 end
@@ -1369,10 +1386,20 @@ ns.L = L
 
 -- Key binding labels (Bindings.xml): the key bindings window reads these globals in the client's language.
 do
-    local german = GetLocale() == "deDE"
+    local locale = GetLocale()
+    locale = SHARED[locale] or locale
+    local names = locale == "deDE"
+            and {
+                "HUD ein-/ausblenden",
+                "Sitzung starten/pausieren",
+                "Dashboard ein-/ausblenden",
+                "Loot-Tracker ein-/ausblenden",
+            }
+        or (ns.bindingNames and ns.bindingNames[locale])
+        or { "Show/hide HUD", "Start/pause session", "Show/hide dashboard", "Show/hide loot tracker" }
     BINDING_HEADER_GOLDPERHOUR = "GoldPerHour"
-    BINDING_NAME_GOLDPERHOUR_TOGGLE_HUD = german and "HUD ein-/ausblenden" or "Show/hide HUD"
-    BINDING_NAME_GOLDPERHOUR_TOGGLE_SESSION = german and "Sitzung starten/pausieren" or "Start/pause session"
-    BINDING_NAME_GOLDPERHOUR_TOGGLE_DASHBOARD = german and "Dashboard ein-/ausblenden" or "Show/hide dashboard"
-    BINDING_NAME_GOLDPERHOUR_TOGGLE_TRACKER = german and "Loot-Tracker ein-/ausblenden" or "Show/hide loot tracker"
+    BINDING_NAME_GOLDPERHOUR_TOGGLE_HUD = names[1]
+    BINDING_NAME_GOLDPERHOUR_TOGGLE_SESSION = names[2]
+    BINDING_NAME_GOLDPERHOUR_TOGGLE_DASHBOARD = names[3]
+    BINDING_NAME_GOLDPERHOUR_TOGGLE_TRACKER = names[4]
 end

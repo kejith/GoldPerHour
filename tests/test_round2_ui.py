@@ -153,7 +153,7 @@ def test_settings_dropdowns_for_price_source_and_language():
     lua.execute("NS.StatsUI.PopupMenu.Close()")
     lua.execute(f"Click({lang})")
     texts = menu_texts(lua)
-    assert len(texts) == 3, texts
+    assert len(texts) == 7, texts
     assert lua.eval('MenuClick("Deutsch")') or lua.eval(f"MenuClick({texts[1].lstrip('*')!r})")
     assert lua.eval('NS.Setting("language")') in ("de", "en")
     print("ok test_settings_dropdowns_for_price_source_and_language")

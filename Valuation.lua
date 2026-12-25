@@ -95,6 +95,25 @@ local Now = ns.Epoch
 -- small bound, so unexpected input cannot grow it without limit.
 local patternCache, patternCount = { [true] = {}, [false] = {} }, 0
 
+-- Some languages put grammar escapes into the client's format strings: "|4one:few:many;" picks a plural form and
+-- "|2 name" adds "de" or "d'". A chat line may carry the escape or the resolved word, so a parser tries them all.
+function ns.FormatVariants(fmt)
+    if type(fmt) ~= "string" or fmt == "" then return {} end
+    local variants = { fmt }
+    local forms = fmt:match("|4([^;]*);")
+    if forms then
+        for word in forms:gmatch("[^:]+") do
+            variants[#variants + 1] = (fmt:gsub("|4[^;]*;", function() return word end))
+        end
+    end
+    if fmt:find("|2 ", 1, true) then
+        for _, article in ipairs({ "de ", "d'", "d\226\128\153" }) do
+            variants[#variants + 1] = (fmt:gsub("|2 ", article))
+        end
+    end
+    return variants
+end
+
 function ns.FormatToPattern(fmt, loose)
     if type(fmt) ~= "string" or fmt == "" then return nil end
     local bucket = patternCache[loose and true or false]

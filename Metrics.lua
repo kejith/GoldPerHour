@@ -764,14 +764,13 @@ local function ExploreAmount(text)
         if type(fmt) ~= "string" or fmt == "" then fmt = EXPLORE_XP_FORMAT end
         -- The third field is the literal text before the first placeholder: this runs for every system message and
         -- XP line, and the anchored pattern cannot match a text that does not start with it.
-        exploreXpPattern = {
-            { FormatToPattern(fmt), AmountCaptureIndex(fmt), fmt:match("^([^%%]*)") or "" },
-            {
-                FormatToPattern(EXPLORE_XP_FORMAT),
-                AmountCaptureIndex(EXPLORE_XP_FORMAT),
-                EXPLORE_XP_FORMAT:match("^([^%%]*)") or "",
-            },
-        }
+        exploreXpPattern = {}
+        local formats = ns.FormatVariants(fmt)
+        formats[#formats + 1] = EXPLORE_XP_FORMAT
+        for _, variant in ipairs(formats) do
+            exploreXpPattern[#exploreXpPattern + 1] =
+                { FormatToPattern(variant), AmountCaptureIndex(variant), variant:match("^([^%%]*)") or "" }
+        end
     end
     for _, entry in ipairs(exploreXpPattern) do
         local pat, idx, prefix = entry[1], entry[2], entry[3]
@@ -904,16 +903,14 @@ function Metrics.ParseHonorText(text)
     if not SafeStr(text) then return 0, false end
     local clean = StripNumberFormatting(text)
     for _, key in ipairs(HONOR_KEYS) do
-        local pat = FormatToPattern(_G[key])
-        if pat then
-            local a, b, c = clean:match(pat)
+        for _, fmt in ipairs(ns.FormatVariants(_G[key])) do
+            local a, b, c = clean:match(FormatToPattern(fmt))
             local amt = tonumber(c) or tonumber(b) or tonumber(a)
             if amt and amt > 0 then return amt, true end
         end
     end
-    local awardPat = FormatToPattern(_G.COMBATLOG_HONORAWARD)
-    if awardPat then
-        local amt = tonumber(clean:match(awardPat))
+    for _, fmt in ipairs(ns.FormatVariants(_G.COMBATLOG_HONORAWARD)) do
+        local amt = tonumber(clean:match(FormatToPattern(fmt)))
         if amt and amt > 0 then return amt, false end
     end
     -- No localized pattern matched: report nothing rather than guessing a number out of an unknown message
@@ -1069,9 +1066,8 @@ function Metrics.ParseRepText(text)
     if not SafeStr(text) then return nil, 0 end
     local clean = StripNumberFormatting(text)
     for _, spec in ipairs(REP_SPECS) do
-        local pat = FormatToPattern(_G[spec.key])
-        if pat then
-            local a, b = clean:match(pat)
+        for _, fmt in ipairs(ns.FormatVariants(_G[spec.key])) do
+            local a, b = clean:match(FormatToPattern(fmt))
             if a and b then
                 local amt = tonumber(b)
                 if amt and amt > 0 then return a, amt * spec.sign end

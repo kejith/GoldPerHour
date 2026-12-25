@@ -63,7 +63,7 @@ local DEFAULTS = {
     hudCompact = false, -- compact 1-line HUD (hide metric & category bars)
     hudDarkTheme = false, -- use Dark Stone & Bronze border matching Dashboard
     minimapButton = false, -- show optional draggable minimap button
-    language = "auto", -- "auto" (game client), "en" or "de"; applied live
+    language = "auto", -- "auto" (game client) or one of ns.LANGUAGES; applied live
     goalGoldPerHour = 0, -- gold per hour target of the session in gold (0 = off); the HUD tooltip shows the progress
     goalDailyGold = 0, -- gold per day goal in gold (0 = off); announced once when today's loot reaches it
     bagWarnSlots = 0, -- chat line (and drop alert sound) when the free bag slots fall to this number (0 = off)
@@ -3360,7 +3360,7 @@ local function ApplySettings(s)
     if db.settings.idlePauseMinutes ~= nil then
         db.settings.idlePauseMinutes = math.min(60, math.max(0, math.floor(db.settings.idlePauseMinutes)))
     end
-    if db.settings.language ~= "en" and db.settings.language ~= "de" then db.settings.language = "auto" end
+    if not ns.IsLanguage(db.settings.language) then db.settings.language = "auto" end
     local hm = db.settings.hudMetric
     if hm ~= "xp" and hm ~= "honor" and hm ~= "rep" and hm ~= "cash" then db.settings.hudMetric = "gold" end
     if db.settings.ahMinValue ~= nil then db.settings.ahMinValue = math.max(0, math.floor(db.settings.ahMinValue)) end

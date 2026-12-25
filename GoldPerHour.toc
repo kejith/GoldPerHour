@@ -3,8 +3,13 @@
 ## Title-deDE: GoldPerHour
 ## Notes: Gold per hour, always-on loot history, auction house and account wealth tracker
 ## Notes-deDE: Gold pro Stunde, permanente Loot-Historie, Auktionshaus- und Vermögens-Tracker
+## Notes-esES: Oro por hora, historial de botín siempre activo, casa de subastas y patrimonio de la cuenta
+## Notes-esMX: Oro por hora, historial de botín siempre activo, casa de subastas y patrimonio de la cuenta
+## Notes-frFR: Or par heure, historique du butin permanent, suivi de l'hôtel des ventes et de la fortune du compte
+## Notes-ruRU: Золото в час, постоянная история добычи, учет аукциона и капитала учетной записи
+## Notes-ptBR: Ouro por hora, histórico de saque sempre ativo, casa de leilões e rastreador de riqueza da conta
 ## Author: Kejith
-## Version: 0.24.0
+## Version: 0.24.1
 ## IconTexture: Interface\Icons\INV_Misc_Coin_01
 ## AddonCompartmentFunc: GoldPerHour_OnAddonCompartmentClick
 ## AddonCompartmentFuncOnEnter: GoldPerHour_OnAddonCompartmentEnter
@@ -15,6 +20,10 @@
 ## X-Curse-Project-ID: 1834129
 
 AppRequest.lua
+Locale_esES.lua
+Locale_frFR.lua
+Locale_ruRU.lua
+Locale_ptBR.lua
 Locales.lua
 Debug.lua
 Categories.lua

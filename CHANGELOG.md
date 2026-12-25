@@ -4,6 +4,15 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.24.1] - 2026-12-25
+
+### Added
+- Spanish (Spain and Latin America), French, Russian and Brazilian Portuguese. The addon follows the client language; Settings > Language switches it by hand. The translations are new: corrections from native speakers are welcome on GitHub.
+
+### Fixed
+- Russian clients: looted coins, honor and exploration XP announced in chat are recognised, also when the line contains the game's plural forms.
+- French clients: reputation lines with the faction name after "de" or "d'" are recognised.
+
 ## [0.24.0] - 2026-12-25
 
 ### Added
