@@ -10,13 +10,13 @@
 - 13 sources: herbs, ore, skins, fish, disenchanting, engineering, pickpocketing, lockpicking, treasure, containers, dungeons, raids and the open world. A bar appears once something dropped
 - XP, honor, reputation and cash per hour as optional bars
 - Optional goals for gold per hour and gold per day, with the time left at your current rate
-- A summary in chat when you end a session: gold, time and gold per hour, compared with your average
-- The rate without a lucky drop when one item carries the session
-- A compact one-line mode, lockable and scalable
+- A summary in chat when you end a session or leave a dungeon: gold, time and gold per hour, compared with your average
+- The average of the zone you are in, and the rate without a lucky drop when one item carries the session
+- A compact one-line mode, lockable, scalable and with adjustable opacity
 
 ## What loot is worth
 
-Prices come from your auction addon (Auctionator, TradeSkillMaster and others), the freshest scan first, with the vendor value as fallback. The 5% auction cut can be deducted, single items can get a price of your own or be ignored, and gear only counts at auction prices above a minimum you choose.
+Prices come from your auction addon (Auctionator, TradeSkillMaster and others), the freshest scan first, with the vendor value as fallback. The 5% auction cut can be deducted, single items can get a price of your own or be ignored, and gear only counts at auction prices above a minimum you choose. It shows how old the auction data is and warns after a day.
 
 ## The dashboard
 
@@ -44,6 +44,8 @@ Sales, purchases, deposits and repairs are booked as they happen, so you see the
 
 - `/gph` shows the meter, `/gph help` lists the commands
 - Loot and gold are also recorded while no session is running (can be turned off)
+- Warnings before your bags are full (optional) and before the instance limit
+- Sells gray items at merchants if you switch it on
 - English, German, Spanish, French, Portuguese (Brazil) and Russian
 - Found a bug or missing something? Use **Feedback** in the addon, report it on [GitHub](https://github.com/kejith/GoldPerHour/issues) or leave a comment here
 
