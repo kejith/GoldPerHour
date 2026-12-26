@@ -3720,6 +3720,196 @@ local function BuildMobBar()
     mobBarBtns = { back = btnBack, filter = btnFilter, open = btnOpen }
 end
 
+-- The table with its header, filter box, scrollbar and rows: apart from BuildFrame because of the game's limit of 60
+-- upvalues per function.
+local function BuildTablePanel()
+    local L = ns.L
+    -- Inset table panel (THEME.panel + THEME.borderSubtle) with header strip & thin scrollbar
+    tablePanel = CreateFrame("Frame", nil, frame)
+    tablePanel.box = frameBox(tablePanel, THEME.panel, THEME.borderSubtle)
+
+    headerBar = CreateFrame("Frame", nil, tablePanel)
+    headerBar:SetPoint("TOPLEFT", 1, -1)
+    headerBar:SetPoint("TOPRIGHT", -1, -1)
+    headerBar:SetHeight(24)
+    local hBg = solid(headerBar, "BACKGROUND", THEME.card, -4)
+    hBg:SetAllPoints()
+    local hAccent = solid(headerBar, "ARTWORK", THEME.goldSoft, 1)
+    hAccent:SetPoint("TOPLEFT", 0, 0)
+    hAccent:SetSize(2, 24)
+    divider(tablePanel, "TOPLEFT", 1, -25, "TOPRIGHT", -1, -25, THEME.line)
+
+    headerCols = {}
+    for c = 1, MAX_COLS do
+        local hb = CreateFrame("Button", nil, headerBar)
+        hb:SetHeight(24)
+        local fs = hb:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        fs:SetAllPoints()
+        fs:SetTextColor(THEME.gold[1], THEME.gold[2], THEME.gold[3])
+        fs:SetWordWrap(false)
+        hb.fs = fs
+        hb:SetScript("OnClick", function() SortByColumn(c) end)
+        headerCols[c] = hb
+    end
+
+    -- Filter box at the right end of the stat strip (child of the table panel, so it follows the panel's visibility).
+    local searchWrap = CreateFrame("Frame", nil, tablePanel)
+    searchWrap:SetSize(SEARCH_W, 22)
+    searchWrap:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -PAD, CONTENT_TOP - math.floor((KPI_H - 22) / 2))
+    frameBox(searchWrap, THEME.bg, THEME.borderSubtle, 0)
+    local sb = CreateFrame("EditBox", nil, searchWrap)
+    sb:SetPoint("TOPLEFT", 6, -2)
+    sb:SetPoint("BOTTOMRIGHT", -6, 2)
+    if sb.SetAutoFocus then sb:SetAutoFocus(false) end
+    if sb.SetFontObject then sb:SetFontObject("GameFontHighlightSmall") end
+    local ph = searchWrap:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    ph:SetPoint("LEFT", 6, 0)
+    ph:SetText(L.searchPlaceholder)
+    sb:SetScript("OnTextChanged", function(self)
+        local txt = self:GetText() or ""
+        ph:SetShown(txt == "")
+        if suppressSearchEvent then return end
+        if txt ~= tableFilterText then
+            tableFilterText = txt
+            scrollOffset = 0
+            ApplyTableFilterAndSort()
+            RenderTableView()
+        end
+    end)
+    sb:SetScript("OnEscapePressed", function(self)
+        self:SetText("")
+        self:ClearFocus()
+    end)
+    tableSearchBox = sb
+    tableSearchWrap = searchWrap
+    Stats.tableSearchBox = sb
+    Stats.searchPlaceholder = ph
+
+    scrollTrack = CreateFrame("Frame", nil, tablePanel)
+    scrollTrack:SetPoint("TOPRIGHT", tablePanel, "TOPRIGHT", -2, -27)
+    scrollTrack:SetPoint("BOTTOMRIGHT", tablePanel, "BOTTOMRIGHT", -2, 2)
+    scrollTrack:SetWidth(8)
+    scrollTrack:EnableMouse(true)
+    local trkBg = solid(scrollTrack, "BACKGROUND", THEME.track, -2)
+    trkBg:SetAllPoints()
+    scrollThumb = solid(scrollTrack, "ARTWORK", THEME.thumb, 1)
+
+    local function SetScrollFromCursor()
+        local top = scrollTrack.GetTop and scrollTrack:GetTop()
+        local scale = (scrollTrack.GetEffectiveScale and scrollTrack:GetEffectiveScale()) or 1
+        local cy = GetCursorPosition and select(2, GetCursorPosition())
+        local trackH = scrollTrack.trackH or 0
+        local thumbH = scrollTrack.thumbH or 22
+        local maxOff = scrollTrack.maxOff or 0
+        if not (top and cy) or trackH <= thumbH or maxOff <= 0 then return end
+        local relY = (top - cy / scale) - (thumbH / 2)
+        local ratio = math.max(0, math.min(1, relY / (trackH - thumbH)))
+        local nextOff = math.floor(ratio * maxOff + 0.5)
+        if nextOff ~= scrollOffset then
+            scrollOffset = nextOff
+            RenderTableView()
+        end
+    end
+
+    scrollTrack:SetScript("OnEnter", function() colorTex(scrollThumb, THEME.thumbHover) end)
+    scrollTrack:SetScript("OnLeave", function()
+        if not scrollTrack.dragging then colorTex(scrollThumb, THEME.thumb) end
+    end)
+    scrollTrack:SetScript("OnMouseDown", function(_, button)
+        if button ~= "LeftButton" then return end
+        scrollTrack.dragging = true
+        colorTex(scrollThumb, THEME.thumbHover)
+        SetScrollFromCursor()
+        scrollTrack:SetScript("OnUpdate", SetScrollFromCursor)
+    end)
+    scrollTrack:SetScript("OnMouseUp", function()
+        scrollTrack.dragging = false
+        scrollTrack:SetScript("OnUpdate", nil)
+        if not (scrollTrack.IsMouseOver and scrollTrack:IsMouseOver()) then colorTex(scrollThumb, THEME.thumb) end
+    end)
+    scrollTrack:SetScript("OnHide", function()
+        scrollTrack.dragging = false
+        scrollTrack:SetScript("OnUpdate", nil)
+        colorTex(scrollThumb, THEME.thumb)
+    end)
+    scrollTrack:Hide()
+
+    rowFrames = {}
+    for i = 1, MAX_ROWS do
+        local rf = CreateFrame("Button", nil, tablePanel)
+        rf:SetHeight(ROW_HEIGHT)
+        rf.stripe = solid(rf, "BACKGROUND", THEME.stripe, -4)
+        rf.stripe:SetAllPoints()
+        rf.stripe:Hide()
+        rf.sel = solid(rf, "BORDER", THEME.select, -2)
+        rf.sel:SetAllPoints()
+        rf.sel:Hide()
+        rf.selBar = solid(rf, "OVERLAY", THEME.gold, 2)
+        rf.selBar:SetPoint("TOPLEFT", rf, "TOPLEFT", 0, -1)
+        rf.selBar:SetPoint("BOTTOMLEFT", rf, "BOTTOMLEFT", 0, 1)
+        rf.selBar:SetWidth(2)
+        rf.selBar:Hide()
+        rf.hl = solid(rf, "HIGHLIGHT", THEME.hover, 0)
+        rf.hl:SetAllPoints()
+        rf.bar = rf:CreateTexture(nil, "BORDER", nil, -1)
+        rf.bar:SetPoint("TOPLEFT", rf, "TOPLEFT", 0, -1)
+        rf.bar:SetPoint("BOTTOMLEFT", rf, "BOTTOMLEFT", 0, 1)
+        rf.bar:Hide()
+        rf.cols = {}
+        for c = 1, MAX_COLS do
+            local fs = rf:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            fs:SetWordWrap(false)
+            fs:SetTextColor(THEME.text[1], THEME.text[2], THEME.text[3])
+            rf.cols[c] = fs
+        end
+        rf:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        rf:SetScript("OnClick", function(self, btn)
+            if not self.entry then return end
+            if btn == "RightButton" then
+                if self.entry.itemID and IsAltKeyDown and IsAltKeyDown() then
+                    UI.CycleItemOverride(self.entry.itemID, ItemNameByID(self.entry.itemID))
+                    Stats.Refresh()
+                end
+                return
+            end
+            if self.entry.itemID and IsShiftKeyDown and IsShiftKeyDown() and ns.InsertItemLink(self.entry.itemID) then
+                return
+            end
+            if self.entry.onClick then self.entry.onClick() end
+        end)
+        rf:SetScript("OnEnter", function(self)
+            if not self.entry then return end
+            if self.entry.onTooltip and GameTooltip then
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                self.entry.onTooltip()
+                GameTooltip:Show()
+            elseif self.entry.itemID and GameTooltip and GameTooltip.SetItemByID then
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                pcall(GameTooltip.SetItemByID, GameTooltip, self.entry.itemID)
+                local ov = ns.GetItemOverride and ns.GetItemOverride(self.entry.itemID)
+                if ov then
+                    local ovTxt = ov.mode == "ignore" and ns.L.overrideIgnored
+                        or ov.mode == "vendor" and ns.L.overrideVendor
+                        or (ov.mode == "fixed" and ns.L.overrideFixed:format(ns.Money(ov.price or 0)))
+                        or ""
+                    if ovTxt ~= "" then
+                        GameTooltip:AddLine(" ")
+                        GameTooltip:AddDoubleLine(ns.L.prices, ovTxt, 0.75, 0.75, 0.75, 1, 0.75, 0.3)
+                    end
+                end
+                GameTooltip:AddLine(" ")
+                GameTooltip:AddLine(ns.L.shiftLinkHint, 0.60, 0.60, 0.60)
+                GameTooltip:AddLine(ns.L.overrideHint, 0.60, 0.60, 0.60)
+                GameTooltip:Show()
+            end
+        end)
+        rf:SetScript("OnLeave", function(self)
+            if GameTooltip and GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+        end)
+        rowFrames[i] = rf
+    end
+end
+
 local function BuildFrame()
     if frame then return end
     -- Bind UI helpers & constants locally to stay well below WoW's Lua 5.1 limit of 60 upvalues per function.
@@ -3730,7 +3920,7 @@ local function BuildFrame()
         UI.colorTex, UI.solid, UI.frameBox, UI.divider, UI.flatButton, UI.BuildChart
     -- Bound locally (not module upvalues): BuildFrame is close to the 60-upvalue limit of the game's Lua 5.1.
     local MIN_W, MIN_H, MAX_W, MAX_H = 740, 500, 1280, 920
-    local TITLE_H, TABS_H, BAR_H, FOOT_H, ROW_HEIGHT, MAX_ROWS = 36, 30, 30, 34, 22, 36
+    local TITLE_H, TABS_H, BAR_H, FOOT_H = 36, 30, 30, 34
     local LOGO = "Interface\\Icons\\INV_Misc_Coin_01"
     -- Saved or default: the window never starts larger than the screen.
     local savedSize = db and type(db.statsSize) == "table" and db.statsSize or { curW, curH }
@@ -3984,190 +4174,7 @@ local function BuildFrame()
     -- Interactive Wealth Chart container
     chartBox = BuildChart(frame)
 
-    -- Inset table panel (THEME.panel + THEME.borderSubtle) with header strip & thin scrollbar
-    tablePanel = CreateFrame("Frame", nil, frame)
-    tablePanel.box = frameBox(tablePanel, THEME.panel, THEME.borderSubtle)
-
-    headerBar = CreateFrame("Frame", nil, tablePanel)
-    headerBar:SetPoint("TOPLEFT", 1, -1)
-    headerBar:SetPoint("TOPRIGHT", -1, -1)
-    headerBar:SetHeight(24)
-    local hBg = solid(headerBar, "BACKGROUND", THEME.card, -4)
-    hBg:SetAllPoints()
-    local hAccent = solid(headerBar, "ARTWORK", THEME.goldSoft, 1)
-    hAccent:SetPoint("TOPLEFT", 0, 0)
-    hAccent:SetSize(2, 24)
-    divider(tablePanel, "TOPLEFT", 1, -25, "TOPRIGHT", -1, -25, THEME.line)
-
-    headerCols = {}
-    for c = 1, MAX_COLS do
-        local hb = CreateFrame("Button", nil, headerBar)
-        hb:SetHeight(24)
-        local fs = hb:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        fs:SetAllPoints()
-        fs:SetTextColor(THEME.gold[1], THEME.gold[2], THEME.gold[3])
-        fs:SetWordWrap(false)
-        hb.fs = fs
-        hb:SetScript("OnClick", function() SortByColumn(c) end)
-        headerCols[c] = hb
-    end
-
-    -- Filter box at the right end of the stat strip (child of the table panel, so it follows the panel's visibility).
-    local searchWrap = CreateFrame("Frame", nil, tablePanel)
-    searchWrap:SetSize(SEARCH_W, 22)
-    searchWrap:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -PAD, CONTENT_TOP - math.floor((KPI_H - 22) / 2))
-    frameBox(searchWrap, THEME.bg, THEME.borderSubtle, 0)
-    local sb = CreateFrame("EditBox", nil, searchWrap)
-    sb:SetPoint("TOPLEFT", 6, -2)
-    sb:SetPoint("BOTTOMRIGHT", -6, 2)
-    if sb.SetAutoFocus then sb:SetAutoFocus(false) end
-    if sb.SetFontObject then sb:SetFontObject("GameFontHighlightSmall") end
-    local ph = searchWrap:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    ph:SetPoint("LEFT", 6, 0)
-    ph:SetText(L.searchPlaceholder)
-    sb:SetScript("OnTextChanged", function(self)
-        local txt = self:GetText() or ""
-        ph:SetShown(txt == "")
-        if suppressSearchEvent then return end
-        if txt ~= tableFilterText then
-            tableFilterText = txt
-            scrollOffset = 0
-            ApplyTableFilterAndSort()
-            RenderTableView()
-        end
-    end)
-    sb:SetScript("OnEscapePressed", function(self)
-        self:SetText("")
-        self:ClearFocus()
-    end)
-    tableSearchBox = sb
-    tableSearchWrap = searchWrap
-    Stats.tableSearchBox = sb
-    Stats.searchPlaceholder = ph
-
-    scrollTrack = CreateFrame("Frame", nil, tablePanel)
-    scrollTrack:SetPoint("TOPRIGHT", tablePanel, "TOPRIGHT", -2, -27)
-    scrollTrack:SetPoint("BOTTOMRIGHT", tablePanel, "BOTTOMRIGHT", -2, 2)
-    scrollTrack:SetWidth(8)
-    scrollTrack:EnableMouse(true)
-    local trkBg = solid(scrollTrack, "BACKGROUND", THEME.track, -2)
-    trkBg:SetAllPoints()
-    scrollThumb = solid(scrollTrack, "ARTWORK", THEME.thumb, 1)
-
-    local function SetScrollFromCursor()
-        local top = scrollTrack.GetTop and scrollTrack:GetTop()
-        local scale = (scrollTrack.GetEffectiveScale and scrollTrack:GetEffectiveScale()) or 1
-        local cy = GetCursorPosition and select(2, GetCursorPosition())
-        local trackH = scrollTrack.trackH or 0
-        local thumbH = scrollTrack.thumbH or 22
-        local maxOff = scrollTrack.maxOff or 0
-        if not (top and cy) or trackH <= thumbH or maxOff <= 0 then return end
-        local relY = (top - cy / scale) - (thumbH / 2)
-        local ratio = math.max(0, math.min(1, relY / (trackH - thumbH)))
-        local nextOff = math.floor(ratio * maxOff + 0.5)
-        if nextOff ~= scrollOffset then
-            scrollOffset = nextOff
-            RenderTableView()
-        end
-    end
-
-    scrollTrack:SetScript("OnEnter", function() colorTex(scrollThumb, THEME.thumbHover) end)
-    scrollTrack:SetScript("OnLeave", function()
-        if not scrollTrack.dragging then colorTex(scrollThumb, THEME.thumb) end
-    end)
-    scrollTrack:SetScript("OnMouseDown", function(_, button)
-        if button ~= "LeftButton" then return end
-        scrollTrack.dragging = true
-        colorTex(scrollThumb, THEME.thumbHover)
-        SetScrollFromCursor()
-        scrollTrack:SetScript("OnUpdate", SetScrollFromCursor)
-    end)
-    scrollTrack:SetScript("OnMouseUp", function()
-        scrollTrack.dragging = false
-        scrollTrack:SetScript("OnUpdate", nil)
-        if not (scrollTrack.IsMouseOver and scrollTrack:IsMouseOver()) then colorTex(scrollThumb, THEME.thumb) end
-    end)
-    scrollTrack:SetScript("OnHide", function()
-        scrollTrack.dragging = false
-        scrollTrack:SetScript("OnUpdate", nil)
-        colorTex(scrollThumb, THEME.thumb)
-    end)
-    scrollTrack:Hide()
-
-    rowFrames = {}
-    for i = 1, MAX_ROWS do
-        local rf = CreateFrame("Button", nil, tablePanel)
-        rf:SetHeight(ROW_HEIGHT)
-        rf.stripe = solid(rf, "BACKGROUND", THEME.stripe, -4)
-        rf.stripe:SetAllPoints()
-        rf.stripe:Hide()
-        rf.sel = solid(rf, "BORDER", THEME.select, -2)
-        rf.sel:SetAllPoints()
-        rf.sel:Hide()
-        rf.selBar = solid(rf, "OVERLAY", THEME.gold, 2)
-        rf.selBar:SetPoint("TOPLEFT", rf, "TOPLEFT", 0, -1)
-        rf.selBar:SetPoint("BOTTOMLEFT", rf, "BOTTOMLEFT", 0, 1)
-        rf.selBar:SetWidth(2)
-        rf.selBar:Hide()
-        rf.hl = solid(rf, "HIGHLIGHT", THEME.hover, 0)
-        rf.hl:SetAllPoints()
-        rf.bar = rf:CreateTexture(nil, "BORDER", nil, -1)
-        rf.bar:SetPoint("TOPLEFT", rf, "TOPLEFT", 0, -1)
-        rf.bar:SetPoint("BOTTOMLEFT", rf, "BOTTOMLEFT", 0, 1)
-        rf.bar:Hide()
-        rf.cols = {}
-        for c = 1, MAX_COLS do
-            local fs = rf:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            fs:SetWordWrap(false)
-            fs:SetTextColor(THEME.text[1], THEME.text[2], THEME.text[3])
-            rf.cols[c] = fs
-        end
-        rf:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-        rf:SetScript("OnClick", function(self, btn)
-            if not self.entry then return end
-            if btn == "RightButton" then
-                if self.entry.itemID and IsAltKeyDown and IsAltKeyDown() then
-                    UI.CycleItemOverride(self.entry.itemID, ItemNameByID(self.entry.itemID))
-                    Stats.Refresh()
-                end
-                return
-            end
-            if self.entry.itemID and IsShiftKeyDown and IsShiftKeyDown() and ns.InsertItemLink(self.entry.itemID) then
-                return
-            end
-            if self.entry.onClick then self.entry.onClick() end
-        end)
-        rf:SetScript("OnEnter", function(self)
-            if not self.entry then return end
-            if self.entry.onTooltip and GameTooltip then
-                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-                self.entry.onTooltip()
-                GameTooltip:Show()
-            elseif self.entry.itemID and GameTooltip and GameTooltip.SetItemByID then
-                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-                pcall(GameTooltip.SetItemByID, GameTooltip, self.entry.itemID)
-                local ov = ns.GetItemOverride and ns.GetItemOverride(self.entry.itemID)
-                if ov then
-                    local ovTxt = ov.mode == "ignore" and ns.L.overrideIgnored
-                        or ov.mode == "vendor" and ns.L.overrideVendor
-                        or (ov.mode == "fixed" and ns.L.overrideFixed:format(ns.Money(ov.price or 0)))
-                        or ""
-                    if ovTxt ~= "" then
-                        GameTooltip:AddLine(" ")
-                        GameTooltip:AddDoubleLine(ns.L.prices, ovTxt, 0.75, 0.75, 0.75, 1, 0.75, 0.3)
-                    end
-                end
-                GameTooltip:AddLine(" ")
-                GameTooltip:AddLine(ns.L.shiftLinkHint, 0.60, 0.60, 0.60)
-                GameTooltip:AddLine(ns.L.overrideHint, 0.60, 0.60, 0.60)
-                GameTooltip:Show()
-            end
-        end)
-        rf:SetScript("OnLeave", function(self)
-            if GameTooltip and GameTooltip:IsOwned(self) then GameTooltip:Hide() end
-        end)
-        rowFrames[i] = rf
-    end
+    BuildTablePanel()
 
     -- Settings panel
     settingsBox = ns.StatsSettings.Build(frame)
