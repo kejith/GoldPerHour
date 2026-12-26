@@ -41,6 +41,8 @@ TimeOfDay.lua
 CharCompare.lua
 StatsWidgets.lua
 Feedback.lua
+StatsData.lua
+StatsTable.lua
 StatsFrame.lua
 StatsSettings.lua
 OverrideBrowser.lua
