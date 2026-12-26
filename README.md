@@ -176,6 +176,8 @@ just check        # plus stylua --check and the changelog check (what CI runs)
 just install      # copy the addon into the game folder, then /reload
 ```
 
+The game's Lua allows 200 local variables per file and 60 upvalues per function; a file above that does not load. `tests/test_lua_limits.py` shows what is left and fails before it gets tight. That is why the HUD and the dashboard are spread over several files that share the namespace table: `GoldPerHour.lua` with `HudShared.lua`, `HudTooltip.lua`, `DropToast.lua` and `MinimapButton.lua`, and `StatsFrame.lua` with `StatsWidgets.lua`, `StatsData.lua`, `StatsTable.lua` and `StatsSettings.lua`.
+
 `--dump <file>` writes the state at the end of the main scenario as a SavedVariables file used as test fixture data by `wow-tools-forever` (`scripts/fixtures/goldperhour`).
 
 Texts live in `Locales.lua` (English, the default, and German) and in one `Locale_<locale>.lua` per other language. A new text needs a translation in all of them (`tests/test_languages.py`), and a text that no code reads any more has to go (`tests/test_locale_keys.py`).

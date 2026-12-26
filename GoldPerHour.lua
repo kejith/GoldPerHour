@@ -343,7 +343,7 @@ local PURPLE, TEAL = ns.Hud.PURPLE, ns.Hud.TEAL
 local METRIC_META = ns.Hud.METRIC_META
 
 -- Cash can be negative (repairs and purchases above the income): red with a minus, optionally "+" when positive.
--- Session cash helpers live in ns.Cash: the main chunk is at Lua 5.1's limit of 200 locals.
+-- Session cash helpers live in ns.Cash: Lua 5.1 allows only 200 locals in the main chunk.
 ns.Cash = {}
 function ns.Cash.Signed(copper, plus)
     copper = math.floor((copper or 0) + 0.5)
