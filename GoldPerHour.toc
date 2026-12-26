@@ -48,5 +48,6 @@ StatsSettings.lua
 OverrideBrowser.lua
 LootTrackerFrame.lua
 Capture.lua
+HudShared.lua
 CharSessions.lua
 GoldPerHour.lua
