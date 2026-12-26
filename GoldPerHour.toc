@@ -42,6 +42,7 @@ CharCompare.lua
 StatsWidgets.lua
 Feedback.lua
 StatsFrame.lua
+StatsSettings.lua
 OverrideBrowser.lua
 LootTrackerFrame.lua
 Capture.lua
