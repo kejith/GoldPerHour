@@ -10,6 +10,7 @@
 - 13 sources: herbs, ore, skins, fish, disenchanting, engineering, pickpocketing, lockpicking, treasure, containers, dungeons, raids and the open world. A bar appears once something dropped
 - XP, honor, reputation and cash per hour as optional bars
 - Optional goals for gold per hour and gold per day, with the time left at your current rate
+- A summary in chat when you end a session: gold, time and gold per hour, compared with your average
 - A compact one-line mode, lockable and scalable
 
 ## What loot is worth
