@@ -380,6 +380,7 @@ local function FillTooltip()
         ns.Metrics.AddRateToTooltip(GameTooltip, "gold", "session")
         ns.Metrics.AddGoalsToTooltip(GameTooltip)
         ns.Summary.AddZoneToTooltip(GameTooltip)
+        ns.Summary.AddDropToTooltip(GameTooltip, viewItems, viewTotal, viewElapsed)
     end
 
     if tooltip.category then
