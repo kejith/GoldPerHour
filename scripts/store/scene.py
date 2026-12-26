@@ -110,9 +110,9 @@ class Play:
         self.run(f"now = {self.clock}")
 
     def wait(self, seconds):
-        for _ in range(int(seconds // 30)):
-            self.clock += 30
-            self.run(f"now = {self.clock}; tick()")
+        # In steps of the addon's own ticker: it books 5 seconds of zone time per call.
+        self.run(f"for t = {self.clock + 5}, {self.clock + seconds}, 5 do now = t; tick() end")
+        self.clock += seconds
 
     def fire(self, event, *args):
         self.run(f"fire({', '.join([repr(event), *args])})")
