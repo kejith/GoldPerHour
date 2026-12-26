@@ -145,6 +145,7 @@ GoldPerHour_AppRequest = { id = 1, action = "reset", settings = { scale = 1.2, a
 ```bash
 just check-fast   # all tests/test_*.py
 just check        # plus stylua --check and the changelog check (what CI runs)
+just install      # copy the addon into the game folder, then /reload
 ```
 
 `--dump <file>` writes the state at the end of the main scenario as a SavedVariables file used as test fixture data by `wow-tools-forever` (`scripts/fixtures/goldperhour`).

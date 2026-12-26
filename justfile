@@ -2,6 +2,8 @@
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
+game := env("WOW_FOREVER_DIR", "/mnt/c/Program Files (x86)/World of Warcraft/_forever_")
+
 # List all available recipes
 default:
     @just --list
@@ -38,3 +40,10 @@ store-status:
     @last=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true); \
     if [ -z "$last" ]; then echo "no release yet: upload everything in docs/store and paste docs/curseforge-description.md"; \
     else echo "since $last:"; git diff --name-status "$last" -- docs/store docs/curseforge-description.md; fi
+
+# Files the desktop app writes there are kept; the stubs only fill in when they are missing
+# Copy the addon into the game folder (WOW_FOREVER_DIR overrides the place); then /reload in the game
+install:
+    test -d "{{game}}/Interface/AddOns"
+    rsync -rt --delete --include='/GoldPerHour.toc' --exclude='/AppRequest.lua' --include='/Bindings.xml' --include='/*.lua' --exclude='*' ./ "{{game}}/Interface/AddOns/GoldPerHour/"
+    rsync -t --ignore-existing AppRequest.lua "{{game}}/Interface/AddOns/GoldPerHour/"
