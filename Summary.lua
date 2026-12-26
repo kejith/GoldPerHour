@@ -41,6 +41,7 @@ function Summary.Session(entry, history)
     local gold, elapsed = SessionGold(entry), Num(entry.elapsed)
     if gold <= 0 or elapsed < Summary.MIN_ELAPSED then return nil end
     local out = { gold = gold, elapsed = elapsed, gph = gold / elapsed * 3600 }
+    out.drop, out.gphWithout = Summary.WithoutDrop(entry.items, gold, elapsed)
     if elapsed >= Summary.MIN_COMPARE then
         local earlier = {}
         for _, h in ipairs(type(history) == "table" and history or {}) do
@@ -79,14 +80,46 @@ function Summary.Run(run, runs)
     }
 end
 
+Summary.DROP_SHARE = 0.25 -- share of a session one single item needs before the rate is also shown without it
+
+-- The most valuable single item of a session when it carries DROP_SHARE of the total: its label and the gold/h
+-- (copper) without that one piece. Nil for short sessions, for stacks of cheap items and when nothing else was
+-- earned. itemsByCat is the running session's (keyed by id) or an archived entry's (lists).
+function Summary.WithoutDrop(itemsByCat, total, elapsed)
+    if Num(elapsed) < Summary.MIN_COMPARE or Num(total) <= 0 then return nil end
+    local best, bestUnit = nil, 0
+    for _, items in pairs(type(itemsByCat) == "table" and itemsByCat or {}) do
+        for _, it in pairs(type(items) == "table" and items or {}) do
+            local count = type(it) == "table" and Num(it.count) or 0
+            if count >= 1 then
+                local unit = Num(it.value) / count
+                if unit > bestUnit then
+                    best, bestUnit = it, unit
+                end
+            end
+        end
+    end
+    if not best or bestUnit < total * Summary.DROP_SHARE or bestUnit >= total then return nil end
+    local label = best.link or (best.name and "[" .. best.name .. "]") or "?"
+    return label, (total - bestUnit) / elapsed * 3600
+end
+
+function Summary.AddDropToTooltip(tip, itemsByCat, total, elapsed)
+    local label, gph = Summary.WithoutDrop(itemsByCat, total, elapsed)
+    if not label then return end
+    local text = ns.Metrics.FormatAmount("gold", gph) .. "/h"
+    tip:AddDoubleLine(ns.L.ttWithoutDrop:format(label), text, 0.85, 0.85, 0.85, 1, 1, 1)
+end
+
 local function Signed(pct) return (pct >= 0 and "+" or "") .. pct .. "%" end
 
 function Summary.SessionText(s)
     local L = ns.L
     local text = L.summarySession:format(ns.Money(s.gold), ns.Report.Hours(s.elapsed), ns.Money(s.gph) .. "/h")
     local c = s.compare
-    if not c then return text end
-    return text .. " " .. (c.best and L.summaryBest or L.summaryVsAverage:format(Signed(c.pct)))
+    if c then text = text .. " " .. (c.best and L.summaryBest or L.summaryVsAverage:format(Signed(c.pct))) end
+    if s.drop then text = text .. " · " .. L.summaryWithoutDrop:format(s.drop, ns.Money(s.gphWithout) .. "/h") end
+    return text
 end
 
 -- Called with the entry that Reset() just archived.

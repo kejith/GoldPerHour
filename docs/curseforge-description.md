@@ -11,6 +11,7 @@
 - XP, honor, reputation and cash per hour as optional bars
 - Optional goals for gold per hour and gold per day, with the time left at your current rate
 - A summary in chat when you end a session: gold, time and gold per hour, compared with your average
+- The rate without a lucky drop when one item carries the session
 - A compact one-line mode, lockable and scalable
 
 ## What loot is worth

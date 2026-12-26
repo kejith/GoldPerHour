@@ -131,6 +131,7 @@ The Overview tab's bottom button `Characters` (and back with `Sources`) shows on
 ## Chat summaries
 
 - **Session:** ending a session (`/gph reset`, the HUD menu or the desktop app) prints its gold, time and gold/h, and how the gold/h compares with your earlier sessions: `Session: 42g in 1h 10m, 36g/h (+12% against your average)`, or "your best session so far". Only sessions of at least 5 minutes are compared, with at least 3 earlier ones; the average is weighted by time. Sessions under a minute or without gold print nothing.
+- **Without the lucky drop:** when one single item (not a stack) carries at least a quarter of a session's gold, the session line ends with the gold/h without it (`· without [Hypnotic Blade]: 12g/h`), and the HUD tooltip shows the same row for the running session, both from 5 minutes on (`ns.Summary.WithoutDrop`). The comparison with earlier sessions still uses the full gold.
 - **Dungeon or raid run:** leaving an instance prints the same line for the run, compared with your earlier runs of the same instance and difficulty (at least 2): `Deadmines: 3g 20s in 24m, 8g/h (+12% against your average of 5 runs)`. Switch it with "Chat summary after a dungeon or raid" (`runSummary`, on by default). Leaving as a ghost, and runs that ended with a logout, print nothing.
 - **Code:** `Summary.lua`; the figures are pure functions (`ns.Summary.Session(entry, history)`, `ns.Summary.Run(run, runs)`).
 
