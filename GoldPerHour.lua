@@ -91,7 +91,7 @@ ns.SETTING_RANGES = {
     bagWarnSlots = { 0, 30 },
 }
 
-local ADDON_ICON = "Interface\\Icons\\INV_Misc_Coin_01"
+local ADDON_ICON, WARMUP = ns.Hud.ADDON_ICON, ns.Hud.WARMUP
 
 local L = ns.L
 
@@ -315,14 +315,7 @@ end
 ---------------------------------------------------------------------------
 -- Formatting
 ---------------------------------------------------------------------------
-local function Money(copper)
-    copper = math.floor((copper or 0) + 0.5)
-    if copper >= 10000 then
-        copper = copper - copper % 100 -- copper is noise once gold is involved
-    end
-    return GetMoneyString(copper, true)
-end
-ns.Money = Money
+local Money = ns.Money
 
 local function PerHour(copper)
     local elapsed = Elapsed()
@@ -330,12 +323,7 @@ local function PerHour(copper)
     return copper / elapsed * 3600
 end
 
-local function Clock(seconds)
-    seconds = math.floor(seconds)
-    return ("%d:%02d:%02d"):format(math.floor(seconds / 3600), math.floor(seconds % 3600 / 60), seconds % 60)
-end
-
-local function IconText(texture) return ("|T%s:14|t"):format(tostring(texture)) end
+local Clock, IconText, RateFor = ns.Hud.Clock, ns.Hud.IconText, ns.Hud.RateFor
 
 ---------------------------------------------------------------------------
 -- Window: a compact meter in the style of Details!. A slim title bar with Start/Pause, the menu and close, the
@@ -346,17 +334,11 @@ local WIDTH, PAD = 260, 8
 local TITLE_HEIGHT, BAR_HEIGHT, BAR_GAP, FOOTER_HEIGHT = 20, 18, 2, 18
 -- Header below the title bar: one line in the compact HUD, else the large rate with session total and time under it.
 local HEADER = { compact = 26, full = 42, wrapLine = 12, dashButton = 20 }
-local WARMUP = 60 -- seconds of session time before the gold per hour is shown; earlier it is mostly noise
 
 local BAR_TEXTURE = "Interface\\TargetingFrame\\UI-StatusBar"
-local GREY, GREEN, YELLOW, RED = "|cff9d9d9d%s|r", "|cff4ce64c%s|r", "|cffffd100%s|r", "|cfff05454%s|r"
-local PURPLE, TEAL = "|cffb87aff%s|r", "|cff42d4ba%s|r"
-local METRIC_META = {
-    xp = { icon = "Interface\\Icons\\XP_Icon", color = { 0.68, 0.40, 0.96 } },
-    honor = { icon = "Interface\\Icons\\INV_BannerPVP_01", color = { 0.88, 0.34, 0.34 } },
-    rep = { icon = "Interface\\Icons\\Achievement_Reputation_01", color = { 0.22, 0.78, 0.68 } },
-    cash = { icon = "Interface\\Icons\\INV_Misc_Coin_02", color = { 0.30, 0.80, 0.36 } },
-}
+local GREY, GREEN, YELLOW, RED = ns.Hud.GREY, ns.Hud.GREEN, ns.Hud.YELLOW, ns.Hud.RED
+local PURPLE, TEAL = ns.Hud.PURPLE, ns.Hud.TEAL
+local METRIC_META = ns.Hud.METRIC_META
 
 -- Cash can be negative (repairs and purchases above the income): red with a minus, optionally "+" when positive.
 -- Session cash helpers live in ns.Cash: the main chunk is at Lua 5.1's limit of 200 locals.
@@ -1122,11 +1104,6 @@ local function HasSession(total, visible)
     return false
 end
 ns.HasActiveSession = function() return HasSession() end
-
-local function RateFor(amount, elapsedSec)
-    if not elapsedSec or elapsedSec < WARMUP then return nil end
-    return (amount or 0) / elapsedSec * 3600
-end
 
 local function AddCategory(category, goldTbl, coinTbl, itemsTbl, limit)
     local g = goldTbl or db.gold
