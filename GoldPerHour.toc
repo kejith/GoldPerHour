@@ -50,5 +50,6 @@ LootTrackerFrame.lua
 Capture.lua
 HudShared.lua
 DropToast.lua
+MinimapButton.lua
 CharSessions.lua
 GoldPerHour.lua
