@@ -372,8 +372,6 @@ function Metrics.ResetGlobal(charKey)
     if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown() end
 end
 
-function Metrics.IsGlobalRunning() return globalRunning end
-
 function Metrics.OnTicker(dt)
     if not db or not globalRunning then return end
     local g = Metrics.GetGlobal()
@@ -1364,13 +1362,6 @@ function Metrics.RollingRate(metric, scope)
     local rate = math.max(0, cur - baseV) / span * 3600
     local avg = elapsed >= AVG_MIN and (cur / elapsed * 3600) or nil
     return rate, span, cur + rate, avg
-end
-
--- The projected total after one more hour at the current rate (nil without a rate).
-function Metrics.HourForecast(metric, scope)
-    local rate, _, projected = Metrics.RollingRate(metric, scope)
-    if not rate then return nil end
-    return projected, rate
 end
 
 local function GoldShort(copper)

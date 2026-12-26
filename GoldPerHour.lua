@@ -2097,8 +2097,6 @@ function ns.RecordSessionCash(dir, kind, amount, extra)
     return true
 end
 
-function ns.RecordSessionExpense(kind, amount) return ns.RecordSessionCash("out", kind, amount) end
-
 -- Takes back a session booking that a late chat line revealed as loot coin.
 function ns.UnbookSessionCash(dir, kind, amount)
     local s = db and db.session

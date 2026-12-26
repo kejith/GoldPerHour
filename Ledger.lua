@@ -1973,15 +1973,3 @@ function Ledger.Init(database)
     PruneLockouts(time())
     InstallHooks()
 end
-
--- Exposed for tests to clear transient windows between reloads if needed.
-function Ledger.ResetTransient()
-    pendingMails, pendingSendMail, pendingQuest = {}, nil, nil
-    claimedChatMoneys, recentLootMoney, otherIncomeQueue = {}, {}, {}
-    bankBase, bankPending = nil, nil
-    respecPending = nil
-    ahPostSeq, ahPostUntil, ahBuySeq, ahBuyUntil, repairUntil = 0, 0, 0, 0, 0
-    for k in pairs(ui) do
-        ui[k] = false
-    end
-end

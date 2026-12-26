@@ -178,7 +178,7 @@ just install      # copy the addon into the game folder, then /reload
 
 `--dump <file>` writes the state at the end of the main scenario as a SavedVariables file used as test fixture data by `wow-tools-forever` (`scripts/fixtures/goldperhour`).
 
-Texts live in `Locales.lua` (English, the default, and German) and in one `Locale_<locale>.lua` per other language. A new text needs a translation in all of them (`tests/test_languages.py`).
+Texts live in `Locales.lua` (English, the default, and German) and in one `Locale_<locale>.lua` per other language. A new text needs a translation in all of them (`tests/test_languages.py`), and a text that no code reads any more has to go (`tests/test_locale_keys.py`).
 
 ## Debug log
 
