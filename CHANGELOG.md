@@ -4,6 +4,9 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- The addon is split into more files. Restart the game after the update: `/reload` does not load new files.
+
 ## [0.31.0]
 
 ### Added
