@@ -34,6 +34,22 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - name: Put beta on top of main
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          # After a direct push to main, beta lacks that commit and no release could leave.
+          git rev-parse -q --verify origin/beta > /dev/null || exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          old=$(git rev-parse origin/beta)
+          python3 scripts/release_train.py rebase
+          new=$(git rev-parse origin/beta)
+          if [ "$old" != "$new" ] && [ "$DRY_RUN" != true ]; then
+            # The token may not push changed workflow files. The release leaves anyway, from the rebased copy here.
+            git push --force-with-lease="refs/heads/beta:$old" origin "$new:refs/heads/beta" \
+              || echo "::warning::beta was not updated on GitHub: run 'python3 scripts/release_train.py rebase --push'."
+          fi
       - name: Find the next release
         id: next
         env:

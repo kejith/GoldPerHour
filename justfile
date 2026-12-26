@@ -30,6 +30,11 @@ stack:
     git fetch -q origin
     python3 scripts/release_train.py status
 
+# Put beta back on top of main after a direct push to main, and update it on GitHub
+stack-rebase:
+    git fetch -q origin
+    python3 scripts/release_train.py rebase --push
+
 # Renew the banner and the pictures of the CurseForge page (needs build/gameart)
 store:
     uv run scripts/store_images.py

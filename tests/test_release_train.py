@@ -51,9 +51,9 @@ class Repo:
             f.write(f"## Title: Addon\n## Version: {version}\n")
         return self.commit("CHANGELOG.md", f"## [{version}]\n\n{notes}\n", f"Release {version}")
 
-    def train(self, command):
+    def train(self, *command):
         return subprocess.run(
-            [sys.executable, SCRIPT, command], cwd=self.path, env=ENV, capture_output=True, text=True
+            [sys.executable, SCRIPT, *command], cwd=self.path, env=ENV, capture_output=True, text=True
         )
 
     def depart(self):
@@ -105,6 +105,58 @@ def test_hotfix_on_main_blocks_until_beta_is_rebased(repo):
     repo.git("rebase", "-q", "main")
     repo.push()
     assert repo.depart() == "1.1.0"
+
+
+def hotfix(repo, name, text="x\n"):
+    repo.git("switch", "-q", "main")
+    repo.commit(name, text, "hotfix")
+    repo.git("push", "-q", "origin", "main")
+    repo.git("switch", "-q", "beta")
+
+
+def test_rebase_puts_beta_back_on_main(repo):
+    repo.commit("a.lua")
+    repo.release("1.1.0")
+    repo.release("1.2.0")
+    repo.push()
+    hotfix(repo, "fix.lua")
+    before = repo.git("rev-parse", "HEAD")
+    result = repo.train("rebase", "--push")
+    assert result.returncode == 0, result.stderr
+    assert repo.git("rev-parse", "HEAD") == before and not repo.git("status", "--porcelain"), "the checkout moved"
+    assert "beta" not in repo.git("worktree", "list").replace("[beta]", ""), "worktree left behind"
+    repo.git("fetch", "-q", "origin")
+    assert repo.train("check").returncode == 0
+    assert [repo.depart() for _ in range(3)] == ["1.1.0", "1.2.0", None]
+    assert "fix.lua" in repo.git("ls-tree", "--name-only", "origin/main").split()
+    assert "already contains" in repo.train("rebase", "--push").stdout
+
+
+def test_rebase_after_a_release_from_an_unpushed_rebase(repo):
+    """GitHub may refuse the rebased beta. Then a release leaves main, and beta still has the old commits."""
+    repo.release("1.1.0")
+    repo.release("1.2.0")
+    repo.push()
+    hotfix(repo, "fix.lua")
+    assert repo.train("rebase").returncode == 0
+    assert repo.depart() == "1.1.0"
+    repo.git("fetch", "-q", "origin", "+beta:refs/remotes/origin/beta")
+    assert repo.train("next").returncode, "beta should be behind here"
+    result = repo.train("rebase", "--push")
+    assert result.returncode == 0, result.stderr
+    assert [repo.depart() for _ in range(2)] == ["1.2.0", None]
+
+
+def test_rebase_stops_at_a_conflict(repo):
+    repo.commit("a.lua", "beta\n")
+    repo.release("1.1.0")
+    repo.push()
+    hotfix(repo, "a.lua", "main\n")
+    before = repo.git("rev-parse", "origin/beta")
+    result = repo.train("rebase", "--push")
+    assert result.returncode and "conflicts" in result.stderr, result.stderr
+    assert repo.git("ls-remote", "origin", "refs/heads/beta").split()[0] == before, "beta changed"
+    assert len(repo.git("worktree", "list").splitlines()) == 1, "worktree left behind"
 
 
 def test_unfit_releases_are_named(repo):
