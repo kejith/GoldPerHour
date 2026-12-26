@@ -49,5 +49,6 @@ OverrideBrowser.lua
 LootTrackerFrame.lua
 Capture.lua
 HudShared.lua
+DropToast.lua
 CharSessions.lua
 GoldPerHour.lua
