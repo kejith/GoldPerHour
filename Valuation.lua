@@ -698,8 +698,6 @@ function ns.DetectedPriceSources()
     return list
 end
 
-function ns.HasAnyPriceSource() return #ns.DetectedPriceSources() > 0 end
-
 -- Queries all available AH price sources for an item link.
 function ns.GetAllPriceQuotes(link)
     local itemID = ns.ItemIDFromLink(link)
