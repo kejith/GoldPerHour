@@ -4,6 +4,8 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.32.0]
+
 ### Added
 - One lucky drop no longer hides what a farm is worth: when a single item makes up a quarter or more of a session's gold, the HUD tooltip and the session summary in chat also show the gold/h without it, for example `without [Hypnotic Blade]: 12g/h`. It appears after 5 minutes; stacks of cheap items do not count.
 
