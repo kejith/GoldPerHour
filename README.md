@@ -17,9 +17,14 @@ Addon for World of Warcraft: Forever (interface `16001`). Tracks **Gold, XP, Hon
 
 ## Installation
 
-Unpack the zip from the [latest release](https://github.com/kejith/GoldPerHour/releases/latest) (or install via CurseForge) into `World of Warcraft\_forever_\Interface\AddOns`, so that the folder `GoldPerHour` sits there, then type `/reload` in game.
+Pick one of these ways, so two updaters do not overwrite each other:
 
-The desktop app from [wow-tools-forever](https://github.com/kejith/wow-tools-forever) installs and updates the addon with one click and provides extended charts, session history, wealth analysis, and remote settings.
+- **CurseForge app:** install [the addon's CurseForge project](https://www.curseforge.com/wow/addons/goldperhour-forever) into World of Warcraft: Forever.
+- **WowUp**, if your version of it knows World of Warcraft: Forever: the CurseForge edition finds the addon in its search; otherwise use "Get Addons" > "Install from URL" with `https://github.com/kejith/GoldPerHour`, which takes the GitHub releases.
+- **Desktop app:** [WoW Tools Forever](https://github.com/kejith/wow-tools-forever) installs and updates the addon with one click (page "Setup"). It also provides extended charts, session history, wealth analysis and remote settings.
+- **By hand:** unpack the zip of the [latest release](https://github.com/kejith/GoldPerHour/releases/latest) into `World of Warcraft\_forever_\Interface\AddOns`, so that the folder `GoldPerHour` sits there.
+
+Then type `/reload` in the game.
 
 ## Compact HUD
 
