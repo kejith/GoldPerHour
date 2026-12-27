@@ -4,6 +4,11 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.33.0]
+
+### Changed
+- `/gph overrides clear` and `/gph resetglobal` now ask before they delete anything, like the buttons on the settings page.
+
 ## [0.32.0]
 
 ### Added

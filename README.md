@@ -57,7 +57,7 @@ Shift-clicking any item row in the dashboard or tracker inserts its item link in
 | `/gph start`, `/gph stop` | Start or pause the live session |
 | `/gph reset` | Archive the session to history, print its summary and start over |
 | `/gph name <text>`, `/gph cat <category>` | Name or categorize the active (or latest archived) session |
-| `/gph resetglobal` | Reset the always-on Global tracker for the current character |
+| `/gph resetglobal` | Reset the always-on Global tracker for the current character (asks first) |
 | `/gph show`, `/gph hide`, `/gph lock` | Show, hide, or lock/unlock the compact HUD |
 | `/gph stats` | Open or close the in-game dashboard |
 | `/gph feedback` | Show the links for feedback (GitHub issue or CurseForge comment) to copy, also in the HUD menu and the dashboard title bar |
@@ -68,7 +68,7 @@ Shift-clicking any item row in the dashboard or tracker inserts its item link in
 | `/gph metric <gold\|xp\|honor\|rep\|cash>` | Switch the primary headline metric in the HUD |
 | `/gph wealth`, `/gph loot`, `/gph history`, `/gph ah`, `/gph cashflow`, `/gph settings` | Open the dashboard directly on that tab |
 | `/gph price <itemLink\|ID> [<gold>\|vendor\|ignore\|reset]` | Show all price quotes for an item, or override/reset its valuation (`5`, `1.5` or `5g 20s`) |
-| `/gph ignore <itemLink\|ID>` / `/gph overrides [show\|clear]` | Toggle an item blacklist (0c); list all active item price overrides in chat, open the price override browser (`show`) or clear them all |
+| `/gph ignore <itemLink\|ID>` / `/gph overrides [show\|clear]` | Toggle an item blacklist (0c); list all active item price overrides in chat, open the price override browser (`show`) or clear them all (asks first) |
 | `/gph sources` | Show detected AH price addons and the age of the newest auction data |
 | `/gph lockouts` | Print current 5/hour and 30/24h instance lockout counters |
 | `/gph export` | Open the CSV export popup for the table currently shown in the dashboard (the dashboard session bar also has a Chat Report button) |

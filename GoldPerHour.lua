@@ -1889,7 +1889,10 @@ StaticPopupDialogs["GOLDPERHOUR_RESET_GLOBAL"] = {
     button1 = YES,
     button2 = NO,
     OnAccept = function()
-        if ns.Metrics then ns.Metrics.ResetGlobal() end
+        if ns.Metrics then
+            ns.Metrics.ResetGlobal()
+            Print(L.globalResetDone)
+        end
     end,
     timeout = 0,
     whileDead = true,
@@ -3625,8 +3628,13 @@ SlashCmdList.GOLDPERHOUR = function(msg)
         PrintSessionList()
     elseif cmd == "resetglobal" then
         if ns.Metrics then
-            ns.Metrics.ResetGlobal()
-            Print(L.globalResetDone)
+            -- Typed commands ask like the settings button does; without the popup API they run at once.
+            if StaticPopup_Show then
+                StaticPopup_Show("GOLDPERHOUR_RESET_GLOBAL")
+            else
+                ns.Metrics.ResetGlobal()
+                Print(L.globalResetDone)
+            end
         end
     elseif cmd == "show" then
         SetVisible(true)
@@ -3670,10 +3678,18 @@ SlashCmdList.GOLDPERHOUR = function(msg)
     elseif cmd == "overrides" then
         local sub = (arg or ""):lower()
         if sub == "clear" then
-            db.itemOverrides = {}
-            Print(L.overridesCleared)
-            if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown() end
-            if ns.OverrideBrowser then ns.OverrideBrowser.Refresh() end
+            local count = ns.ListItemOverrides and #ns.ListItemOverrides() or 0
+            local function clear()
+                db.itemOverrides = {}
+                Print(L.overridesCleared)
+                if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown() end
+                if ns.OverrideBrowser then ns.OverrideBrowser.Refresh() end
+            end
+            if count > 0 and ns.StatsUI then
+                ns.StatsUI.Confirm(L.clearOverridesConfirm:format(count), clear)
+            else
+                clear()
+            end
         elseif sub == "show" then
             if ns.OverrideBrowser then ns.OverrideBrowser.Show() end
         else
