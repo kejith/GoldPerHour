@@ -498,6 +498,8 @@ local function ClassifyGatherSpell(spellID, db)
     return nil
 end
 
+ns.SpellKind = ClassifyGatherSpell
+
 function ns.OnSpellCast(spellID, db)
     local kind = ClassifyGatherSpell(spellID, db)
     if kind then

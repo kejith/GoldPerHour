@@ -4,6 +4,12 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.29.1]
+
+### Fixed
+- Disenchanting no longer counts twice: the value of the disenchanted item is taken off again, so only its materials count. This applies to items of the running session; in today's history and the all-time totals to items booked there. Disenchanting older gear only adds the materials, as before.
+- `/gph price` with a shift-clicked item link works for names of more than one word. It only printed the help line and saved nothing.
+
 ## [0.29.0]
 
 ### Added

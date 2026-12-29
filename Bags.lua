@@ -1,6 +1,6 @@
--- Bag summary: free slots in the general bags, the vendor value of gray (poor quality) items and the optional "bags
--- almost full" warning. Read-only: nothing here touches the loot crediting or the bag growth watches. The scan is
--- cached; BAG_UPDATE_DELAYED invalidates it.
+-- Bag summary: free slots in the general bags, the vendor value of gray (poor quality) items, the optional "bags
+-- almost full" warning and the look for a disenchanted item. Nothing here touches the loot crediting or the bag growth
+-- watches. The scan is cached; BAG_UPDATE_DELAYED invalidates it.
 local _, ns = ...
 
 local Bags = {}
@@ -184,4 +184,87 @@ end
 -- Test helper: forget the edge state and the cooldown.
 function Bags.ResetWarn()
     warnArmed, lastWarnAt = nil, nil
+end
+
+---------------------------------------------------------------------------
+-- Which item a disenchant destroyed
+---------------------------------------------------------------------------
+Bags.DE_TIMEOUT = 60 -- seconds after the cast to wait for the item to leave the bags
+local ITEM_CLASS_WEAPON, ITEM_CLASS_ARMOR = 2, 4
+local disenchant = nil -- { before = counts, castGUID, deadline (set once the cast succeeded) }
+
+-- How many of each item that can be disenchanted (green to epic weapons and armor) the bags hold, by item id.
+local function GearCounts()
+    local C = C_Container
+    local instant = C_Item and C_Item.GetItemInfoInstant or GetItemInfoInstant
+    if not (C and C.GetContainerNumSlots and C.GetContainerItemInfo and instant) then return nil end
+    local counts = {}
+    for bag = 0, LastBag() do
+        local okN, slots = pcall(C.GetContainerNumSlots, bag)
+        if okN and Plain(slots) then
+            for slot = 1, slots do
+                local ok, info = pcall(C.GetContainerItemInfo, bag, slot)
+                local link = ok and type(info) == "table" and info.hyperlink
+                local quality = link and info.quality
+                if link and not ns.IsSecret(link) and Plain(quality) and quality >= 2 and quality <= 4 then
+                    local id = ns.ItemIDFromLink(link)
+                    local okI, _, _, _, _, _, classID = pcall(instant, link)
+                    if id and okI and (classID == ITEM_CLASS_WEAPON or classID == ITEM_CLASS_ARMOR) then
+                        counts[id] = (counts[id] or 0) + (Plain(info.stackCount) and info.stackCount or 1)
+                    end
+                end
+            end
+        end
+    end
+    return counts
+end
+
+-- Once the cast has succeeded: the one item that is gone from the bags is the disenchanted one. More than one gone
+-- says nothing certain, so nothing is reported.
+function Bags.CheckDisenchant()
+    local d = disenchant
+    if not (d and d.deadline) then return nil end
+    if ns.GameTime() > d.deadline then
+        disenchant = nil
+        ns.Debug("bag", "disenchant: no item left the bags in time")
+        return nil
+    end
+    local now = GearCounts()
+    if not now then return nil end
+    local gone, id = 0, nil
+    for itemID, count in pairs(d.before) do
+        local less = count - (now[itemID] or 0)
+        if less > 0 then
+            gone, id = gone + less, itemID
+        end
+    end
+    if gone == 0 then return nil end
+    disenchant = nil
+    if gone > 1 then
+        ns.Debug("bag", "disenchant: %d items left the bags, nothing taken off", gone)
+        return nil
+    end
+    ns.Debug("bag", "disenchant: item %s left the bags", id)
+    ns.OnDisenchanted(id)
+    return id
+end
+
+function Bags.DisenchantStarted(castGUID)
+    Bags.CheckDisenchant() -- settle the one before while its item is the only one missing
+    local before = GearCounts()
+    disenchant = before and { before = before, castGUID = castGUID } or nil
+end
+
+function Bags.DisenchantSucceeded(castGUID)
+    local d = disenchant
+    if not d or (d.castGUID and castGUID and d.castGUID ~= castGUID) then return end
+    d.deadline = ns.GameTime() + Bags.DE_TIMEOUT
+    Bags.CheckDisenchant()
+end
+
+-- A failed second press while the cast runs carries its own castGUID and must not end the first one.
+function Bags.DisenchantFailed(castGUID)
+    local d = disenchant
+    if not d or d.deadline or (d.castGUID and castGUID and d.castGUID ~= castGUID) then return end
+    disenchant = nil
 end

@@ -415,6 +415,19 @@ function Metrics.RecordGlobalMoney(category, copper, zone)
     Metrics.SampleGlobal(false)
 end
 
+function Metrics.RemoveGlobalItem(id, zone)
+    if not db or (ns.Setting and not ns.Setting("trackAlways")) then return end
+    local g = Metrics.GetGlobal()
+    for category, rows in pairs(g.items) do
+        local taken = ns.TakeOneFromRow(rows, id, "count", { "value", "vendorValue" })
+        if taken then
+            g.gold[category] = math.max(0, (g.gold[category] or 0) - taken.value)
+            if g.zones[zone] then g.zones[zone] = math.max(0, g.zones[zone] - taken.value) end
+            return
+        end
+    end
+end
+
 function Metrics.RecordGlobalItem(category, id, link, name, quality, qty, value, vendorValue, source, zone)
     if not db then return end
     if ns.Setting and not ns.Setting("trackAlways") then return end

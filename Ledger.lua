@@ -329,6 +329,51 @@ local function UnbookCashflow(claim, amount)
     if ns.Stats and ns.Stats.RefreshIfShown then ns.Stats.RefreshIfShown() end
 end
 
+-- One piece of a booked row (count field n or count, money fields listed in `fields`) leaves at its average value.
+-- Returns what was taken from each field, nil when the row holds none.
+function ns.TakeOneFromRow(rows, key, countField, fields)
+    local row = rows and rows[key]
+    local count = type(row) == "table" and tonumber(row[countField]) or 0
+    if count < 1 then return nil end
+    local taken = {}
+    for _, field in ipairs(fields) do
+        local value = tonumber(row[field]) or 0
+        taken[field] = count <= 1 and value or math.floor(value / count + 0.5)
+        row[field] = math.max(0, value - taken[field])
+    end
+    row[countField] = count - 1
+    if row[countField] < 1 then rows[key] = nil end
+    return taken
+end
+
+local function Lower(t, key, by)
+    if t and key and type(t[key]) == "number" then t[key] = math.max(0, t[key] - by) end
+end
+
+-- A disenchanted item is gone and its materials are booked as new loot: take the piece out of today's books, if today
+-- booked it. Items of earlier days stay as they were.
+function Ledger.RemoveLootItem(id, zone, charKey)
+    if not db or not ns.Setting("trackAlways") then return end
+    local d = db.daily[Ledger.DayKey()]
+    local row = d and d.items and d.items[id]
+    local taken = ns.TakeOneFromRow(d and d.items, id, "n", { "v", "vv" })
+    if not taken then return end
+    local lb = d.loot[row.cat]
+    Lower(lb, "v", taken.v)
+    Lower(lb, "vv", taken.vv)
+    Lower(d.zones[zone], "v", taken.v)
+    Lower(d.chars, charKey, taken.v)
+
+    local run = db.activeRun
+    if run and (not run.char or not charKey or run.char == charKey) then
+        local booked = ns.TakeOneFromRow(run.items, id, "count", { "value", "vendor" })
+        if booked then
+            Lower(run, "lootValue", booked.value)
+            Lower(run, "vendorValue", booked.vendor)
+        end
+    end
+end
+
 function Ledger.RecordLootItem(cat, id, link, name, quality, qty, value, vendorValue, source, zone, charKey)
     if not db or not ns.Setting("trackAlways") then
         ns.Debug("ledger", "loot item %s x%s not booked: trackAlways is off", id, qty)

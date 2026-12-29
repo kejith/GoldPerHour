@@ -2769,6 +2769,35 @@ local function CreditSessionItem(category, id, link, quality, quantity, value, v
     Refresh()
 end
 
+-- The disenchanted item stops counting: its materials are booked as new loot, both together would count it twice.
+-- Only what the running session booked leaves it; the gear of earlier days never was part of it.
+function ns.OnDisenchanted(id)
+    local zone, char = Where()
+    if running then
+        for category, rows in pairs(db.items) do
+            local taken = ns.TakeOneFromRow(rows, id, "count", { "value", "vendorValue" })
+            if taken then
+                db.gold[category] = math.max(0, (db.gold[category] or 0) - taken.value)
+                -- The zone of the loot is not known; this one first, then any other that holds the rest.
+                local rest, zones = taken.value, db.session.zones
+                for name, value in pairs(zones) do
+                    local part = name == zone and math.min(value, rest) or 0
+                    zones[name], rest = value - part, rest - part
+                end
+                for name, value in pairs(zones) do
+                    local part = math.min(value, rest)
+                    zones[name], rest = value - part, rest - part
+                end
+                ns.Debug("credit", "disenchanted item %s: %d off the session [%s]", id, taken.value, category)
+                break
+            end
+        end
+    end
+    ns.Ledger.RemoveLootItem(id, zone, ns.CharKey())
+    if ns.Metrics then ns.Metrics.RemoveGlobalItem(id, zone) end
+    Refresh()
+end
+
 -- An item reaches the books through three doors: the loot window (LOOT_SLOT_CLEARED), a won roll
 -- (LOOT_ITEM_ROLL_WON) and the player's own "You receive loot" chat line (CHAT_MSG_LOOT). One real item can arrive
 -- through any subset of them, in any order. Per item id and quantity the first door books the item (ledger and
@@ -3519,19 +3548,28 @@ local function HandleSpellCast(unit, spellID)
     end
 end
 
-function handlers.UNIT_SPELLCAST_SENT(unit, _, _, spellID)
+function handlers.UNIT_SPELLCAST_SENT(unit, target, castGUID, spellID)
     if unit == "player" then MarkActivity() end
     HandleSpellCast(unit, spellID)
+    if unit == "player" and ns.SpellKind(spellID, db) == "enchanting" then
+        ns.Debug("bag", "disenchant cast on %s", target)
+        ns.Bags.DisenchantStarted(castGUID)
+    end
 end
 
-function handlers.UNIT_SPELLCAST_SUCCEEDED(unit, _, spellID) HandleSpellCast(unit, spellID) end
-
-function handlers.UNIT_SPELLCAST_FAILED(unit, _, spellID)
-    if unit == "player" then ns.OnSpellCastFailed(spellID, db) end
+function handlers.UNIT_SPELLCAST_SUCCEEDED(unit, castGUID, spellID)
+    HandleSpellCast(unit, spellID)
+    if unit == "player" and ns.SpellKind(spellID, db) == "enchanting" then ns.Bags.DisenchantSucceeded(castGUID) end
 end
 
-function handlers.UNIT_SPELLCAST_INTERRUPTED(unit, _, spellID)
+function handlers.UNIT_SPELLCAST_FAILED(unit, castGUID, spellID)
     if unit == "player" then ns.OnSpellCastFailed(spellID, db) end
+    if unit == "player" and ns.SpellKind(spellID, db) == "enchanting" then ns.Bags.DisenchantFailed(castGUID) end
+end
+
+function handlers.UNIT_SPELLCAST_INTERRUPTED(unit, castGUID, spellID)
+    if unit == "player" then ns.OnSpellCastFailed(spellID, db) end
+    if unit == "player" and ns.SpellKind(spellID, db) == "enchanting" then ns.Bags.DisenchantFailed(castGUID) end
 end
 
 function handlers.PLAYER_FLAGS_CHANGED(unit)
@@ -3741,6 +3779,7 @@ function handlers.BAG_UPDATE_DELAYED()
     ns.Bags.Invalidate() -- the bag summary of the HUD tooltip and dashboard is rescanned on its next use
     ns.Bags.CheckWarn()
     ns.ProcessBagWatches()
+    ns.Bags.CheckDisenchant()
 end
 
 function handlers.CHAT_MSG_MONEY(text) ns.Ledger.OnChatMsgMoney(text, loot, CreditSessionMoney) end
@@ -4630,7 +4669,7 @@ SlashCmdList.GOLDPERHOUR = function(msg)
             end
         end
     elseif cmd == "price" then
-        local itemToken, rest = (arg or ""):match("^(|%x+|Hitem:[^|]+|h%[[^%]]+%]|h|r)%s*(.-)%s*$")
+        local itemToken, rest = (arg or ""):match("^(|c[^|]*|Hitem:[^|]+|h%[[^%]]+%]|h|r)%s*(.-)%s*$")
         if not itemToken then
             itemToken, rest = (arg or ""):match("^(%S+)%s*(.-)%s*$")
         end
