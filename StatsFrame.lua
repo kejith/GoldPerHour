@@ -3681,6 +3681,11 @@ local function BuildSettingsBox(parent)
 
     y = AddSection("secTracking", false, y - 4)
     AddCheck(
+        "setSessionPerChar",
+        function() return ns.Setting("sessionPerChar") end,
+        function(v) db.settings.sessionPerChar = v end
+    )
+    AddCheck(
         "setResume",
         function() return ns.Setting("resumeAfterReload") end,
         function(v) db.settings.resumeAfterReload = v end

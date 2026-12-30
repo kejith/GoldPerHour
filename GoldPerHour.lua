@@ -38,6 +38,7 @@ local DEFAULTS = {
     statsScale = 1, -- dashboard scale (0.8 - 1.4)
     tooltipItems = 6, -- items listed per category in the tooltip
     priceSource = "auto", -- "auto" (freshest multi-source), specific addon id, or "vendor"
+    sessionPerChar = false, -- every character keeps its own running session
     resumeAfterReload = true, -- a running session keeps running across /reload
     autoStart = false, -- the first loot window starts a stopped session
     deductAhCut = true, -- deduct 5% auction house cut from market prices
@@ -2573,6 +2574,8 @@ local function Reset()
     return archivedId
 end
 
+ns.ArchiveSession = Archive
+
 -- Reload an archived session back into the live session so farmers can continue a named farm.
 function ns.ResumeArchivedSession(sessionId)
     if not db or type(db.history) ~= "table" then return false end
@@ -3277,6 +3280,33 @@ end
 ---------------------------------------------------------------------------
 -- Events
 ---------------------------------------------------------------------------
+-- Completes the live session set (a new save, an older one, or the one of another character).
+function ns.FillLiveSession()
+    db.elapsed = db.elapsed or 0
+    db.gold, db.coin, db.items = db.gold or {}, db.coin or {}, db.items or {}
+    for _, category in ipairs(CATEGORIES) do
+        db.gold[category] = db.gold[category] or 0
+        db.coin[category] = db.coin[category] or 0
+        db.items[category] = db.items[category] or {}
+    end
+    db.session = db.session or NewSession()
+    db.session.zones = db.session.zones or {}
+    db.session.chars = db.session.chars or {}
+    db.session.samples = db.session.samples or {}
+    db.session.xp = db.session.xp or 0
+    db.session.xpSources = db.session.xpSources or {}
+    db.session.levels = db.session.levels or 0
+    db.session.honor = db.session.honor or 0
+    db.session.honorSources = db.session.honorSources or {}
+    db.session.hk = db.session.hk or 0
+    db.session.rep = db.session.rep or 0
+    db.session.repFactions = db.session.repFactions or {}
+    db.session.expenses = db.session.expenses or 0
+    db.session.expenseByKind = db.session.expenseByKind or {}
+    db.session.income = db.session.income or 0
+    db.session.incomeByKind = db.session.incomeByKind or {}
+end
+
 local handlers = {}
 
 function handlers.ADDON_LOADED(name)
@@ -3289,16 +3319,9 @@ function handlers.ADDON_LOADED(name)
     db = GoldPerHourDB
     ns.db = db
     ns.RepairSaved(db)
-    db.elapsed = db.elapsed or 0
     db.herbSpells = db.herbSpells or {}
     db.miningSpells = db.miningSpells or {}
     db.itemOverrides = db.itemOverrides or {}
-    db.gold, db.coin, db.items = db.gold or {}, db.coin or {}, db.items or {}
-    for _, category in ipairs(CATEGORIES) do
-        db.gold[category] = db.gold[category] or 0
-        db.coin[category] = db.coin[category] or 0
-        db.items[category] = db.items[category] or {}
-    end
     db.settings = db.settings or {}
     -- A setting of the wrong type (or a number outside its range) would break the window setup on every login.
     for key, default in pairs(DEFAULTS) do
@@ -3334,22 +3357,7 @@ function handlers.ADDON_LOADED(name)
         table.remove(db.history, 1)
     end
     EnsureHistoryIds()
-    db.session = db.session or NewSession()
-    db.session.zones = db.session.zones or {}
-    db.session.chars = db.session.chars or {}
-    db.session.samples = db.session.samples or {}
-    db.session.xp = db.session.xp or 0
-    db.session.xpSources = db.session.xpSources or {}
-    db.session.levels = db.session.levels or 0
-    db.session.honor = db.session.honor or 0
-    db.session.honorSources = db.session.honorSources or {}
-    db.session.hk = db.session.hk or 0
-    db.session.rep = db.session.rep or 0
-    db.session.repFactions = db.session.repFactions or {}
-    db.session.expenses = db.session.expenses or 0
-    db.session.expenseByKind = db.session.expenseByKind or {}
-    db.session.income = db.session.income or 0
-    db.session.incomeByKind = db.session.incomeByKind or {}
+    ns.FillLiveSession()
     db.version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version") or nil
     db.schemaVersion = math.max(tonumber(db.schemaVersion) or 0, SCHEMA_VERSION)
 
@@ -3378,7 +3386,11 @@ function handlers.ADDON_LOADED(name)
     Refresh()
 end
 
-function handlers.PLAYER_LOGIN() lastMoney = GetMoney() end
+function handlers.PLAYER_LOGIN()
+    lastMoney = GetMoney()
+    ns.SwitchCharSession(db)
+    Refresh()
+end
 
 -- Requests from the desktop app (AppRequest.lua in this folder, read by the client on /reload).
 local function ApplySettings(s)

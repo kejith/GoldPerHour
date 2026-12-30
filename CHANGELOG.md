@@ -4,6 +4,11 @@ All notable changes to GoldPerHour will be documented in this file.
 
 ## [Unreleased]
 
+## [0.29.2]
+
+### Added
+- Separate session per character: with the new setting (off by default) every character keeps its own running session, so switching characters no longer needs a reset. The running session stays with the character you turn it on with. Restart the game after the update: `/reload` does not load new files.
+
 ## [0.29.1]
 
 ### Fixed

@@ -308,6 +308,7 @@ function ns.RepairSaved(db)
         elapsed = "number",
         nextSessionId = "number",
         lastRequestId = "number",
+        sessionChar = "string",
         schemaVersion = "number",
         updated = "number",
         version = "string",
@@ -324,6 +325,18 @@ function ns.RepairSaved(db)
         coin = counts,
         items = itemsByCategory,
         session = { fields = liveSessionFields },
+        charSessions = {
+            keys = "string",
+            map = {
+                fields = {
+                    session = { fields = liveSessionFields },
+                    elapsed = "number",
+                    gold = counts,
+                    coin = counts,
+                    items = itemsByCategory,
+                },
+            },
+        },
         history = { list = { fields = sessionFields } },
         daily = {
             keys = "string",

@@ -43,6 +43,7 @@ Sales, purchases, deposits and repairs are booked as they happen, so you see the
 
 - `/gph` shows the meter, `/gph help` lists the commands
 - Loot and gold are also recorded while no session is running (can be turned off)
+- Keeps a separate running session for every character if you switch it on
 - English, German, Spanish, French, Portuguese (Brazil) and Russian
 - Found a bug or missing something? Use **Feedback** in the addon, report it on [GitHub](https://github.com/kejith/GoldPerHour/issues) or leave a comment here
 
